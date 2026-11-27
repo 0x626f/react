@@ -16,13 +16,14 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	rawURL := requirePostgresIntegrationURL(t)
 	type integrationRepository struct{ dataSource *pgxext.DataSource }
 	repositoryToken := gioc.NewToken("PostgresIntegrationRepository")
-	postgresModule := ForRepositories([]RepositoryConstructor{
+	postgresModule := ForRepositories(
 		Repository(repositoryToken, func(dataSource *pgxext.DataSource) *integrationRepository {
 			return &integrationRepository{dataSource: dataSource}
 		}),
-	})
+	)
 	configModule := gioc.NewModule("PostgresIntegrationConfig").Global().Provide(
-		ProvideConfig(&Config{URL: rawURL}),
+		ProvideConfig(&Config{URL: rawURL, MaxConnections: 2}),
+		gioc.ValueProvider[react.ILogger](react.LoggerToken, &recordingLogger{}, true),
 	)
 	container := gioc.NewContainer()
 	if err := container.AddModules(
@@ -42,6 +43,9 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	dataSource, err := gioc.Get[*pgxext.DataSource](container, DataSourceToken)
 	if err != nil {
 		t.Fatalf("resolve data source: %v", err)
+	}
+	if dataSource.Probe(t.Context()) != nil || dataSource.Config().MaxConns != 2 {
+		t.Fatalf("data source not healthy or not configured: max %d", dataSource.Config().MaxConns)
 	}
 	t.Cleanup(func() {
 		dataSource.Close()

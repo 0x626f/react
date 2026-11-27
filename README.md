@@ -328,12 +328,26 @@ func NewUsersRepository(ds *pgxext.DataSource) *UsersRepository {
     return &UsersRepository{ds: ds}
 }
 
-var PostgresModule = reactpostgres.ForRepositories([]reactpostgres.RepositoryConstructor{
+var PostgresModule = reactpostgres.ForRepositories(
     reactpostgres.Repository(UsersRepositoryToken, NewUsersRepository),
-})
+    // or with any injections:
+    // reactpostgres.WithRepository(token, NewOrders, reactpostgres.DataSourceToken, react.LoggerToken),
+)
 ```
 
-Provide `reactpostgres.ConfigToken` with a `*postgres.Config` containing `URL` before adding the PostgreSQL module.
+Provide `reactpostgres.ConfigToken` with a `*postgres.Config` (and `react.LoggerToken`)
+before adding the module. The config takes either `url` or the server fields
+(`host`, `port`, `database`, `user`, `password`, `sslMode`) plus explicit pool
+settings (`maxConnections`, `minConnections`, `maxConnectionLifetime`,
+`maxConnectionIdleTime`, `healthCheckPeriod`, `connectTimeout`); it decodes
+from env, JSON, YAML or TOML and `Validate()` reports a `*react.FieldError`.
+
+The module opens the pool, pings it within `connectTimeout`, logs a failure
+through `react.ILogger` and closes the pool on shutdown. It provides the
+`*pgxext.DataSource` (`react.PostgresDataSourceToken`, also a
+`react.IHealthChecker` through `Probe`) and its `*pgxpool.Pool`
+(`react.PostgresPoolToken`). A nil config resolves both, and the
+repositories, to nil: the application runs without PostgreSQL.
 
 ## Shared Tokens and Types
 
