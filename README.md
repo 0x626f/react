@@ -383,7 +383,8 @@ repositories, to nil: the application runs without PostgreSQL.
 is embedded by services built from injection. `Bootstrap` resolves the
 application's `react.ILifecycle` and `react.ILogger`, derives the service's
 `Ctx` from the application's context, and gives the service its own
-`Observability` service, whose logger it sets once to the service's logger. Its
+`Observability` service, whose logger it sets once to the service's logger
+(nil, with a warning, when that logger is not an `*author.Logger`). Its
 injections are `application.BaseServiceInjections`
 (`application.InjectFromBase(...)` appends them to a service's own).
 
@@ -417,15 +418,16 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `observability.ServiceModule()`, which gives every consumer a new
 `*observability.Service` (`react.ObservabilityServiceToken`) without a logger.
 
-A service's logger is set once with `SetLogger` (a second call is
-`ErrLoggerSet`); there is no default logger, so every call before it is
-`ErrNoLogger`. `Log`, `Trace`, `Debug`, `Info`, `Warning`, `Error`, `Fatal` and
+A service's logger is an `*author.Logger` set once with `SetLogger` (a second
+call is `ErrLoggerSet`, another `react.ILogger` is `ErrUnsupportedLogger`);
+there is no default logger, so every call before it is `ErrNoLogger`. `Log`, `Trace`, `Debug`, `Info`, `Warning`, `Error`, `Fatal` and
 `Panic` mirror `react.ILogger` with a leading context and return an error.
 Each writes one JSON record: the message and every telemetry value of the
 context, named as in OpenTelemetry (`traceId`, `spanId`, `parentSpanId`,
-`traceFlags`, `traceState`) plus `correlationId` and `requestId`. Through an
-`*author.Logger` it is author's JSON record with its level and timestamp;
-through another `react.ILogger` the JSON is the message.
+`traceFlags`, `traceState`) plus `correlationId` and `requestId`, with the
+logger's level and timestamp. `Record(ctx)` returns that record as an
+`observability.JsonLogRecord` (`= *author.JsonLogRecord`) to add fields before
+writing it at a level.
 
 ```go
 ctx = observability.WithTraceId(ctx, traceID)
@@ -435,6 +437,9 @@ ctx = observability.WithCorrelationId(ctx, orderID)
 service := observability.ResolveService(values)
 _ = service.SetLogger(logger)
 _ = service.Info(ctx, "quote %s computed in %sms", pair, observability.Millis(elapsed))
+if record, err := service.Record(ctx); err == nil {
+    record.String("pair", pair).Debug("quote step")
+}
 // {"traceId":"…","spanId":"…","correlationId":"…","level":"INFO","message":"quote BTC computed in 1.500ms"}
 ```
 

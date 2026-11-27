@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"strings"
 	"testing"
 
@@ -52,6 +51,10 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	}
 }
 
+func bufferLogger(out *bytes.Buffer, level author.LogLevel) *author.Logger {
+	return author.New(author.Config{Level: level, Format: author.JSON, Out: out, Err: out})
+}
+
 func TestTheLoggerIsSetOnceAndRequired(t *testing.T) {
 	service, err := observability.NewService(nil)
 	if err != nil {
@@ -60,13 +63,20 @@ func TestTheLoggerIsSetOnceAndRequired(t *testing.T) {
 	if err = service.Info(context.Background(), "no logger"); !errors.Is(err, observability.ErrNoLogger) {
 		t.Fatalf("without a logger: %v", err)
 	}
+	if _, err = service.Record(context.Background()); !errors.Is(err, observability.ErrNoLogger) {
+		t.Fatalf("record without a logger: %v", err)
+	}
 	if err = service.SetLogger(nil); !errors.Is(err, observability.ErrNoLogger) {
 		t.Fatalf("nil logger: %v", err)
 	}
-	if err = service.SetLogger(&recordingLogger{}); err != nil {
+	if err = service.SetLogger(&plainLogger{}); !errors.Is(err, observability.ErrUnsupportedLogger) {
+		t.Fatalf("plain logger: %v", err)
+	}
+	var out bytes.Buffer
+	if err = service.SetLogger(bufferLogger(&out, author.INFO)); err != nil {
 		t.Fatal(err)
 	}
-	if err = service.SetLogger(&recordingLogger{}); !errors.Is(err, observability.ErrLoggerSet) {
+	if err = service.SetLogger(bufferLogger(&out, author.INFO)); !errors.Is(err, observability.ErrLoggerSet) {
 		t.Fatalf("second logger: %v", err)
 	}
 	var missing *observability.Service
@@ -90,45 +100,53 @@ var wantFields = map[string]string{
 	"traceFlags": "01", "traceState": "vendor=1", "correlationId": "order-42", "requestId": "request-7",
 }
 
-func TestRecordsThroughAPlainLoggerAreJSONWithTheContext(t *testing.T) {
-	logger := &recordingLogger{}
+func decode(t *testing.T, line string) map[string]any {
+	t.Helper()
+	var record map[string]any
+	if err := json.Unmarshal([]byte(line), &record); err != nil {
+		t.Fatalf("not JSON: %q", line)
+	}
+	return record
+}
+
+func TestEveryLevelWritesAJSONRecordWithTheContext(t *testing.T) {
+	var out bytes.Buffer
 	service, _ := observability.NewService(nil)
-	if err := service.SetLogger(logger); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Warning(telemetryContext(), "quote %s failed after %d attempts", "BTC", 3); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.Info(observability.WithRequestId(context.Background(), "r-1"), "plain"); err != nil {
-		t.Fatal(err)
-	}
-	if len(logger.records) != 2 || logger.records[0].level != "warning" || logger.records[1].level != "info" {
-		t.Fatalf("records %+v", logger.records)
-	}
-	var first map[string]string
-	if err := json.Unmarshal([]byte(logger.records[0].message), &first); err != nil {
-		t.Fatalf("not JSON: %q", logger.records[0].message)
-	}
-	if first["message"] != "quote BTC failed after 3 attempts" {
-		t.Fatalf("message %q", first["message"])
-	}
-	for name, value := range wantFields {
-		if first[name] != value {
-			t.Errorf("%s = %q, want %q", name, first[name], value)
+	_ = service.SetLogger(bufferLogger(&out, author.TRACE))
+	for level, write := range map[string]func(context.Context, string, ...any) error{
+		"TRACE": service.Trace, "DEBUG": service.Debug, "INFO": service.Info, "WARNING": service.Warning, "ERROR": service.Error,
+	} {
+		out.Reset()
+		if err := write(observability.WithRequestId(context.Background(), "r-1"), "at %s", level); err != nil {
+			t.Fatal(err)
 		}
-	}
-	var second map[string]string
-	_ = json.Unmarshal([]byte(logger.records[1].message), &second)
-	if len(second) != 2 || second["requestId"] != "r-1" || second["message"] != "plain" {
-		t.Fatalf("absent keys must be left out: %v", second)
+		record := decode(t, strings.TrimSpace(out.String()))
+		if record["level"] != level || record["message"] != "at "+level || record["requestId"] != "r-1" || len(record) != 3 {
+			t.Errorf("%s: %v", level, record)
+		}
 	}
 }
 
-func TestRecordsThroughAnAuthorLoggerAreItsJSONRecords(t *testing.T) {
+func TestRecordAddsFieldsToTheContextRecord(t *testing.T) {
 	var out bytes.Buffer
-	logger := author.New(author.Config{Level: author.DEBUG, Format: author.JSON, Out: &out, Err: &out})
 	service, _ := observability.NewService(nil)
-	if err := service.SetLogger(logger); err != nil {
+	_ = service.SetLogger(bufferLogger(&out, author.INFO))
+	record, err := service.Record(telemetryContext())
+	if err != nil {
+		t.Fatal(err)
+	}
+	var built observability.JsonLogRecord = record
+	built.String("pair", "BTC").Info("quote computed")
+	decoded := decode(t, strings.TrimSpace(out.String()))
+	if decoded["pair"] != "BTC" || decoded["message"] != "quote computed" || decoded["correlationId"] != "order-42" {
+		t.Fatalf("record %v", decoded)
+	}
+}
+
+func TestRecordsBelowTheLevelAreSkippedAndCarryTheContext(t *testing.T) {
+	var out bytes.Buffer
+	service, _ := observability.NewService(nil)
+	if err := service.SetLogger(bufferLogger(&out, author.DEBUG)); err != nil {
 		t.Fatal(err)
 	}
 	if err := service.Debug(telemetryContext(), "settled %d orders", 2); err != nil {
@@ -171,19 +189,14 @@ func TestContextValuesAndFields(t *testing.T) {
 	}
 }
 
-type record struct{ level, message string }
+// plainLogger is a react.ILogger that is not an *author.Logger.
+type plainLogger struct{}
 
-// recordingLogger is a react.ILogger that is not an *author.Logger.
-type recordingLogger struct{ records []record }
-
-func (logger *recordingLogger) add(level, msg string, args ...any) {
-	logger.records = append(logger.records, record{level: level, message: fmt.Sprintf(msg, args...)})
-}
-func (logger *recordingLogger) Log(msg string, args ...any)     { logger.add("log", msg, args...) }
-func (logger *recordingLogger) Trace(msg string, args ...any)   { logger.add("trace", msg, args...) }
-func (logger *recordingLogger) Debug(msg string, args ...any)   { logger.add("debug", msg, args...) }
-func (logger *recordingLogger) Info(msg string, args ...any)    { logger.add("info", msg, args...) }
-func (logger *recordingLogger) Warning(msg string, args ...any) { logger.add("warning", msg, args...) }
-func (logger *recordingLogger) Error(msg string, args ...any)   { logger.add("error", msg, args...) }
-func (logger *recordingLogger) Fatal(msg string, args ...any)   { logger.add("fatal", msg, args...) }
-func (logger *recordingLogger) Panic(msg string, args ...any)   { logger.add("panic", msg, args...) }
+func (*plainLogger) Log(string, ...any)     {}
+func (*plainLogger) Trace(string, ...any)   {}
+func (*plainLogger) Debug(string, ...any)   {}
+func (*plainLogger) Info(string, ...any)    {}
+func (*plainLogger) Warning(string, ...any) {}
+func (*plainLogger) Error(string, ...any)   {}
+func (*plainLogger) Fatal(string, ...any)   {}
+func (*plainLogger) Panic(string, ...any)   {}

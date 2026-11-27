@@ -1,13 +1,11 @@
 // Package observability provides the application logger (LoggerModule) and
-// Service, which writes JSON records that carry the telemetry values of their
-// context (trace and span IDs, correlation and request IDs).
+// Service, which writes JSON records (JsonLogRecord) that carry the telemetry
+// values of their context (trace and span IDs, correlation and request IDs).
 package observability
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"fmt"
 	"strconv"
 	"sync"
 	"time"
@@ -22,15 +20,20 @@ var (
 	ErrNoLogger = errors.New("observability: logger is not set")
 	// ErrLoggerSet rejects setting the logger of a Service a second time.
 	ErrLoggerSet = errors.New("observability: logger is already set")
+	// ErrUnsupportedLogger rejects a logger that cannot write JSON records:
+	// the service writes through an *author.Logger only.
+	ErrUnsupportedLogger = errors.New("observability: logger must be an *author.Logger")
 )
 
-// Service writes JSON records through the logger it is given once. Every
-// record holds its message and the telemetry values of its context. Through
-// an *author.Logger it is author's JSON record (with its level and
-// timestamp); through another react.ILogger the JSON is the message.
+// JsonLogRecord is one JSON record of the service's logger.
+type JsonLogRecord = *author.JsonLogRecord
+
+// Service writes JSON records (JsonLogRecord) through the *author.Logger it
+// is given once. Every record holds its message and the telemetry values of
+// its context, with the logger's level and timestamp.
 type Service struct {
 	mu     sync.RWMutex
-	logger react.ILogger
+	logger *author.Logger
 }
 
 // ServiceInjections are the dependencies of a Service: none. Its logger is
@@ -44,21 +47,28 @@ func NewService(injections gioc.Injections) (*Service, error) {
 }
 
 // SetLogger sets the logger the service writes through. It can be set once:
-// a second call is ErrLoggerSet, a nil logger ErrNoLogger.
+// a second call is ErrLoggerSet, a nil logger ErrNoLogger and a logger that is
+// not an *author.Logger ErrUnsupportedLogger.
 func (service *Service) SetLogger(logger react.ILogger) error {
 	if service == nil || logger == nil {
 		return ErrNoLogger
+	}
+	native, ok := logger.(*author.Logger)
+	if !ok || native == nil {
+		return ErrUnsupportedLogger
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
 	if service.logger != nil {
 		return ErrLoggerSet
 	}
-	service.logger = logger
+	service.logger = native
 	return nil
 }
 
-func (service *Service) current() (react.ILogger, error) {
+// Record starts a JSON record holding the telemetry values of ctx; add fields
+// and write it at a level, for example Record(ctx).String("pair", pair).Info(msg).
+func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 	if service == nil {
 		return nil, ErrNoLogger
 	}
@@ -68,112 +78,86 @@ func (service *Service) current() (react.ILogger, error) {
 	if logger == nil {
 		return nil, ErrNoLogger
 	}
-	return logger, nil
-}
-
-type level int
-
-const (
-	levelLog level = iota
-	levelTrace
-	levelDebug
-	levelInfo
-	levelWarning
-	levelError
-	levelFatal
-	levelPanic
-)
-
-func (service *Service) write(ctx context.Context, at level, msg string, args []any) error {
-	logger, err := service.current()
-	if err != nil {
-		return err
-	}
-	if native, ok := logger.(*author.Logger); ok {
-		record := native.JSON()
-		for _, key := range ContextKeys {
-			if value := Value(ctx, key); value != "" {
-				record.String(string(key), value)
-			}
+	record := logger.JSON()
+	for _, key := range ContextKeys {
+		if value := Value(ctx, key); value != "" {
+			record.String(string(key), value)
 		}
-		emit(record, at, msg, args)
-		return nil
 	}
-	body := map[string]string{"message": msg}
-	if len(args) > 0 {
-		body["message"] = fmt.Sprintf(msg, args...)
-	}
-	for name, value := range Fields(ctx) {
-		body[name] = value
-	}
-	encoded, err := json.Marshal(body)
-	if err != nil {
-		return err
-	}
-	emit(logger, at, "%s", []any{string(encoded)})
-	return nil
-}
-
-func emit(logger react.ILogger, at level, msg string, args []any) {
-	switch at {
-	case levelTrace:
-		logger.Trace(msg, args...)
-	case levelDebug:
-		logger.Debug(msg, args...)
-	case levelInfo:
-		logger.Info(msg, args...)
-	case levelWarning:
-		logger.Warning(msg, args...)
-	case levelError:
-		logger.Error(msg, args...)
-	case levelFatal:
-		logger.Fatal(msg, args...)
-	case levelPanic:
-		logger.Panic(msg, args...)
-	default:
-		logger.Log(msg, args...)
-	}
+	return record, nil
 }
 
 // Log writes a record at the logger's unconditional level.
 func (service *Service) Log(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelLog, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Log(msg, args...)
+	}
+	return err
 }
 
 // Trace writes a trace record.
 func (service *Service) Trace(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelTrace, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Trace(msg, args...)
+	}
+	return err
 }
 
 // Debug writes a debug record.
 func (service *Service) Debug(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelDebug, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Debug(msg, args...)
+	}
+	return err
 }
 
 // Info writes an info record.
 func (service *Service) Info(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelInfo, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Info(msg, args...)
+	}
+	return err
 }
 
 // Warning writes a warning record.
 func (service *Service) Warning(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelWarning, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Warning(msg, args...)
+	}
+	return err
 }
 
 // Error writes an error record.
 func (service *Service) Error(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelError, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Error(msg, args...)
+	}
+	return err
 }
 
 // Fatal writes a fatal record; the logger then ends the process, as its
 // Fatal does.
 func (service *Service) Fatal(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelFatal, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Fatal(msg, args...)
+	}
+	return err
 }
 
 // Panic writes a panic record; the logger then panics, as its Panic does.
 func (service *Service) Panic(ctx context.Context, msg string, args ...any) error {
-	return service.write(ctx, levelPanic, msg, args)
+	record, err := service.Record(ctx)
+	if err == nil {
+		record.Panic(msg, args...)
+	}
+	return err
 }
 
 // Millis formats a duration as milliseconds with three decimals.
