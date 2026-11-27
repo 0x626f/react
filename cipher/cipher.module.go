@@ -20,13 +20,7 @@ func Module() *gioc.Module {
 func cipherServiceProvider() gioc.IProvider {
 	return gioc.FactoryProvider(
 		CipherServiceToken,
-		gioc.NewFactory(
-			gioc.Inject(),
-			gioc.Prototype,
-			func(gioc.Injections) (*CipherService, error) {
-				return NewCipherService(), nil
-			},
-		),
+		gioc.NewFactory(ServiceInjections, gioc.Prototype, NewCipherService),
 		true,
 	)
 }

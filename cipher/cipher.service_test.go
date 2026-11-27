@@ -60,7 +60,7 @@ func TestCipherServiceEncryptsWithAuthenticatedRandomNonces(t *testing.T) {
 }
 
 func TestCipherServiceCanSetKeyBeforeAlgorithm(t *testing.T) {
-	service := NewCipherService()
+	service := newCipher(t)
 	key := sha256.Sum256([]byte("test key"))
 	if err := service.SetKey(context.Background(), key[:]); err != nil {
 		t.Fatal(err)
@@ -79,7 +79,7 @@ func TestCipherServiceCanSetKeyBeforeAlgorithm(t *testing.T) {
 }
 
 func TestCipherServiceValidatesConfiguration(t *testing.T) {
-	service := NewCipherService()
+	service := newCipher(t)
 	if _, err := service.Encrypt(context.Background(), []byte("payload")); !errors.Is(
 		err,
 		ErrAlgorithmRequired,
@@ -120,12 +120,22 @@ func TestCipherServiceValidatesConfiguration(t *testing.T) {
 
 func configuredCipherService(t *testing.T, keyMaterial string) *CipherService {
 	t.Helper()
-	service := NewCipherService()
+	service := newCipher(t)
 	if err := service.SetAlgorithm(context.Background(), AES256GCM); err != nil {
 		t.Fatal(err)
 	}
 	key := sha256.Sum256([]byte(keyMaterial))
 	if err := service.SetKey(context.Background(), key[:]); err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
+// newCipher builds a cipher as the container does.
+func newCipher(t *testing.T) *CipherService {
+	t.Helper()
+	service, err := NewCipherService(nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return service

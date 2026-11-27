@@ -9,6 +9,8 @@ import (
 	"io"
 	"strings"
 	"sync"
+
+	"github.com/0x626f/gioc"
 )
 
 // CipherService is a configurable authenticated cipher. Its setters make it
@@ -21,8 +23,15 @@ type CipherService struct {
 	aead      stdcipher.AEAD
 }
 
-func NewCipherService() *CipherService {
-	return &CipherService{}
+// ServiceInjections are the dependencies of a CipherService: none; each
+// consumer configures its own algorithm and key.
+var ServiceInjections = gioc.Inject()
+
+// NewCipherService builds an unconfigured cipher; SetAlgorithm and SetKey
+// configure it.
+func NewCipherService(injections gioc.Injections) (*CipherService, error) {
+	gioc.Require(injections, ServiceInjections...)
+	return &CipherService{}, nil
 }
 
 func (service *CipherService) SetAlgorithm(

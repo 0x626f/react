@@ -441,7 +441,7 @@ go leases.Run(ctx, onLost)
 so each consumer configures its own algorithm and key.
 
 ```go
-service := cipher.NewCipherService()
+service := cipher.ResolveService(values) // a new, unconfigured cipher per consumer
 _ = service.SetAlgorithm(ctx, cipher.AES256GCM)
 _ = service.SetKey(ctx, key) // 32 bytes
 sealed, err := service.Encrypt(ctx, plaintext, []byte(walletID)) // associated data
