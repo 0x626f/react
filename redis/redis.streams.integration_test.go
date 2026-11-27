@@ -192,7 +192,7 @@ func newStreamsIntegrationService(
 	if err := container.AddModules(
 		configModule,
 		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
-		observability.Module(observability.Config{}),
+		observability.Module(),
 		gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
 		ForFeature(Streams),
 	); err != nil {

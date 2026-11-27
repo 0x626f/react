@@ -383,7 +383,7 @@ repositories, to nil: the application runs without PostgreSQL.
 is embedded by services built from injection. `Bootstrap` resolves the
 application's `react.ILifecycle` and `react.ILogger`, derives the service's
 `Ctx` from the application's context, and gives the service its own
-`Observability` service writing through the service's logger. Its
+`Observability` service, whose logger it sets once to the service's logger. Its
 injections are `application.BaseServiceInjections`
 (`application.InjectFromBase(...)` appends them to a service's own).
 
@@ -393,7 +393,7 @@ type Quotes struct{ application.BaseConfigurableService[*QuotesConfig] }
 func NewQuotes(injections gioc.Injections) (*Quotes, error) {
     service := &Quotes{}
     service.Bootstrap(QuotesToken, QuotesConfigToken, injections)
-    service.Observability.Info("quotes", "service.started").Info("Quotes started")
+    _ = service.Observability.Info(service.Ctx, "quotes started")
     return service, nil
 }
 ```
@@ -413,21 +413,33 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 
 `observability.LoggerModule()` provides the application logger
 (`react.LoggerToken`) from the `*observability.LoggerConfig` under
-`react.LoggerConfigToken`. `observability.Module(config)` imports it and gives
-every consumer its own `*observability.Service` (`react.ObservabilityServiceToken`;
-`observability.ServiceModule(config)` provides it without the logger)
-whose records carry the application name and instance ID; the application
-shell provides both. `Config.ErrorFields` decides how errors appear in
-records (the error text by default).
+`react.LoggerConfigToken`. `observability.Module()` imports it and
+`observability.ServiceModule()`, which gives every consumer a new
+`*observability.Service` (`react.ObservabilityServiceToken`) without a logger.
+
+A service's logger is set once with `SetLogger` (a second call is
+`ErrLoggerSet`); there is no default logger, so every call before it is
+`ErrNoLogger`. `Log`, `Trace`, `Debug`, `Info`, `Warning`, `Error`, `Fatal` and
+`Panic` mirror `react.ILogger` with a leading context and return an error.
+Each writes one JSON record: the message and every telemetry value of the
+context, named as in OpenTelemetry (`traceId`, `spanId`, `parentSpanId`,
+`traceFlags`, `traceState`) plus `correlationId` and `requestId`. Through an
+`*author.Logger` it is author's JSON record with its level and timestamp;
+through another `react.ILogger` the JSON is the message.
 
 ```go
+ctx = observability.WithTraceId(ctx, traceID)
+ctx = observability.WithSpanId(ctx, spanID)
+ctx = observability.WithCorrelationId(ctx, orderID)
+
 service := observability.ResolveService(values)
-service.Info("pricing", "quote.computed").String("pair", pair).Info("Quote computed")
-if record := service.Debug("pricing", "quote.step"); record != nil {
-    record.String("durationMs", observability.Millis(elapsed)).Debug("Quote step")
-}
-service.TraceError(service.Info("pricing", "quote.failed"), err).Error("Quote failed")
+_ = service.SetLogger(logger)
+_ = service.Info(ctx, "quote %s computed in %sms", pair, observability.Millis(elapsed))
+// {"traceId":"…","spanId":"…","correlationId":"…","level":"INFO","message":"quote BTC computed in 1.500ms"}
 ```
+
+`observability.Value(ctx, key)` and `observability.Fields(ctx)` read the
+values back; `observability.ContextKeys` lists the keys.
 
 ## Application Shell
 

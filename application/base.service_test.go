@@ -1,6 +1,8 @@
 package application
 
 import (
+	"context"
+	"errors"
 	"testing"
 
 	"github.com/0x626f/author"
@@ -12,7 +14,7 @@ import (
 type baseFixture struct{ BaseService }
 
 func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
-	logger := author.New(author.Config{Level: author.DEBUG})
+	logger := author.New(author.Config{Level: author.NONE})
 	values := gioc.NewModule("BaseServiceValues").Global().Provide(
 		gioc.ValueProvider[react.ILogger](react.LoggerToken, logger, true),
 		gioc.ValueProvider(react.ApplicationNameToken, "pricing", true),
@@ -25,7 +27,7 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 		return service, nil
 	}), true))
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, ContextModule(ContextConfig{EnableShutDownHooks: true}), observability.ServiceModule(observability.Config{}), fixture); err != nil {
+	if err := container.AddModules(values, ContextModule(ContextConfig{EnableShutDownHooks: true}), observability.ServiceModule(), fixture); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {
@@ -35,8 +37,11 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if service.Observability == nil || service.Observability.Logger() != logger || service.Observability.Identity().Name != "pricing" || !service.Observability.Tracing() {
+	if service.Observability == nil || service.Observability.Debug(context.Background(), "through the service logger") != nil {
 		t.Fatalf("observability %+v", service.Observability)
+	}
+	if err := service.Observability.SetLogger(logger); !errors.Is(err, observability.ErrLoggerSet) {
+		t.Fatalf("the service logger must be set once: %v", err)
 	}
 	if service.Lifecycle == nil || service.Logger != logger || service.Ctx == nil {
 		t.Fatal("lifecycle, logger or context not resolved")

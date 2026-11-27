@@ -98,7 +98,7 @@ func build(t *testing.T, config *Config, logger react.ILogger, modules ...*gioc.
 	)
 	container := gioc.NewContainer()
 	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
-	if err := container.AddModules(append([]*gioc.Module{values, lifetime, observability.ServiceModule(observability.Config{})}, modules...)...); err != nil {
+	if err := container.AddModules(append([]*gioc.Module{values, lifetime, observability.ServiceModule()}, modules...)...); err != nil {
 		t.Fatal(err)
 	}
 	return container, container.Run()

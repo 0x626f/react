@@ -29,7 +29,7 @@ func leaseInstance(t *testing.T, url, id string, tag *string) *lease.Registry[st
 	)
 	container := gioc.NewContainer()
 	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
-	if err := container.AddModules(identity, lifetime, observability.ServiceModule(observability.Config{}), ForFeature(Leases), lease.Module(lease.Config[string]{Key: key})); err != nil {
+	if err := container.AddModules(identity, lifetime, observability.ServiceModule(), ForFeature(Leases), lease.Module(lease.Config[string]{Key: key})); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

@@ -30,11 +30,9 @@ const (
 	LoggerToken gioc.Token = "Logger"
 	// LoggerConfigToken resolves the logger's *observability.LoggerConfig.
 	LoggerConfigToken gioc.Token = "LoggerConfig"
-	// ObservabilityServiceToken resolves a new *observability.Service for
-	// each consumer.
+	// ObservabilityServiceToken resolves a new *observability.Service, without
+	// a logger, for each consumer.
 	ObservabilityServiceToken gioc.Token = "ObservabilityService"
-	// ObservabilityConfigToken resolves the *observability.Config.
-	ObservabilityConfigToken gioc.Token = "ObservabilityConfig"
 )
 
 // Runtime lifecycle and managed settings, provided by the application shell

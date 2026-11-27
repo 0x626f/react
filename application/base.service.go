@@ -3,7 +3,6 @@ package application
 import (
 	"context"
 
-	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/observability"
@@ -20,7 +19,8 @@ var BaseServiceInjections = []gioc.Token{
 // BaseService is embedded by infrastructure and domain services. Bootstrap
 // resolves the lifecycle and the logger, derives the service's context from
 // the application's, and gives the service its own observability service
-// writing through the service's logger.
+// writing through the service's logger. Observability is nil when the
+// resolved service already had a logger (the error is logged).
 type BaseService struct {
 	Ctx  context.Context
 	Stop context.CancelFunc
@@ -35,12 +35,11 @@ func (service *BaseService) Bootstrap(_ gioc.Token, injections gioc.Injections) 
 
 	service.Lifecycle = gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, injections)
 	service.Logger = gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
-	if resolved, _ := gioc.Resolve[*observability.Service](react.ObservabilityServiceToken, injections); resolved != nil {
-		// Fork keeps a shared instance untouched; the service logs through its own logger.
-		service.Observability = resolved.Fork()
-		if logger, ok := service.Logger.(*author.Logger); ok {
-			service.Observability.UseLogger(logger)
-		}
+	service.Observability, _ = gioc.Resolve[*observability.Service](react.ObservabilityServiceToken, injections)
+	if err := service.Observability.SetLogger(service.Logger); err != nil {
+		// A shared instance already writes through another service's logger.
+		service.Logger.Error("Observability service rejected the service logger: %s", err)
+		service.Observability = nil
 	}
 
 	service.Ctx, service.Stop = service.Lifecycle.DeriveContext()
