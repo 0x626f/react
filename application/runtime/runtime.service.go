@@ -8,475 +8,386 @@ import (
 	"sync"
 	"time"
 
-	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
 
-var (
-	// ErrUnknown reports a configuration that no module registered.
-	ErrUnknown = errors.New("runtime: configuration is not managed")
-	// ErrDocument reports a configuration that is not a JSON object.
-	ErrDocument = errors.New("runtime: configuration must be an object")
-	// ErrNotEditable reports the removal of a field the configuration does not have.
-	ErrNotEditable = errors.New("runtime: configuration field is not editable")
-	// ErrStarted rejects a process service registered after the application runs.
-	ErrStarted = errors.New("runtime: register process services before Run")
-)
-
-// Store persists one configuration document, for example as one database row.
-// A Store that may be empty before its first save also implements Initializer.
-type Store interface {
-	Load(context.Context) (json.RawMessage, error)
-	Save(context.Context, json.RawMessage) error
-}
-
-// ProcessService serves until its context ends. Constructors register it with
-// the injected configuration service; the application starts it on Run.
-type ProcessService interface {
-	Run(context.Context) error
-}
-
-// DynamicService follows a managed configuration. Registration order is
-// dependency order: stop reverses it; start preserves it.
-type DynamicService interface {
+// Component is one managed part of the domain whose configuration is a C.
+// Start prepares and launches it from the current settings; the context
+// passed to Start only bounds the preparation. Stop ends what Start launched
+// and returns once its accepted work has drained. A component may be started
+// again after it stopped. Update(config) is Stop, then writing config, then
+// Start: a running component drains, takes config and starts again under it; a
+// stopped component is left stopped. A component whose configuration comes from
+// the managed settings reads them again at its next Start, so the settings
+// stay the authority; Update never saves them.
+type Component[C any] interface {
 	Start(context.Context) error
 	Stop(context.Context) error
-	UpdateConfig(context.Context, json.RawMessage) error
+	Update(config *C) error
 }
 
-// Listener checks a candidate without applying it, so a rejected change is
-// never saved. A DynamicService that is also a Listener prepares its own change.
-type Listener interface {
-	Prepare(ctx context.Context, document json.RawMessage) (Prepared, error)
+// member is one registered component: its value, for Lookup, and its lifecycle.
+type member struct {
+	value any
+	start func(context.Context) error
+	stop  func(context.Context) error
 }
 
-// Prepared is a checked change. Document, when set by the first listener, is
-// the form to save (for example with defaults filled). Value is a typed
-// candidate later listeners of the same update read with PreparedValue. Apply
-// runs after the change is saved.
-type Prepared struct {
-	Document json.RawMessage
-	Value    any
-	Apply    func(context.Context) error
+// Observer follows the services: Started after they start, with or without an
+// update; Halted after management stops them.
+type Observer interface {
+	Started(context.Context)
+	Halted(context.Context)
 }
 
-// Selector names the part of a document a service follows. An update that
-// leaves a service's selection unchanged neither stops nor restarts it. A
-// service without a selector follows the whole document.
-type Selector interface {
-	Select(json.RawMessage) (json.RawMessage, error)
-}
+// failureStop bounds the stop of failed services: nothing waits for that
+// stop, so a service that cannot drain must not hold the application.
+const failureStop = 30 * time.Second
 
-// KeyedService is a dynamic service of one key. Updates
-// that change only the selections of different keys run concurrently: one
-// key's drain never waits for another's. A keyed service never stops the
-// services registered after it.
-type KeyedService interface {
-	DynamicService
-	Selector
-	Key() string
-}
-
-type preparedValueKey struct{}
-
-// PreparedValue returns the typed candidate an earlier listener prepared in
-// the current update, or nil.
-func PreparedValue(ctx context.Context) any { return ctx.Value(preparedValueKey{}) }
-
-// RuntimeConfigurationService is the application's runtime owner. It holds the
-// process services started by Run and every updatable configuration with the
-// dynamic services that follow it: a change is checked by the services it
-// affects, saved, and then propagated to them. Nothing polls storage; a
-// configuration changes only through Update.
-type RuntimeConfigurationService struct {
+// Service is the application's lifecycle. It holds the process services that
+// Run starts (RegisterProcess, Begin) and the domain's components: they start
+// in registration order and stop in reverse order, so a component registered
+// after its dependencies (as construction order guarantees) starts after them
+// and stops before them. Management starts and stops them; a settings update
+// stops them, saves the settings and starts them again. A component whose work
+// fails fails them all until they start again.
+type Service struct {
+	base      context.Context
 	mu        sync.Mutex
-	configs   map[gioc.Token]*managed
+	members   []member
+	started   int
+	running   bool
+	run       context.Context
+	cancel    context.CancelFunc
+	runs      uint64
+	state     State
+	failure   string
+	phase     string
+	observers []Observer
+	status    sync.Mutex
+	view      Status
+	name      string
+	codes     func(error) string
 	processes []ProcessService
-	started   bool
+	began     bool
 }
 
-type entry struct {
-	listener Listener
-	service  DynamicService
-	selector Selector
-	key      string
-	keyed    bool
+// FailureCode is the ErrorCode of a failure when no error codes are set.
+const FailureCode = "failed"
+
+// NewService builds the application's lifecycle; ctx is the application's
+// lifetime, under which Go and Every run their work. Status reports the
+// domain's components under name.
+func NewService(ctx context.Context, name string) *Service {
+	services := &Service{base: ctx, state: Stopped, phase: "idle", name: name}
+	services.publishLocked()
+	return services
 }
 
-type managed struct {
-	store Store
-	// mu guards the document; it is never held while a service stops or
-	// starts. Saving and applying hold it, so they are serialized.
-	mu       sync.Mutex
-	document json.RawMessage
-	// version changes with every saved document.
-	version  uint64
-	keyLocks map[string]*sync.Mutex
-	// entriesMu guards the listener list only and is never held while a
-	// listener runs, so a service may register or unregister from anywhere,
-	// including while it stops inside an update.
-	entriesMu sync.Mutex
-	entries   []*entry
-}
-
-func NewConfigurationService() *RuntimeConfigurationService {
-	return &RuntimeConfigurationService{configs: map[gioc.Token]*managed{}}
-}
-
-// RegisterProcess adds a process service; Run starts every registered service.
-func (service *RuntimeConfigurationService) RegisterProcess(process ProcessService) error {
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	if process == nil || service.started {
+// RegisterProcess adds a process service; Run starts every registered one.
+func (services *Service) RegisterProcess(process ProcessService) error {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	if process == nil || services.began {
 		return ErrStarted
 	}
-	service.processes = append(service.processes, process)
+	services.processes = append(services.processes, process)
 	return nil
 }
 
-// Begin closes process registration and returns the services to run.
-func (service *RuntimeConfigurationService) Begin() []ProcessService {
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	service.started = true
-	return append([]ProcessService(nil), service.processes...)
+// Begin closes process registration and returns the process services to run.
+func (services *Service) Begin() []ProcessService {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	services.began = true
+	return append([]ProcessService(nil), services.processes...)
 }
 
-// Manage registers a configuration with its current document and its store.
-func (service *RuntimeConfigurationService) Manage(token gioc.Token, store Store, document json.RawMessage) error {
-	if store == nil || !object(document) {
-		return ErrDocument
+// UseErrorCodes sets how a failure becomes the ErrorCode of the status, for
+// example a public error code; call it while the application is constructed.
+// Without it every failure is FailureCode.
+func (services *Service) UseErrorCodes(codes func(error) string) {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	services.codes = codes
+}
+
+func (services *Service) code(err error) string {
+	if services.codes == nil {
+		return FailureCode
 	}
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	service.configs[token] = &managed{store: store, document: clone(document), keyLocks: map[string]*sync.Mutex{}}
+	return services.codes(err)
+}
+
+// Add registers a component with service. Components are registered while
+// the application is constructed; a component added while they run is
+// refused. Add is a function, not a method, because the component's
+// configuration type is its own.
+func Add[C any](service *Service, component Component[C]) error {
+	return service.add(member{value: component, start: component.Start, stop: component.Stop})
+}
+
+func (services *Service) add(registered member) error {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	if services.running {
+		return ErrState
+	}
+	services.members = append(services.members, registered)
 	return nil
 }
 
-func (service *RuntimeConfigurationService) config(token gioc.Token) (*managed, error) {
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	config, ok := service.configs[token]
-	if !ok {
-		return nil, ErrUnknown
-	}
-	return config, nil
+// Go registers work that runs from Start until Stop. Work that returns an
+// error while the services run fails them.
+func (services *Service) Go(run func(context.Context) error) error {
+	work := &worker{services: services, run: run}
+	return services.add(member{value: work, start: work.Start, stop: work.Stop})
 }
 
-// Listen adds a listener that follows the configuration.
-func (service *RuntimeConfigurationService) Listen(token gioc.Token, listener Listener) error {
-	if listener == nil {
-		return ErrUnknown
-	}
-	return service.add(token, &entry{listener: listener})
-}
-
-// Register appends a dynamic service to the configuration's lifecycle. A
-// KeyedService joins its key's batch.
-func (service *RuntimeConfigurationService) Register(token gioc.Token, dynamic DynamicService) error {
-	if dynamic == nil {
-		return ErrUnknown
-	}
-	value := &entry{service: dynamic}
-	if listener, ok := dynamic.(Listener); ok {
-		value.listener = listener
-	} else {
-		value.listener = &dynamicListener{service: dynamic}
-	}
-	value.selector, _ = dynamic.(Selector)
-	if keyed, ok := dynamic.(KeyedService); ok {
-		value.key, value.keyed = keyed.Key(), true
-		if value.key == "" {
-			return ErrUnknown
-		}
-	}
-	return service.add(token, value)
-}
-
-func (service *RuntimeConfigurationService) add(token gioc.Token, value *entry) error {
-	config, err := service.config(token)
-	if err != nil {
-		return err
-	}
-	config.entriesMu.Lock()
-	defer config.entriesMu.Unlock()
-	config.entries = append(config.entries, value)
-	return nil
-}
-
-// Unregister removes a dynamic service, for example one whose owner ended.
-func (service *RuntimeConfigurationService) Unregister(token gioc.Token, dynamic DynamicService) {
-	config, err := service.config(token)
-	if err != nil {
-		return
-	}
-	config.entriesMu.Lock()
-	defer config.entriesMu.Unlock()
-	config.entries = slices.DeleteFunc(config.entries, func(value *entry) bool { return value.service == dynamic })
-}
-
-// Document returns the configuration as it is saved.
-func (service *RuntimeConfigurationService) Document(token gioc.Token) (json.RawMessage, error) {
-	config, err := service.config(token)
-	if err != nil {
-		return nil, err
-	}
-	config.mu.Lock()
-	defer config.mu.Unlock()
-	return clone(config.document), nil
-}
-
-// plan is the effect of one candidate on the registered services.
-type plan struct {
-	// affected services stop before the save and start after it.
-	affected []bool
-	// prepared services check the candidate: every affected one and every
-	// unkeyed one, which validates the whole document.
-	prepared []bool
-	keys     []string
-}
-
-func planUpdate(entries []*entry, base, candidate json.RawMessage) (plan, error) {
-	result := plan{affected: make([]bool, len(entries)), prepared: make([]bool, len(entries))}
-	keys := map[string]bool{}
-	cascade := false
-	for index, value := range entries {
-		_, dynamic := value.listener.(DynamicService)
-		if !dynamic {
-			// A listener that only checks and applies is never stopped, so no
-			// service waits for it.
-			result.prepared[index] = true
-			continue
-		}
-		changed := cascade || value.selector == nil
-		if !changed {
-			previous, err := value.selector.Select(base)
-			if err != nil {
-				return result, err
-			}
-			next, err := value.selector.Select(candidate)
-			if err != nil {
-				return result, err
-			}
-			changed = !Same(previous, next)
-		}
-		result.affected[index] = changed
-		result.prepared[index] = changed || !value.keyed
-		if changed {
-			keys[value.key] = true
-			// Services registered after an affected unkeyed service depend on it.
-			cascade = cascade || !value.keyed
-		}
-	}
-	for key := range keys {
-		result.keys = append(result.keys, key)
-	}
-	slices.Sort(result.keys)
-	return result, nil
-}
-
-func (config *managed) lock(keys []string) func() {
-	config.mu.Lock()
-	locks := make([]*sync.Mutex, 0, len(keys))
-	for _, key := range keys {
-		lock := config.keyLocks[key]
-		if lock == nil {
-			lock = &sync.Mutex{}
-			config.keyLocks[key] = lock
-		}
-		locks = append(locks, lock)
-	}
-	config.mu.Unlock()
-	for _, lock := range locks {
-		lock.Lock()
-	}
-	return func() {
-		for index := len(locks) - 1; index >= 0; index-- {
-			locks[index].Unlock()
-		}
-	}
-}
-
-func (config *managed) snapshot() (json.RawMessage, uint64, []*entry) {
-	config.mu.Lock()
-	document, version := clone(config.document), config.version
-	config.mu.Unlock()
-	config.entriesMu.Lock()
-	defer config.entriesMu.Unlock()
-	return document, version, append([]*entry(nil), config.entries...)
-}
-
-func covers(held []string, keys []string) bool {
-	for _, key := range keys {
-		if !slices.Contains(held, key) {
-			return false
-		}
-	}
-	return true
-}
-
-func samePlan(left, right plan) bool {
-	return slices.Equal(left.affected, right.affected) && slices.Equal(left.keys, right.keys)
-}
-
-func prepareAll(ctx context.Context, entries []*entry, planned plan, candidate json.RawMessage) ([]Prepared, json.RawMessage, error) {
-	changes := make([]Prepared, len(entries))
-	saved := candidate
-	first := true
-	for index, value := range entries {
-		if !planned.prepared[index] {
-			continue
-		}
-		prepared, err := value.listener.Prepare(ctx, clone(candidate))
-		if err != nil {
-			return nil, nil, err
-		}
-		if first && prepared.Document != nil {
-			saved = prepared.Document
-		}
-		first = false
-		if prepared.Value != nil {
-			ctx = context.WithValue(ctx, preparedValueKey{}, prepared.Value)
-		}
-		changes[index] = prepared
-	}
-	if !object(saved) {
-		return nil, nil, ErrDocument
-	}
-	return changes, saved, nil
-}
-
-// errRetry restarts an update whose batch grew while it waited.
-var errRetry = errors.New("runtime: update batch changed")
-
-// Update applies a merge patch. The services whose selection changes form the
-// update's batch: every unkeyed service checks the result, the batch stops in
-// reverse registration order, the document is saved, every prepared service
-// applies it and the batch starts in registration order. Updates of disjoint
-// keyed batches run concurrently; their saves are serialized and each one is
-// merged onto the latest document. A rejected change leaves storage and the
-// services as they were. A failed Apply is returned after the change is saved:
-// the saved configuration is what the services must reach.
-func (service *RuntimeConfigurationService) Update(ctx context.Context, token gioc.Token, patch json.RawMessage) error {
-	config, err := service.config(token)
-	if err != nil {
-		return err
-	}
-	for {
-		if err = config.update(ctx, patch); !errors.Is(err, errRetry) {
-			return err
-		}
-	}
-}
-
-func (config *managed) update(ctx context.Context, patch json.RawMessage) error {
-	base, version, entries := config.snapshot()
-	candidate, err := Merge(base, patch)
-	if err != nil {
-		return err
-	}
-	planned, err := planUpdate(entries, base, candidate)
-	if err != nil {
-		return err
-	}
-	unlock := config.lock(planned.keys)
-	defer unlock()
-	if latest, latestVersion, latestEntries := config.snapshot(); latestVersion != version || len(latestEntries) != len(entries) {
-		// The document or the services changed while this update waited.
-		held := planned.keys
-		base, version, entries = latest, latestVersion, latestEntries
-		if candidate, err = Merge(base, patch); err != nil {
-			return err
-		}
-		if planned, err = planUpdate(entries, base, candidate); err != nil {
-			return err
-		}
-		if !covers(held, planned.keys) {
-			return errRetry
-		}
-	}
-	changes, saved, err := prepareAll(ctx, entries, planned, candidate)
-	if err != nil {
-		return err
-	}
-	// Stop dependents before their dependencies. On failure, no candidate is
-	// saved or applied; restart only the services that stopped successfully.
-	stopped := make([]DynamicService, 0, len(entries))
-	restart := func(ctx context.Context) error {
-		for index := len(stopped) - 1; index >= 0; index-- {
-			if err := stopped[index].Start(ctx); err != nil {
-				return err
+// Every registers work that runs once at Start and then at every interval
+// until Stop. Its failures are its own to report; they never fail the services.
+func (services *Service) Every(interval time.Duration, run func(context.Context)) error {
+	return services.Go(func(ctx context.Context) error {
+		ticker := time.NewTicker(interval)
+		defer ticker.Stop()
+		for {
+			run(ctx)
+			select {
+			case <-ctx.Done():
+				return nil
+			case <-ticker.C:
 			}
 		}
+	})
+}
+
+// OnStart registers preparation that runs when the services start, in
+// registration order with the other services; its failure fails the start.
+func (services *Service) OnStart(start func(context.Context) error) error {
+	return services.Hook(start, nil)
+}
+
+// Hook registers start and stop as one service; either may be nil.
+func (services *Service) Hook(start, stop func(context.Context) error) error {
+	registered := &hook{start: start, stop: stop}
+	return services.add(member{value: registered, start: registered.Start, stop: registered.Stop})
+}
+
+// Observe adds an observer; call it while the application is constructed.
+func (services *Service) Observe(observer Observer) {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	services.observers = append(services.observers, observer)
+}
+
+// Start starts every service in registration order. A failure stops the
+// services already started, in reverse order, and fails them.
+func (services *Service) Start(ctx context.Context) error {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	return services.startLocked(ctx)
+}
+
+// Stop stops the services in reverse registration order; management halts the
+// domain, so the resources its services hold are released.
+func (services *Service) Stop(ctx context.Context) error {
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	err := services.stopLocked(ctx)
+	if err == nil {
+		services.state, services.failure = Stopped, ""
+		for _, observer := range services.observers {
+			observer.Halted(ctx)
+		}
+	}
+	services.publishLocked()
+	return err
+}
+
+func (services *Service) startLocked(ctx context.Context) error {
+	if services.running {
 		return nil
 	}
-	recoverPrevious := func(err error) error {
-		recovery, cancel := context.WithTimeout(context.WithoutCancel(ctx), 30*time.Second)
-		defer cancel()
-		return errors.Join(err, restart(recovery))
+	services.phase = "starting"
+	services.running = true
+	services.runs++
+	services.run, services.cancel = context.WithCancel(services.base)
+	for services.started < len(services.members) {
+		if err := services.members[services.started].start(ctx); err != nil {
+			err = errors.Join(err, services.stopLocked(ctx))
+			services.state, services.failure, services.phase = Failed, services.code(err), "idle"
+			services.publishLocked()
+			return err
+		}
+		services.started++
 	}
-	for index := len(entries) - 1; index >= 0; index-- {
-		if !planned.affected[index] {
-			continue
-		}
-		if dynamic, ok := entries[index].listener.(DynamicService); ok {
-			if err := dynamic.Stop(ctx); err != nil {
-				return recoverPrevious(err)
-			}
-			stopped = append(stopped, dynamic)
-		}
+	services.state, services.failure, services.phase = Running, "", "idle"
+	for _, observer := range services.observers {
+		observer.Started(ctx)
 	}
-	config.mu.Lock()
-	if config.version != version {
-		// A disjoint batch saved meanwhile: merge onto its document and check
-		// the result again. Its services are not in this batch.
-		rebased, err := Merge(config.document, patch)
-		var replanned plan
-		if err == nil {
-			replanned, err = planUpdate(entries, config.document, rebased)
-		}
-		if err == nil && !samePlan(planned, replanned) {
-			err = errRetry
-		}
-		if err == nil {
-			changes, saved, err = prepareAll(ctx, entries, planned, rebased)
-		}
-		if err != nil {
-			config.mu.Unlock()
-			if errors.Is(err, errRetry) {
-				if recovery := recoverPrevious(nil); recovery != nil {
-					return recovery
-				}
-				return errRetry
-			}
-			return recoverPrevious(err)
-		}
+	services.publishLocked()
+	return nil
+}
+
+func (services *Service) stopLocked(ctx context.Context) error {
+	if !services.running {
+		return nil
 	}
-	if err = config.store.Save(ctx, saved); err != nil {
-		config.mu.Unlock()
-		return recoverPrevious(err)
-	}
-	config.document = clone(saved)
-	config.version++
+	services.phase = "draining"
+	services.publishLocked()
+	services.cancel()
 	var failures []error
-	for _, change := range changes {
-		if change.Apply != nil {
-			failures = append(failures, change.Apply(ctx))
+	for services.started > 0 {
+		services.started--
+		failures = append(failures, services.members[services.started].stop(ctx))
+	}
+	services.running, services.phase = false, "idle"
+	return errors.Join(failures...)
+}
+
+// fail ends the run that failed with err: its services stop and the domain is
+// failed until it starts again.
+func (services *Service) fail(run uint64, err error) {
+	go func() {
+		services.mu.Lock()
+		defer services.mu.Unlock()
+		if services.runs != run || !services.running {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.Background(), failureStop)
+		defer cancel()
+		_ = services.stopLocked(ctx)
+		services.state, services.failure = Failed, services.code(err)
+		services.publishLocked()
+	}()
+}
+
+// Status reports the services without waiting behind a start, stop or update.
+func (services *Service) Status() Status {
+	services.status.Lock()
+	defer services.status.Unlock()
+	return services.view
+}
+
+// Running reports whether the services run.
+func (services *Service) Running() bool { return services.Status().State == Running }
+
+func (services *Service) publishLocked() {
+	services.status.Lock()
+	services.view = Status{Service: services.name, State: services.state, Phase: services.phase, ErrorCode: services.failure}
+	services.status.Unlock()
+}
+
+// Follow registers the components with the domain's settings, after the
+// settings' own check: an update that changes the part they select stops
+// them, saves the settings and starts them again if they were running or
+// failed.
+func (services *Service) Follow(settings *Settings) error {
+	return settings.Register(react.ManagedSettingsToken, &follower{services: services, settings: settings})
+}
+
+// Lookup returns the first registered component of type T.
+func Lookup[T any](services *Service) (T, bool) {
+	var zero T
+	if services == nil {
+		return zero, false
+	}
+	services.mu.Lock()
+	registered := slices.Clone(services.members)
+	services.mu.Unlock()
+	for _, service := range registered {
+		if value, ok := service.value.(T); ok {
+			return value, true
 		}
 	}
-	config.mu.Unlock()
-	if err := errors.Join(failures...); err != nil {
-		return err
+	return zero, false
+}
+
+// follower is the services' place in the managed configuration's update order.
+type follower struct {
+	services *Service
+	settings *Settings
+	resume   bool
+}
+
+var _ DynamicService = (*follower)(nil)
+var _ Selector = (*follower)(nil)
+
+func (follower *follower) Select(document json.RawMessage) (json.RawMessage, error) {
+	return follower.settings.Select(document)
+}
+
+func (follower *follower) Stop(ctx context.Context) error {
+	services := follower.services
+	services.mu.Lock()
+	defer services.mu.Unlock()
+	follower.resume = services.running || services.state == Failed
+	err := services.stopLocked(ctx)
+	if err != nil {
+		services.state, services.failure = Failed, services.code(err)
 	}
-	return restart(ctx)
+	services.publishLocked()
+	return err
 }
 
-type dynamicListener struct{ service DynamicService }
+// UpdateConfig has nothing to apply: the settings are current once saved, and
+// every service reads them when it starts.
+func (follower *follower) UpdateConfig(context.Context, json.RawMessage) error { return nil }
 
-func (listener *dynamicListener) Start(ctx context.Context) error { return listener.service.Start(ctx) }
-func (listener *dynamicListener) Stop(ctx context.Context) error  { return listener.service.Stop(ctx) }
-func (listener *dynamicListener) UpdateConfig(ctx context.Context, document json.RawMessage) error {
-	return listener.service.UpdateConfig(ctx, document)
+func (follower *follower) Start(ctx context.Context) error {
+	if !follower.resume {
+		return nil
+	}
+	return follower.services.Start(ctx)
 }
-func (listener *dynamicListener) Prepare(_ context.Context, document json.RawMessage) (Prepared, error) {
-	return Prepared{Apply: func(ctx context.Context) error { return listener.service.UpdateConfig(ctx, clone(document)) }}, nil
+
+// worker runs one function of Go under its own child of the run context.
+type worker struct {
+	services *Service
+	run      func(context.Context) error
+	cancel   context.CancelFunc
+	done     chan struct{}
+}
+
+func (worker *worker) Start(context.Context) error {
+	services := worker.services
+	ctx, cancel := context.WithCancel(services.run)
+	run := services.runs
+	worker.cancel, worker.done = cancel, make(chan struct{})
+	go func() {
+		defer close(worker.done)
+		if err := worker.run(ctx); err != nil && ctx.Err() == nil {
+			services.fail(run, err)
+		}
+	}()
+	return nil
+}
+
+func (worker *worker) Stop(ctx context.Context) error {
+	if worker.cancel == nil {
+		return nil
+	}
+	worker.cancel()
+	select {
+	case <-worker.done:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
+}
+
+type hook struct{ start, stop func(context.Context) error }
+
+func (hook *hook) Start(ctx context.Context) error {
+	if hook.start == nil {
+		return nil
+	}
+	return hook.start(ctx)
+}
+
+func (hook *hook) Stop(ctx context.Context) error {
+	if hook.stop == nil {
+		return nil
+	}
+	return hook.stop(ctx)
 }

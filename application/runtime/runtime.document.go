@@ -136,7 +136,7 @@ func clone(document json.RawMessage) json.RawMessage {
 
 // editable is the saved form of settings: their editable part without bound
 // shared values.
-func editable(settings Settings, binder ConfigurationBinder) (json.RawMessage, error) {
+func editable(settings Configuration, binder ConfigurationBinder) (json.RawMessage, error) {
 	raw, err := json.Marshal(settings.ServiceConfiguration())
 	if err != nil {
 		return nil, err

@@ -14,7 +14,7 @@ import (
 // container. Run owns serving and resource shutdown.
 type Application struct {
 	ctx      context.Context
-	runtime  *runtime.RuntimeConfigurationService
+	runtime  *runtime.Service
 	shutdown func()
 	mu       sync.Mutex
 	ran      bool
@@ -48,7 +48,7 @@ func Create(shell *gioc.Module, domain ...*gioc.Module) (*Application, error) {
 		shutdown()
 		return nil, err
 	}
-	service, err := gioc.Get[*runtime.RuntimeConfigurationService](container, react.ConfigurationServiceToken, module)
+	service, err := gioc.Get[*runtime.Service](container, react.RuntimeServiceToken, module)
 	if err != nil {
 		shutdown()
 		return nil, err

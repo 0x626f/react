@@ -32,19 +32,19 @@ const (
 	ObservabilityServiceToken gioc.Token = "ObservabilityService"
 )
 
-// Runtime configuration and managed settings, provided by the application
-// shell (react/application and react/application/runtime).
+// Runtime lifecycle and managed settings, provided by the application shell
+// (react/application and react/application/runtime).
 const (
-	// ConfigurationServiceToken resolves the
-	// *runtime.RuntimeConfigurationService.
-	ConfigurationServiceToken gioc.Token = "RuntimeConfigurationService"
-	// ServicesToken resolves the domain's *runtime.Services.
-	ServicesToken gioc.Token = "RuntimeServices"
-	// SettingsToken is provided by the domain: its initial runtime.Settings.
-	SettingsToken gioc.Token = "DomainSettings"
-	// SettingsServiceToken resolves the application's *runtime.SettingsService.
-	SettingsServiceToken gioc.Token = "RuntimeSettings"
-	// ManagedSettingsToken names the managed settings document in the runtime
-	// configuration service.
+	// RuntimeServiceToken resolves the application's lifecycle,
+	// *runtime.Service: process services and the domain's components.
+	RuntimeServiceToken gioc.Token = "RuntimeService"
+	// RuntimeSettingsToken resolves the application's managed settings,
+	// *runtime.Settings.
+	RuntimeSettingsToken gioc.Token = "RuntimeSettings"
+	// ConfigurationToken is provided by the domain: its initial
+	// runtime.Configuration, which RuntimeSettings restores.
+	ConfigurationToken gioc.Token = "DomainConfiguration"
+	// ManagedSettingsToken names the domain configuration's document in
+	// runtime.Settings, for services that register with it.
 	ManagedSettingsToken gioc.Token = "ApplicationManagedSettings"
 )

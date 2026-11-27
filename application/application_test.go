@@ -25,7 +25,7 @@ func (settings *fixtureSettings) ValidateUpdate() error {
 	}
 	return nil
 }
-func (settings *fixtureSettings) With(raw json.RawMessage) (runtime.Settings, error) {
+func (settings *fixtureSettings) With(raw json.RawMessage) (runtime.Configuration, error) {
 	candidate := *settings
 	return &candidate, candidate.ApplyServiceConfiguration(raw)
 }
@@ -41,11 +41,11 @@ var storeToken = gioc.NewToken("FixtureStore")
 
 func domainModule(served *bool, failure error, lifecycle *context.Context) *gioc.Module {
 	return gioc.NewModule("FixtureDomain").Global().Provide(
-		gioc.ValueProvider[runtime.Settings](react.SettingsToken, &fixtureSettings{Value: 1}, true),
-		gioc.FactoryProvider(gioc.NewToken("FixtureService"), gioc.NewFactory(gioc.Inject(react.ConfigurationServiceToken, react.ApplicationContextToken, react.SettingsServiceToken), gioc.Singleton, func(values gioc.Injections) (*processFixture, error) {
+		gioc.ValueProvider[runtime.Configuration](react.ConfigurationToken, &fixtureSettings{Value: 1}, true),
+		gioc.FactoryProvider(gioc.NewToken("FixtureService"), gioc.NewFactory(gioc.Inject(react.RuntimeServiceToken, react.ApplicationContextToken, react.RuntimeSettingsToken), gioc.Singleton, func(values gioc.Injections) (*processFixture, error) {
 			*lifecycle = gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
 			service := &processFixture{run: func(context.Context) error { *served = true; return failure }}
-			return service, gioc.MustResolve[*runtime.RuntimeConfigurationService](react.ConfigurationServiceToken, values).RegisterProcess(service)
+			return service, gioc.MustResolve[*runtime.Service](react.RuntimeServiceToken, values).RegisterProcess(service)
 		}), false),
 	)
 }
@@ -79,12 +79,12 @@ func TestCreateRestoresSettingsFromTheConfiguredStore(t *testing.T) {
 	}
 	served := false
 	var lifecycle context.Context
-	var settings *runtime.SettingsService
-	var services *runtime.Services
+	var settings *runtime.Settings
+	var services *runtime.Service
 	capture := gioc.NewModule("FixtureCapture").Provide(
-		gioc.FactoryProvider(gioc.NewToken("FixtureCapture"), gioc.NewFactory(gioc.Inject(react.SettingsServiceToken, react.ServicesToken), gioc.Singleton, func(values gioc.Injections) (struct{}, error) {
-			settings = gioc.MustResolve[*runtime.SettingsService](react.SettingsServiceToken, values)
-			services = gioc.MustResolve[*runtime.Services](react.ServicesToken, values)
+		gioc.FactoryProvider(gioc.NewToken("FixtureCapture"), gioc.NewFactory(gioc.Inject(react.RuntimeSettingsToken, react.RuntimeServiceToken), gioc.Singleton, func(values gioc.Injections) (struct{}, error) {
+			settings = gioc.MustResolve[*runtime.Settings](react.RuntimeSettingsToken, values)
+			services = gioc.MustResolve[*runtime.Service](react.RuntimeServiceToken, values)
 			return struct{}{}, nil
 		}), false),
 	)
@@ -135,7 +135,7 @@ func (service *serviceFixture) Run(ctx context.Context) error { return service.s
 func TestRunCancelsAndWaitsForAllServicesBeforeShutdown(t *testing.T) {
 	failure := errors.New("serving failed")
 	ready, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	config := runtime.NewConfigurationService()
+	config := runtime.NewService(t.Context(), "test")
 	_ = config.RegisterProcess(&serviceFixture{serve: func(ctx context.Context) error {
 		close(ready)
 		<-ctx.Done()

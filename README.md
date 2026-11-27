@@ -341,8 +341,8 @@ Provide `reactpostgres.ConfigToken` with a `*postgres.Config` containing `URL` b
 application identity and lifetime (`ApplicationNameToken`, `ApplicationIdToken`,
 `ApplicationTagToken`, `ApplicationContextToken`, `ApplicationLifecycleToken`),
 logging (`LoggerToken`, `LoggerConfigToken`, `ObservabilityServiceToken`) and
-the runtime (`ConfigurationServiceToken`, `ServicesToken`, `SettingsToken`,
-`SettingsServiceToken`, `ManagedSettingsToken`). `types.go` holds the shared
+the runtime (`RuntimeServiceToken`, `RuntimeSettingsToken`,
+`ConfigurationToken`, `ManagedSettingsToken`). `types.go` holds the shared
 contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.ILifecycle`.
 
@@ -374,15 +374,30 @@ service.TraceError(service.Info("pricing", "quote.failed"), err).Error("Quote fa
 
 `application` also composes a whole process from one gioc graph, built once.
 The shell (`application.Module`) imports `ContextModule` and provides the
-runtime configuration service, the domain's services and the settings service;
-the domain module (Global) provides its `runtime.Settings`
-seed under `react.SettingsToken`, and its services register with
-`runtime.Services` while they are constructed.
+runtime's two parts:
+
+- `*runtime.Settings` (`react.RuntimeSettingsToken`) owns the managed
+  configuration. It restores the domain's typed `runtime.Configuration` once
+  (seed under `react.ConfigurationToken`, saved document in the `runtime.Store`,
+  overrides from the application file) and manages every change: a merge patch
+  (`Update`) is bound, validated and preflighted, the affected dynamic services
+  stop, the document is saved and the services start again. `Current` /
+  `CurrentOf` return the configuration in effect; `Manage`, `Register` and
+  `UpdateDocument` handle further documents and services that follow a part
+  of one.
+- `*runtime.Service` (`react.RuntimeServiceToken`) owns the lifecycle. Process
+  services register with `RegisterProcess` and `Run` starts them; the domain's
+  components (`runtime.Add`, `Go`, `Every`, `OnStart`, `Hook`) start in
+  registration order, stop in reverse and restart when the settings they
+  follow change. `Status` reports their state.
+
+The domain module (Global) provides the configuration seed, and its
+components register with the Service while they are constructed.
 
 ```go
 var DomainModule = gioc.NewModule("Domain").Global().Provide(
-    gioc.ValueProvider[runtime.Settings](react.SettingsToken, &Settings{}, true),
-    // services: runtime.Add(services, service) in their constructors
+    gioc.ValueProvider[runtime.Configuration](react.ConfigurationToken, &Settings{}, true),
+    // components: runtime.Add(service, component) in their constructors
 )
 
 process, err := application.Create(application.Module(application.Options{
@@ -399,8 +414,7 @@ err = process.Run() // runs process services until the context ends
 
 Infrastructure is behind interfaces:
 
-- `runtime.Store` persists the managed settings document; `runtime.Tracer`
-  records update steps (`runtime.LogTracer` writes debug logs).
+- `runtime.Store` persists the managed settings document.
 - `lease.Registry[S]` guards resources of any comparable type against
   duplicate deployments over a `lease.Store`: `lease.MemoryStore` for one
   instance, `redis.NewLeaseStore(client)` for instances sharing Redis.

@@ -3,50 +3,42 @@ package runtime
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"time"
 
+	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 )
-
-// Settings is a domain's managed settings. ServiceConfiguration is the saved,
-// editable form; ApplyServiceConfiguration replaces the editable settings and
-// rejects unknown fields; With prepares a candidate without changing these
-// settings, keeping their dependencies. Optional behaviour: Preflight
-// (ConfigurationPreflight), FileSettings, SettingsSelector, ConfigurationBinder
-// and ConfigurationRestorer.
-type Settings interface {
-	ServiceConfiguration() any
-	ApplyServiceConfiguration(json.RawMessage) error
-	ValidateUpdate() error
-	With(json.RawMessage) (Settings, error)
-}
 
 // operationTimeout bounds restoring and checking settings.
 const operationTimeout = 30 * time.Second
 
-// SettingsService holds the application's managed settings. It restores them
-// once, before anything starts, and follows the managed configuration as its
-// first listener: a candidate is bound, validated and preflighted before
-// anything stops, and adopted once it is saved. Services read Current when
-// they start.
-type SettingsService struct {
+// Settings holds the application's managed configuration. It restores the
+// domain's typed Configuration once, before anything starts, and manages it
+// as the document react.ManagedSettingsToken; further documents may be
+// managed beside it (Manage). A change to a document is checked by every
+// listener before anything stops, the affected dynamic services stop in
+// reverse registration order, the document is saved, every prepared change is
+// applied and the services start again. A rejected change is never saved.
+// Nothing polls storage; a document changes only through an update. Services
+// read Current when they start.
+type Settings struct {
 	mu      sync.RWMutex
-	current Settings
+	configs map[gioc.Token]*managed
+
+	current Configuration
 	binder  ConfigurationBinder
-	service *RuntimeConfigurationService
-	tracer  Tracer
 }
 
-var _ Listener = (*SettingsService)(nil)
-
-// NewSettingsService restores the saved settings onto seed: a first start saves
-// the validated seed, the settings the application file names override the
-// saved ones, and shared values are bound. It then manages the document with
-// the configuration service.
-func NewSettingsService(ctx context.Context, seed Settings, store Store, service *RuntimeConfigurationService) (*SettingsService, error) {
-	if seed == nil || store == nil || service == nil {
+// NewSettings restores the saved settings onto seed: a first start saves the
+// validated seed, the settings the application file names override the saved
+// ones, and values from outside the document are bound. The result is the
+// current configuration and the document react.ManagedSettingsToken.
+func NewSettings(ctx context.Context, seed Configuration, store Store) (*Settings, error) {
+	if seed == nil || store == nil {
 		return nil, ErrState
 	}
 	binder, _ := seed.(ConfigurationBinder)
@@ -105,100 +97,188 @@ func NewSettingsService(ctx context.Context, seed Settings, store Store, service
 			return nil, err
 		}
 	}
-	settings := &SettingsService{current: seed, binder: binder, service: service}
-	if err = service.Manage(react.ManagedSettingsToken, store, document); err != nil {
+	settings := &Settings{configs: map[gioc.Token]*managed{}, current: seed, binder: binder}
+	if err = settings.Manage(react.ManagedSettingsToken, store, document); err != nil {
 		return nil, err
 	}
-	return settings, service.Listen(react.ManagedSettingsToken, settings)
+	return settings, settings.Listen(react.ManagedSettingsToken, &domainListener{settings: settings})
 }
 
-// UseTracer records the steps of settings updates with tracer, for example a
-// LogTracer; nil disables tracing.
-func (settings *SettingsService) UseTracer(tracer Tracer) {
-	settings.mu.Lock()
-	defer settings.mu.Unlock()
-	settings.tracer = tracer
-}
-
-func (settings *SettingsService) currentTracer() Tracer {
-	settings.mu.RLock()
-	defer settings.mu.RUnlock()
-	return settings.tracer
-}
-
-// Current returns the settings the services run with.
-func (settings *SettingsService) Current() Settings {
+// Current returns the configuration the services run with.
+func (settings *Settings) Current() Configuration {
 	settings.mu.RLock()
 	defer settings.mu.RUnlock()
 	return settings.current
 }
 
-// CurrentOf returns the current settings as the domain's type.
-func CurrentOf[T Settings](settings *SettingsService) T {
+// CurrentOf returns the current configuration as the domain's type.
+func CurrentOf[T Configuration](settings *Settings) T {
 	value, _ := settings.Current().(T)
 	return value
 }
 
-// Saved returns the settings in their saved form, without bound shared values.
-func (settings *SettingsService) Saved() json.RawMessage {
+// Saved returns the configuration in its saved form, without bound values.
+func (settings *Settings) Saved() json.RawMessage {
 	raw, _ := editable(settings.Current(), settings.binder)
 	return raw
 }
 
-// Update applies a merge patch: the change is checked, saved and then
-// propagated to the services that follow it.
-func (settings *SettingsService) Update(ctx context.Context, patch json.RawMessage) error {
+// Update applies a merge patch to the domain's configuration: the change is
+// checked, saved and then propagated to the services that follow it.
+func (settings *Settings) Update(ctx context.Context, patch json.RawMessage) error {
 	if !object(patch) {
 		return ErrState
 	}
-	if tracer := settings.currentTracer(); tracer != nil {
-		ctx = tracer.Begin(ctx)
-	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	return settings.service.Update(ctx, react.ManagedSettingsToken, patch)
+	return settings.UpdateDocument(ctx, react.ManagedSettingsToken, patch)
 }
 
-// Preflight checks the current settings' external requirements.
-func (settings *SettingsService) Preflight(ctx context.Context) error {
+// Preflight checks the current configuration's external requirements.
+func (settings *Settings) Preflight(ctx context.Context) error {
 	if preflight, ok := settings.Current().(ConfigurationPreflight); ok {
 		return preflight.Preflight(ctx)
 	}
 	return nil
 }
 
-// Prepare checks a candidate document: shared values are bound, and the
-// settings are validated and preflighted. The candidate is the prepared
-// value later listeners read; it becomes current once the change is saved.
-func (settings *SettingsService) Prepare(ctx context.Context, document json.RawMessage) (Prepared, error) {
+// Select is the part of a document the domain's services follow: all of it,
+// unless the configuration selects a part (SettingsSelector).
+func (settings *Settings) Select(document json.RawMessage) (json.RawMessage, error) {
+	if selector, ok := settings.Current().(SettingsSelector); ok {
+		return selector.SelectSettings(document)
+	}
+	return document, nil
+}
+
+// Manage registers a further configuration document with its current content
+// and its store.
+func (settings *Settings) Manage(token gioc.Token, store Store, document json.RawMessage) error {
+	if store == nil || !object(document) {
+		return ErrDocument
+	}
+	settings.mu.Lock()
+	defer settings.mu.Unlock()
+	settings.configs[token] = &managed{store: store, document: clone(document), keyLocks: map[string]*sync.Mutex{}}
+	return nil
+}
+
+func (settings *Settings) config(token gioc.Token) (*managed, error) {
 	settings.mu.RLock()
-	current, tracer := settings.current, settings.tracer
-	settings.mu.RUnlock()
-	trace := func(ctx context.Context, step string, started time.Time, err error, fields map[string]string) {
-		if tracer != nil {
-			tracer.Step(ctx, step, time.Since(started), err, fields)
+	defer settings.mu.RUnlock()
+	config, ok := settings.configs[token]
+	if !ok {
+		return nil, ErrUnknown
+	}
+	return config, nil
+}
+
+// Listen adds a listener that checks and applies changes of a document.
+func (settings *Settings) Listen(token gioc.Token, listener Listener) error {
+	if listener == nil {
+		return ErrUnknown
+	}
+	return settings.add(token, &entry{listener: listener})
+}
+
+// Register appends a dynamic service to a document's lifecycle. A
+// KeyedService joins its key's batch.
+func (settings *Settings) Register(token gioc.Token, dynamic DynamicService) error {
+	if dynamic == nil {
+		return ErrUnknown
+	}
+	value := &entry{service: dynamic}
+	if listener, ok := dynamic.(Listener); ok {
+		value.listener = listener
+	} else {
+		value.listener = &dynamicListener{service: dynamic}
+	}
+	value.selector, _ = dynamic.(Selector)
+	if keyed, ok := dynamic.(KeyedService); ok {
+		value.key, value.keyed = keyed.Key(), true
+		if value.key == "" {
+			return ErrUnknown
 		}
 	}
-	started := time.Now()
+	return settings.add(token, value)
+}
+
+func (settings *Settings) add(token gioc.Token, value *entry) error {
+	config, err := settings.config(token)
+	if err != nil {
+		return err
+	}
+	config.entriesMu.Lock()
+	defer config.entriesMu.Unlock()
+	config.entries = append(config.entries, value)
+	return nil
+}
+
+// Unregister removes a dynamic service, for example one whose owner ended.
+func (settings *Settings) Unregister(token gioc.Token, dynamic DynamicService) {
+	config, err := settings.config(token)
+	if err != nil {
+		return
+	}
+	config.entriesMu.Lock()
+	defer config.entriesMu.Unlock()
+	config.entries = slices.DeleteFunc(config.entries, func(value *entry) bool { return value.service == dynamic })
+}
+
+// Document returns a configuration document as it is saved.
+func (settings *Settings) Document(token gioc.Token) (json.RawMessage, error) {
+	config, err := settings.config(token)
+	if err != nil {
+		return nil, err
+	}
+	config.mu.Lock()
+	defer config.mu.Unlock()
+	return clone(config.document), nil
+}
+
+// UpdateDocument applies a merge patch to a managed document. The services
+// whose selection changes form the update's batch: every unkeyed service
+// checks the result, the batch stops in reverse registration order, the
+// document is saved, every prepared service applies it and the batch starts in
+// registration order. Updates of disjoint keyed batches run concurrently;
+// their saves are serialized and each one is merged onto the latest document.
+// A rejected change leaves storage and the services as they were. A failed
+// Apply is returned after the change is saved: the saved configuration is
+// what the services must reach.
+func (settings *Settings) UpdateDocument(ctx context.Context, token gioc.Token, patch json.RawMessage) error {
+	config, err := settings.config(token)
+	if err != nil {
+		return err
+	}
+	for {
+		if err = config.update(ctx, patch); !errors.Is(err, errRetry) {
+			return err
+		}
+	}
+}
+
+// domainListener checks candidates of the domain's configuration: values from
+// outside the document are bound, and the configuration is validated and
+// preflighted. The candidate is the prepared value later listeners read; it
+// becomes current once the change is saved.
+type domainListener struct{ settings *Settings }
+
+func (listener *domainListener) Prepare(ctx context.Context, document json.RawMessage) (Prepared, error) {
+	settings := listener.settings
+	current := settings.Current()
 	bound, err := bind(ctx, settings.binder, document)
-	trace(ctx, "bind", started, err, describe(settings.binder, bound))
 	if err != nil {
 		return Prepared{}, fmt.Errorf("%w: %w", ErrConfiguration, err)
 	}
-	started = time.Now()
 	candidate, err := current.With(bound)
 	if err == nil {
 		err = candidate.ValidateUpdate()
 	}
-	trace(ctx, "validate", started, err, nil)
 	if err != nil {
 		return Prepared{}, fmt.Errorf("%w: %w", ErrConfiguration, err)
 	}
 	if preflight, ok := candidate.(ConfigurationPreflight); ok {
-		started = time.Now()
-		err = preflight.Preflight(ctx)
-		trace(ctx, "preflight", started, err, nil)
-		if err != nil {
+		if err = preflight.Preflight(ctx); err != nil {
 			return Prepared{}, err
 		}
 	}
@@ -212,13 +292,4 @@ func (settings *SettingsService) Prepare(ctx context.Context, document json.RawM
 		settings.mu.Unlock()
 		return nil
 	}}, nil
-}
-
-// Select is the part of a document the domain's services follow: all of it,
-// unless the settings select a part (SettingsSelector).
-func (settings *SettingsService) Select(document json.RawMessage) (json.RawMessage, error) {
-	if selector, ok := settings.Current().(SettingsSelector); ok {
-		return selector.SelectSettings(document)
-	}
-	return document, nil
 }
