@@ -20,9 +20,12 @@ var servicesInjections = gioc.Inject(react.ApplicationContextToken, Configuratio
 
 // newServices builds the application's services and has them follow the
 // managed settings.
-func newServices(name string, values gioc.Injections) (*Services, error) {
+func newServices(options Options, values gioc.Injections) (*Services, error) {
 	gioc.Require(values, servicesInjections...)
-	services := NewServices(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), name)
+	services := NewServices(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), options.Name)
+	if options.ErrorCodes != nil {
+		services.UseErrorCodes(options.ErrorCodes)
+	}
 	return services, services.Follow(gioc.MustResolve[*RuntimeConfigurationService](ConfigurationServiceToken, values), gioc.MustResolve[*SettingsService](SettingsServiceToken, values))
 }
 

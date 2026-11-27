@@ -22,14 +22,23 @@ var (
 	ManagedSettingsToken = gioc.NewToken("ApplicationManagedSettings")
 )
 
-// Module provides the runtime configuration service and the domain's services,
-// reported under name, to the whole application. The settings service
-// (SettingsServiceToken) is provided by the application shell.
-func Module(name string) *gioc.Module {
+// Options configure the runtime module.
+type Options struct {
+	// Name is the service the status reports.
+	Name string
+	// ErrorCodes maps a failure to the ErrorCode of the status; see
+	// Services.UseErrorCodes.
+	ErrorCodes func(error) string
+}
+
+// Module provides the runtime configuration service and the domain's services
+// to the whole application. The settings service (SettingsServiceToken) is
+// provided by the application shell.
+func Module(options Options) *gioc.Module {
 	return gioc.NewModule("ApplicationRuntime").Global().Provide(
 		gioc.ValueProvider(ConfigurationServiceToken, NewConfigurationService(), true),
 		gioc.FactoryProvider(ServicesToken, gioc.NewFactory(servicesInjections, gioc.Singleton, func(values gioc.Injections) (*Services, error) {
-			return newServices(name, values)
+			return newServices(options, values)
 		}), true),
 	)
 }

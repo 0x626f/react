@@ -26,6 +26,8 @@
 - reusable base service structs for context, logger, and config injection
 - optional Redis, PostgreSQL, and RabbitMQ modules
 - a generic transactional outbox with PostgreSQL and Redis storage
+- an application shell (`application`) with managed settings, an ordered
+  services lifecycle, resource leases and a configurable cipher
 
 ## Installation
 
@@ -325,6 +327,51 @@ var PostgresModule = reactpostgres.ForRepositories([]reactpostgres.RepositoryCon
 ```
 
 Provide `reactpostgres.ConfigToken` with a `*postgres.Config` containing `URL` before adding the PostgreSQL module.
+
+## Application Shell
+
+`application` composes a process from one gioc graph, built once. The shell
+provides the lifecycle context, the runtime configuration service and the
+settings service; the domain module (Global) provides its `runtime.Settings`
+seed under `application.SettingsToken`, and its services register with
+`runtime.Services` while they are constructed.
+
+```go
+var DomainModule = gioc.NewModule("Domain").Global().Provide(
+    gioc.ValueProvider[runtime.Settings](application.SettingsToken, &Settings{}, true),
+    // services: runtime.Add(services, service) in their constructors
+)
+
+process, err := application.Create(application.Module(application.Options{
+    Name:       "pricing",
+    StoreToken: SettingsStoreToken, // any runtime.Store; memory without it
+    Imports:    []*gioc.Module{infrastructure},
+}), DomainModule)
+if err != nil {
+    log.Fatal(err)
+}
+err = process.Run() // runs process services until the context ends
+```
+
+Infrastructure is behind interfaces:
+
+- `runtime.Store` persists the managed settings document; `runtime.Tracer`
+  records update steps (`runtime.LogTracer` writes debug logs).
+- `lease.Registry[S]` guards resources of any comparable type against
+  duplicate deployments over a `lease.Store`: `lease.MemoryStore` for one
+  instance, `redis.NewLeaseStore(client)` for instances sharing Redis.
+- `cipher.CipherService` is an AES-256-GCM service configured per consumer.
+
+```go
+leases, err := lease.New(lease.Config[Platform]{
+    Store:         reactredis.NewLeaseStore(client),
+    Key:           func(p Platform) (string, error) { return "app:lease:pricing:" + p.Name, nil },
+    Service:       "pricing",
+    ApplicationID: id,
+})
+held, err := leases.Hold(ctx, platform) // held ends when the lease is lost
+go leases.Run(ctx, onLost)
+```
 
 ## Testing
 
