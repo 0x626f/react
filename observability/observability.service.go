@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/0x626f/author"
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
 
 // Identity names the application a Service logs for.
@@ -39,14 +41,31 @@ type Service struct {
 	logger   atomic.Pointer[author.Logger]
 }
 
-// New builds a service for identity over logger. errorFields may be nil for
-// DefaultErrorFields.
-func New(identity Identity, logger *author.Logger, errorFields ErrorFields) (*Service, error) {
+// Config configures every Service (react.ObservabilityConfigToken); nil keeps
+// the defaults.
+type Config struct {
+	// ErrorFields describes errors in records; DefaultErrorFields when nil.
+	ErrorFields ErrorFields
+}
+
+// ServiceInjections are the dependencies of a Service: the application name
+// and instance ID (the application shell provides both), the logger and the
+// Config.
+var ServiceInjections = gioc.Inject(react.ApplicationNameToken, react.ApplicationIdToken, react.LoggerToken, react.ObservabilityConfigToken)
+
+// NewService builds a service for the application's identity over its logger,
+// which must be an *author.Logger.
+func NewService(injections gioc.Injections) (*Service, error) {
+	gioc.Require(injections, ServiceInjections...)
+	resolved, _ := gioc.Resolve[react.ILogger](react.LoggerToken, injections)
+	logger, _ := resolved.(*author.Logger)
+	identity := Identity{Name: gioc.MustResolve[string](react.ApplicationNameToken, injections), ID: gioc.MustResolve[*string](react.ApplicationIdToken, injections)}
 	if identity.Name == "" || logger == nil {
-		return nil, errors.New("observability: application name and logger are required")
+		return nil, errors.New("observability: application name and an *author.Logger are required")
 	}
-	if errorFields == nil {
-		errorFields = DefaultErrorFields
+	errorFields := ErrorFields(DefaultErrorFields)
+	if config, _ := gioc.Resolve[*Config](react.ObservabilityConfigToken, injections); config != nil && config.ErrorFields != nil {
+		errorFields = config.ErrorFields
 	}
 	service := &Service{identity: identity, base: logger, errors: errorFields}
 	service.logger.Store(logger)

@@ -51,7 +51,7 @@ func TestModuleProvidesAnIdentityTaggedServicePerConsumer(t *testing.T) {
 	)
 	var traced []string
 	container := gioc.NewContainer()
-	if err := container.AddModules(identity, Module(Options{ErrorFields: func(record *author.JsonLogRecord, err error) *author.JsonLogRecord {
+	if err := container.AddModules(identity, Module(Config{ErrorFields: func(record *author.JsonLogRecord, err error) *author.JsonLogRecord {
 		traced = append(traced, err.Error())
 		return record
 	}})); err != nil {
@@ -98,11 +98,23 @@ func TestModuleProvidesAnIdentityTaggedServicePerConsumer(t *testing.T) {
 	}
 }
 
-func TestNewRequiresANameAndALogger(t *testing.T) {
-	if _, err := New(Identity{}, author.New(author.Config{}), nil); err == nil {
+func TestNewServiceRequiresANameAndAnAuthorLogger(t *testing.T) {
+	build := func(name string, logger react.ILogger) error {
+		_, err := NewService(gioc.Injections{
+			{Token: react.ApplicationNameToken, Instance: name},
+			{Token: react.ApplicationIdToken, Instance: (*string)(nil)},
+			{Token: react.LoggerToken, Instance: logger},
+			{Token: react.ObservabilityConfigToken, Instance: (*Config)(nil)},
+		})
+		return err
+	}
+	if build("", author.New(author.Config{})) == nil {
 		t.Fatal("missing name accepted")
 	}
-	if _, err := New(Identity{Name: "pricing"}, nil, nil); err == nil {
+	if build("pricing", nil) == nil {
 		t.Fatal("missing logger accepted")
+	}
+	if err := build("pricing", author.New(author.Config{})); err != nil {
+		t.Fatal(err)
 	}
 }

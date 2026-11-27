@@ -350,10 +350,10 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 
 `observability.LoggerModule()` provides the application logger
 (`react.LoggerToken`) from the `*observability.LoggerConfig` under
-`react.LoggerConfigToken`. `observability.Module(options)` imports it and gives
+`react.LoggerConfigToken`. `observability.Module(config)` imports it and gives
 every consumer its own `*observability.Service` (`react.ObservabilityServiceToken`)
 whose records carry the application name and instance ID; the application
-shell provides both. `Options.ErrorFields` decides how errors appear in
+shell provides both. `Config.ErrorFields` decides how errors appear in
 records (the error text by default).
 
 ```go
@@ -404,7 +404,7 @@ process, err := application.Create(application.Module(application.Options{
     Name:       "pricing",
     ID:         instanceID, // react.ApplicationIdToken
     StoreToken: SettingsStoreToken, // any runtime.Store; memory without it
-    Imports:    []*gioc.Module{config, observability.Module(observability.Options{}), infrastructure},
+    Imports:    []*gioc.Module{config, observability.Module(observability.Config{}), infrastructure},
 }), DomainModule)
 if err != nil {
     log.Fatal(err)
