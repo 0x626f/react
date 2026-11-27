@@ -15,11 +15,7 @@ import (
 // further managed documents.
 func newEngine(t *testing.T) *Settings {
 	t.Helper()
-	settings, err := NewSettings(t.Context(), &testSettings{}, &MemoryStore{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	return settings
+	return newSettings(t, &testSettings{}, &MemoryStore{})
 }
 
 type memoryStore struct {
@@ -364,7 +360,7 @@ func TestUnregisteredServiceLeavesUpdates(t *testing.T) {
 }
 
 func TestProcessRegistrationClosesAtBegin(t *testing.T) {
-	service := NewService(t.Context(), "test")
+	service := newService(t, "test", nil, nil)
 	if err := service.RegisterProcess(nil); !errors.Is(err, ErrStarted) {
 		t.Fatal(err)
 	}

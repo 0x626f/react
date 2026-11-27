@@ -8,8 +8,22 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 )
+
+// Config configures the lifecycle (react.RuntimeConfigToken); nil keeps the
+// defaults.
+type Config struct {
+	// ErrorCodes maps a failure to the ErrorCode of the status, for example a
+	// public error code. Without it every failure is FailureCode.
+	ErrorCodes func(error) string
+}
+
+// ServiceInjections are the dependencies of Service: the application's
+// lifetime context and name, the managed Settings its components follow, and
+// its Config.
+var ServiceInjections = gioc.Inject(react.ApplicationContextToken, react.ApplicationNameToken, react.RuntimeSettingsToken, react.RuntimeConfigToken)
 
 // Component is one managed part of the domain whose configuration is a C.
 // Start prepares and launches it from the current settings; the context
@@ -75,13 +89,28 @@ type Service struct {
 // FailureCode is the ErrorCode of a failure when no error codes are set.
 const FailureCode = "failed"
 
-// NewService builds the application's lifecycle; ctx is the application's
-// lifetime, under which Go and Every run their work. Status reports the
-// domain's components under name.
-func NewService(ctx context.Context, name string) *Service {
-	services := &Service{base: ctx, state: Stopped, phase: "idle", name: name}
+// NewService builds the application's lifecycle. The application's context
+// is the lifetime under which Go and Every run their work; Status reports the
+// domain's components under the application's name. The components follow
+// the managed settings: an update that changes the part they select stops
+// them, saves the settings and starts them again if they were running or
+// failed.
+func NewService(injections gioc.Injections) (*Service, error) {
+	gioc.Require(injections, ServiceInjections...)
+	services := &Service{
+		base:  gioc.MustResolve[context.Context](react.ApplicationContextToken, injections),
+		state: Stopped, phase: "idle",
+		name: gioc.MustResolve[string](react.ApplicationNameToken, injections),
+	}
+	if config, _ := gioc.Resolve[*Config](react.RuntimeConfigToken, injections); config != nil {
+		services.codes = config.ErrorCodes
+	}
 	services.publishLocked()
-	return services
+	settings := gioc.MustResolve[*Settings](react.RuntimeSettingsToken, injections)
+	if settings == nil {
+		return nil, ErrState
+	}
+	return services, settings.Register(react.ManagedSettingsToken, &follower{services: services, settings: settings})
 }
 
 // RegisterProcess adds a process service; Run starts every registered one.
@@ -101,15 +130,6 @@ func (services *Service) Begin() []ProcessService {
 	defer services.mu.Unlock()
 	services.began = true
 	return append([]ProcessService(nil), services.processes...)
-}
-
-// UseErrorCodes sets how a failure becomes the ErrorCode of the status, for
-// example a public error code; call it while the application is constructed.
-// Without it every failure is FailureCode.
-func (services *Service) UseErrorCodes(codes func(error) string) {
-	services.mu.Lock()
-	defer services.mu.Unlock()
-	services.codes = codes
 }
 
 func (services *Service) code(err error) string {
@@ -276,14 +296,6 @@ func (services *Service) publishLocked() {
 	services.status.Lock()
 	services.view = Status{Service: services.name, State: services.state, Phase: services.phase, ErrorCode: services.failure}
 	services.status.Unlock()
-}
-
-// Follow registers the components with the domain's settings, after the
-// settings' own check: an update that changes the part they select stops
-// them, saves the settings and starts them again if they were running or
-// failed.
-func (services *Service) Follow(settings *Settings) error {
-	return settings.Register(react.ManagedSettingsToken, &follower{services: services, settings: settings})
 }
 
 // Lookup returns the first registered component of type T.

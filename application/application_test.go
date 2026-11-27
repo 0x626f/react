@@ -135,7 +135,23 @@ func (service *serviceFixture) Run(ctx context.Context) error { return service.s
 func TestRunCancelsAndWaitsForAllServicesBeforeShutdown(t *testing.T) {
 	failure := errors.New("serving failed")
 	ready, canceled, release := make(chan struct{}), make(chan struct{}), make(chan struct{})
-	config := runtime.NewService(t.Context(), "test")
+	settings, err := runtime.NewSettings(gioc.Injections{
+		{Token: react.ApplicationContextToken, Instance: t.Context()},
+		{Token: react.ConfigurationToken, Instance: runtime.Configuration(&fixtureSettings{})},
+		{Token: react.RuntimeStoreToken, Instance: nil},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	config, err := runtime.NewService(gioc.Injections{
+		{Token: react.ApplicationContextToken, Instance: t.Context()},
+		{Token: react.ApplicationNameToken, Instance: "test"},
+		{Token: react.RuntimeSettingsToken, Instance: settings},
+		{Token: react.RuntimeConfigToken, Instance: nil},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
 	_ = config.RegisterProcess(&serviceFixture{serve: func(ctx context.Context) error {
 		close(ready)
 		<-ctx.Done()

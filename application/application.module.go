@@ -9,10 +9,8 @@
 package application
 
 import (
-	"context"
 	"errors"
 	"os"
-	"reflect"
 	"syscall"
 
 	"github.com/0x626f/gioc"
@@ -61,9 +59,12 @@ func Module(options Options) *gioc.Module {
 	imports := append([]*gioc.Module{
 		ContextModule(ContextConfig{Interruptions: signals, EnableShutDownHooks: true}),
 	}, options.Imports...)
-	injections := gioc.Inject(react.ConfigurationToken, react.ApplicationContextToken)
+	store := gioc.IProvider(gioc.ValueProvider[runtime.Store](react.RuntimeStoreToken, &runtime.MemoryStore{}, true))
 	if options.StoreToken != "" {
-		injections = append(injections, options.StoreToken)
+		store = gioc.FactoryProvider(react.RuntimeStoreToken, gioc.NewFactory(gioc.Inject(options.StoreToken), gioc.Singleton, func(values gioc.Injections) (runtime.Store, error) {
+			configured, _ := gioc.Resolve[runtime.Store](options.StoreToken, values)
+			return configured, nil
+		}), true)
 	}
 	return gioc.NewModule(gioc.NewToken("Application["+options.Name+"]")).Global().
 		Import(imports...).
@@ -71,24 +72,11 @@ func Module(options Options) *gioc.Module {
 			gioc.ValueProvider(react.ApplicationNameToken, options.Name, true),
 			gioc.ValueProvider(react.ApplicationIdToken, optional(options.ID), true),
 			gioc.ValueProvider(react.ApplicationTagToken, optional(options.Tag), true),
-			gioc.FactoryProvider(react.RuntimeSettingsToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*runtime.Settings, error) {
-				return newSettings(options, values)
-			}), true),
-			gioc.FactoryProvider(react.RuntimeServiceToken, gioc.NewFactory(gioc.Inject(react.ApplicationContextToken, react.RuntimeSettingsToken), gioc.Singleton, func(values gioc.Injections) (*runtime.Service, error) {
-				return newService(options, values)
-			}), true),
+			store,
+			gioc.ValueProvider(react.RuntimeConfigToken, &runtime.Config{ErrorCodes: options.ErrorCodes}, true),
+			gioc.FactoryProvider(react.RuntimeSettingsToken, gioc.NewFactory(runtime.SettingsInjections, gioc.Singleton, runtime.NewSettings), true),
+			gioc.FactoryProvider(react.RuntimeServiceToken, gioc.NewFactory(runtime.ServiceInjections, gioc.Singleton, runtime.NewService), true),
 		)
-}
-
-// newSettings restores the domain's settings from the configured store.
-func newSettings(options Options, values gioc.Injections) (*runtime.Settings, error) {
-	var store runtime.Store = &runtime.MemoryStore{}
-	if options.StoreToken != "" {
-		if configured := gioc.MustResolve[runtime.Store](options.StoreToken, values); !isNil(configured) {
-			store = configured
-		}
-	}
-	return runtime.NewSettings(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), gioc.MustResolve[runtime.Configuration](react.ConfigurationToken, values), store)
 }
 
 // optional is value's pointer, or nil when it is empty.
@@ -97,26 +85,6 @@ func optional(value string) *string {
 		return nil
 	}
 	return &value
-}
-
-// isNil reports a nil interface or one holding a nil pointer, as a provider
-// of an optional dependency returns when it is not configured.
-func isNil(value any) bool {
-	if value == nil {
-		return true
-	}
-	reflected := reflect.ValueOf(value)
-	return reflected.Kind() == reflect.Pointer && reflected.IsNil()
-}
-
-// newService builds the application's lifecycle and has the domain's
-// components follow the managed settings.
-func newService(options Options, values gioc.Injections) (*runtime.Service, error) {
-	service := runtime.NewService(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), options.Name)
-	if options.ErrorCodes != nil {
-		service.UseErrorCodes(options.ErrorCodes)
-	}
-	return service, service.Follow(gioc.MustResolve[*runtime.Settings](react.RuntimeSettingsToken, values))
 }
 
 // Satisfy runs validation units in order and returns the first error unchanged.

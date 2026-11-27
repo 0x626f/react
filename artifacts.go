@@ -30,6 +30,8 @@ const (
 	// ObservabilityServiceToken resolves a new *observability.Service for
 	// each consumer.
 	ObservabilityServiceToken gioc.Token = "ObservabilityService"
+	// ObservabilityConfigToken resolves the *observability.Config.
+	ObservabilityConfigToken gioc.Token = "ObservabilityConfig"
 )
 
 // Runtime lifecycle and managed settings, provided by the application shell
@@ -47,4 +49,21 @@ const (
 	// ManagedSettingsToken names the domain configuration's document in
 	// runtime.Settings, for services that register with it.
 	ManagedSettingsToken gioc.Token = "ApplicationManagedSettings"
+	// RuntimeStoreToken resolves the runtime.Store that persists the managed
+	// settings; a nil store keeps them in memory.
+	RuntimeStoreToken gioc.Token = "RuntimeStore"
+	// RuntimeConfigToken resolves the *runtime.Config of the lifecycle.
+	RuntimeConfigToken gioc.Token = "RuntimeConfig"
+)
+
+// Resource leases, provided by react/application/lease; react/redis provides a
+// Redis-backed store.
+const (
+	// LeaseStoreToken resolves the lease.Store the registry keeps leases in.
+	LeaseStoreToken gioc.Token = "LeaseStore"
+	// LeaseConfigToken resolves the registry's *lease.Config[S].
+	LeaseConfigToken gioc.Token = "LeaseConfig"
+	// LeaseRegistryToken resolves the *lease.Registry[S]; nil without an
+	// application instance ID, which guards nothing.
+	LeaseRegistryToken gioc.Token = "LeaseRegistry"
 )

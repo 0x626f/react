@@ -29,7 +29,7 @@ func (service *recordedService) Stop(context.Context) error {
 
 func TestServicesStartInOrderStopInReverseAndRestart(t *testing.T) {
 	events := []string{}
-	services := NewService(context.Background(), "test")
+	services := newService(t, "test", nil, nil)
 	for _, name := range []string{"a", "b", "c"} {
 		if err := Add[struct{}](services, &recordedService{name: name, events: &events}); err != nil {
 			t.Fatal(err)
@@ -59,7 +59,7 @@ func TestServicesStartInOrderStopInReverseAndRestart(t *testing.T) {
 func TestServicesStartFailureStopsStartedServices(t *testing.T) {
 	events := []string{}
 	failure := errors.New("refused")
-	services := NewService(context.Background(), "test")
+	services := newService(t, "test", nil, nil)
 	_ = Add[struct{}](services, &recordedService{name: "a", events: &events})
 	_ = Add[struct{}](services, &recordedService{name: "b", events: &events, failure: failure})
 	_ = Add[struct{}](services, &recordedService{name: "c", events: &events})
@@ -77,7 +77,7 @@ func TestServicesStartFailureStopsStartedServices(t *testing.T) {
 
 func TestServicesWorkerFailureFailsAndStopsTheOthers(t *testing.T) {
 	failure := errors.New("rejected")
-	services := NewService(context.Background(), "test")
+	services := newService(t, "test", nil, nil)
 	stopped := make(chan struct{})
 	_ = services.Go(func(ctx context.Context) error {
 		<-ctx.Done()
@@ -104,7 +104,7 @@ func TestServicesWorkerFailureFailsAndStopsTheOthers(t *testing.T) {
 
 func TestServicesEveryRunsAtStartAndStops(t *testing.T) {
 	ran := make(chan struct{}, 1)
-	services := NewService(context.Background(), "test")
+	services := newService(t, "test", nil, nil)
 	_ = services.Every(time.Hour, func(context.Context) {
 		select {
 		case ran <- struct{}{}:
@@ -161,16 +161,11 @@ func (service *startedValue) Stop(context.Context) error { return nil }
 
 func TestUpdateRestartsRunningServicesWithTheSavedSettings(t *testing.T) {
 	store := &MemoryStore{}
-	settings, err := NewSettings(context.Background(), &testSettings{Value: 1}, store)
-	if err != nil {
-		t.Fatal(err)
-	}
-	services := NewService(context.Background(), "test")
+	settings := newSettings(t, &testSettings{Value: 1}, store)
+	services := newService(t, "test", settings, nil)
 	values := []int{}
+	var err error
 	_ = Add[struct{}](services, &startedValue{settings: settings, values: &values})
-	if err = services.Follow(settings); err != nil {
-		t.Fatal(err)
-	}
 	// A stopped service takes the saved settings without starting.
 	if err = settings.Update(context.Background(), json.RawMessage(`{"Value":2}`)); err != nil {
 		t.Fatal(err)
@@ -199,7 +194,7 @@ func TestUpdateRestartsRunningServicesWithTheSavedSettings(t *testing.T) {
 
 // The status names the service as given and reports failures by their code.
 func TestServicesStatusNamesServiceAndFailureCode(t *testing.T) {
-	services := NewService(t.Context(), "dex-ramp")
+	services := newService(t, "dex-ramp", nil, nil)
 	if got := services.Status().Service; got != "dex-ramp" {
 		t.Fatalf("status service = %q, want dex-ramp", got)
 	}
@@ -210,7 +205,10 @@ func TestServicesStatusNamesServiceAndFailureCode(t *testing.T) {
 	if err := services.Start(t.Context()); err == nil || services.Status().ErrorCode != FailureCode {
 		t.Fatalf("start %v, status %+v", err, services.Status())
 	}
-	services.UseErrorCodes(func(error) string { return "rejected" })
+	services = newService(t, "dex-ramp", nil, &Config{ErrorCodes: func(error) string { return "rejected" }})
+	if err := services.OnStart(failing); err != nil {
+		t.Fatal(err)
+	}
 	if err := services.Start(t.Context()); err == nil || services.Status().ErrorCode != "rejected" || services.Status().State != Failed {
 		t.Fatalf("start %v, status %+v", err, services.Status())
 	}
@@ -218,7 +216,7 @@ func TestServicesStatusNamesServiceAndFailureCode(t *testing.T) {
 
 // Lookup finds a service registered with Add by its own type.
 func TestLookupFindsServicesRegisteredWithAdd(t *testing.T) {
-	services := NewService(context.Background(), "test")
+	services := newService(t, "test", nil, nil)
 	var events []string
 	recorded := &recordedService{name: "a", events: &events}
 	if err := Add[struct{}](services, recorded); err != nil {

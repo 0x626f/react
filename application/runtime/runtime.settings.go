@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"reflect"
 	"slices"
 	"sync"
 	"time"
@@ -33,12 +34,26 @@ type Settings struct {
 	binder  ConfigurationBinder
 }
 
-// NewSettings restores the saved settings onto seed: a first start saves the
-// validated seed, the settings the application file names override the saved
-// ones, and values from outside the document are bound. The result is the
-// current configuration and the document react.ManagedSettingsToken.
-func NewSettings(ctx context.Context, seed Configuration, store Store) (*Settings, error) {
-	if seed == nil || store == nil {
+// SettingsInjections are the dependencies of Settings: the application's
+// lifetime context, the domain's initial Configuration and the Store of its
+// saved document.
+var SettingsInjections = gioc.Inject(react.ApplicationContextToken, react.ConfigurationToken, react.RuntimeStoreToken)
+
+// NewSettings restores the saved settings onto the domain's initial
+// configuration (react.ConfigurationToken) from react.RuntimeStoreToken, or
+// from memory when that store is nil: a first start saves the validated seed,
+// the settings the application file names override the saved ones, and values
+// from outside the document are bound. The result is the current
+// configuration and the document react.ManagedSettingsToken.
+func NewSettings(injections gioc.Injections) (*Settings, error) {
+	gioc.Require(injections, SettingsInjections...)
+	ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, injections)
+	seed := gioc.MustResolve[Configuration](react.ConfigurationToken, injections)
+	store, _ := gioc.Resolve[Store](react.RuntimeStoreToken, injections)
+	if isNil(store) {
+		store = &MemoryStore{}
+	}
+	if isNil(seed) {
 		return nil, ErrState
 	}
 	binder, _ := seed.(ConfigurationBinder)
@@ -255,6 +270,16 @@ func (settings *Settings) UpdateDocument(ctx context.Context, token gioc.Token, 
 			return err
 		}
 	}
+}
+
+// isNil reports a nil interface or one holding a nil pointer, as a provider
+// of an optional dependency returns when it is not configured.
+func isNil(value any) bool {
+	if value == nil {
+		return true
+	}
+	reflected := reflect.ValueOf(value)
+	return reflected.Kind() == reflect.Pointer && reflected.IsNil()
 }
 
 // domainListener checks candidates of the domain's configuration: values from
