@@ -1,4 +1,4 @@
-package observability
+package observability_test
 
 import (
 	"context"
@@ -9,17 +9,18 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 )
 
 func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	configModule := gioc.NewModule("ReactIntegrationConfig").Global().Provide(
-		gioc.ValueProvider(react.LoggerConfigToken, &LoggerConfig{Level: author.NONE}, true),
+		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
 	)
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
 		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
-		LoggerModule(),
+		observability.LoggerModule(),
 	); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
@@ -45,13 +46,13 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 func TestModuleProvidesAnIdentityTaggedServicePerConsumer(t *testing.T) {
 	id := "instance-a"
 	identity := gioc.NewModule("ObservabilityIdentity").Global().Provide(
-		gioc.ValueProvider(react.LoggerConfigToken, &LoggerConfig{Level: author.INFO}, true),
+		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.INFO}, true),
 		gioc.ValueProvider(react.ApplicationNameToken, "pricing", true),
 		gioc.ValueProvider(react.ApplicationIdToken, &id, true),
 	)
 	var traced []string
 	container := gioc.NewContainer()
-	if err := container.AddModules(identity, Module(Config{ErrorFields: func(record *author.JsonLogRecord, err error) *author.JsonLogRecord {
+	if err := container.AddModules(identity, observability.Module(observability.Config{ErrorFields: func(record *author.JsonLogRecord, err error) *author.JsonLogRecord {
 		traced = append(traced, err.Error())
 		return record
 	}})); err != nil {
@@ -60,11 +61,11 @@ func TestModuleProvidesAnIdentityTaggedServicePerConsumer(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatal(err)
 	}
-	first, err := gioc.Get[*Service](container, react.ObservabilityServiceToken)
+	first, err := gioc.Get[*observability.Service](container, react.ObservabilityServiceToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := gioc.Get[*Service](container, react.ObservabilityServiceToken)
+	second, err := gioc.Get[*observability.Service](container, react.ObservabilityServiceToken)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,18 +94,18 @@ func TestModuleProvidesAnIdentityTaggedServicePerConsumer(t *testing.T) {
 	if first.TraceError(nil, errors.New("ignored")) != nil || len(traced) != 1 || traced[0] != "boom" {
 		t.Fatalf("traced %v", traced)
 	}
-	if Millis(1500000) != "1.500" {
-		t.Fatalf("millis %s", Millis(1500000))
+	if observability.Millis(1500000) != "1.500" {
+		t.Fatalf("millis %s", observability.Millis(1500000))
 	}
 }
 
-func TestNewServiceRequiresANameAndAnAuthorLogger(t *testing.T) {
+func TestNewServiceRequiresANameAndALogger(t *testing.T) {
 	build := func(name string, logger react.ILogger) error {
-		_, err := NewService(gioc.Injections{
+		_, err := observability.NewService(gioc.Injections{
 			{Token: react.ApplicationNameToken, Instance: name},
 			{Token: react.ApplicationIdToken, Instance: (*string)(nil)},
 			{Token: react.LoggerToken, Instance: logger},
-			{Token: react.ObservabilityConfigToken, Instance: (*Config)(nil)},
+			{Token: react.ObservabilityConfigToken, Instance: (*observability.Config)(nil)},
 		})
 		return err
 	}
@@ -114,7 +115,28 @@ func TestNewServiceRequiresANameAndAnAuthorLogger(t *testing.T) {
 	if build("pricing", nil) == nil {
 		t.Fatal("missing logger accepted")
 	}
+	plain, err := observability.NewService(gioc.Injections{
+		{Token: react.ApplicationNameToken, Instance: "pricing"},
+		{Token: react.ApplicationIdToken, Instance: (*string)(nil)},
+		{Token: react.LoggerToken, Instance: react.ILogger(silentLogger{})},
+		{Token: react.ObservabilityConfigToken, Instance: (*observability.Config)(nil)},
+	})
+	if err != nil || plain.Info("component", "event") != nil {
+		t.Fatalf("a plain react.ILogger must be accepted without records: %v", err)
+	}
 	if err := build("pricing", author.New(author.Config{})); err != nil {
 		t.Fatal(err)
 	}
 }
+
+// silentLogger is a react.ILogger that is not an *author.Logger.
+type silentLogger struct{}
+
+func (silentLogger) Log(string, ...any)     {}
+func (silentLogger) Trace(string, ...any)   {}
+func (silentLogger) Debug(string, ...any)   {}
+func (silentLogger) Info(string, ...any)    {}
+func (silentLogger) Warning(string, ...any) {}
+func (silentLogger) Error(string, ...any)   {}
+func (silentLogger) Fatal(string, ...any)   {}
+func (silentLogger) Panic(string, ...any)   {}

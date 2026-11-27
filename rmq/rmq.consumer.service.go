@@ -7,16 +7,16 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
-	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/rabbitmq/amqp091-go"
 )
 
 const ConsumerServiceToken = gioc.Token("RMQConsumerService")
 
-var ConsumerServiceInjections = react.InjectFromBase(ServiceToken)
+var ConsumerServiceInjections = application.InjectFromBase(ServiceToken)
 
 type ConsumerService struct {
-	react.BaseService
+	application.BaseService
 
 	rmq *Service
 }

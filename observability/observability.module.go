@@ -6,15 +6,19 @@ import (
 )
 
 // Module provides the application logger (LoggerModule, configured by
-// react.LoggerConfigToken), config (react.ObservabilityConfigToken) and a new
-// *Service for every resolution of react.ObservabilityServiceToken.
+// react.LoggerConfigToken) and the observability services (ServiceModule).
 func Module(config Config) *gioc.Module {
-	return gioc.NewModule("Observability").Global().
-		Import(LoggerModule()).
-		Provide(
-			gioc.ValueProvider(react.ObservabilityConfigToken, &config, true),
-			gioc.FactoryProvider(react.ObservabilityServiceToken, gioc.NewFactory(ServiceInjections, gioc.Prototype, NewService), true),
-		)
+	return gioc.NewModule("Observability").Global().Import(LoggerModule(), ServiceModule(config))
+}
+
+// ServiceModule provides config (react.ObservabilityConfigToken) and a new
+// *Service for every resolution of react.ObservabilityServiceToken, over the
+// logger the application provides as react.LoggerToken.
+func ServiceModule(config Config) *gioc.Module {
+	return gioc.NewModule("ObservabilityService").Global().Provide(
+		gioc.ValueProvider(react.ObservabilityConfigToken, &config, true),
+		gioc.FactoryProvider(react.ObservabilityServiceToken, gioc.NewFactory(ServiceInjections, gioc.Prototype, NewService), true),
+	)
 }
 
 // ResolveService returns the Service injected as react.ObservabilityServiceToken.

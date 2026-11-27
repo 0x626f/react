@@ -14,6 +14,7 @@ import (
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/lease"
+	"github.com/0x626f/react/observability"
 	"github.com/alicebob/miniredis/v2"
 )
 
@@ -97,7 +98,7 @@ func build(t *testing.T, config *Config, logger react.ILogger, modules ...*gioc.
 	)
 	container := gioc.NewContainer()
 	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
-	if err := container.AddModules(append([]*gioc.Module{values, lifetime}, modules...)...); err != nil {
+	if err := container.AddModules(append([]*gioc.Module{values, lifetime, observability.ServiceModule(observability.Config{})}, modules...)...); err != nil {
 		t.Fatal(err)
 	}
 	return container, container.Run()

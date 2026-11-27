@@ -53,15 +53,17 @@ type Config struct {
 // Config.
 var ServiceInjections = gioc.Inject(react.ApplicationNameToken, react.ApplicationIdToken, react.LoggerToken, react.ObservabilityConfigToken)
 
-// NewService builds a service for the application's identity over its logger,
-// which must be an *author.Logger.
+// NewService builds a service for the application's identity over its
+// logger. Records are written only through an *author.Logger; with another
+// react.ILogger, Info and Debug return nil.
 func NewService(injections gioc.Injections) (*Service, error) {
 	gioc.Require(injections, ServiceInjections...)
 	resolved, _ := gioc.Resolve[react.ILogger](react.LoggerToken, injections)
+	// Structured records need an *author.Logger; another logger leaves them off.
 	logger, _ := resolved.(*author.Logger)
 	identity := Identity{Name: gioc.MustResolve[string](react.ApplicationNameToken, injections), ID: gioc.MustResolve[*string](react.ApplicationIdToken, injections)}
-	if identity.Name == "" || logger == nil {
-		return nil, errors.New("observability: application name and an *author.Logger are required")
+	if identity.Name == "" || resolved == nil {
+		return nil, errors.New("observability: application name and logger are required")
 	}
 	errorFields := ErrorFields(DefaultErrorFields)
 	if config, _ := gioc.Resolve[*Config](react.ObservabilityConfigToken, injections); config != nil && config.ErrorFields != nil {

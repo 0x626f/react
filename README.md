@@ -24,7 +24,7 @@
 - shared tokens (`artifacts.go`) and types (`types.go`) every package uses
 - logging and identity-tagged records (`observability`) using `github.com/0x626f/author`
 - environment-backed config registration and derived config providers
-- reusable base service structs for context, logger, and config injection
+- reusable base services (`application.BaseService`) for context, lifecycle, logger, observability and config injection
 - optional Redis, PostgreSQL, and RabbitMQ modules
 - a generic transactional outbox with PostgreSQL and Redis storage
 - an application shell (`application`) with managed settings, an ordered
@@ -377,6 +377,27 @@ through `react.ILogger` and closes the pool on shutdown. It provides the
 (`react.PostgresPoolToken`). A nil config resolves both, and the
 repositories, to nil: the application runs without PostgreSQL.
 
+## Base Services
+
+`application.BaseService` (and `BaseConfigurableService[T]` with its config)
+is embedded by services built from injection. `Bootstrap` resolves the
+application's `react.ILifecycle` and `react.ILogger`, derives the service's
+`Ctx` from the application's context, and gives the service its own
+`Observability` service writing through the service's logger. Its
+injections are `application.BaseServiceInjections`
+(`application.InjectFromBase(...)` appends them to a service's own).
+
+```go
+type Quotes struct{ application.BaseConfigurableService[*QuotesConfig] }
+
+func NewQuotes(injections gioc.Injections) (*Quotes, error) {
+    service := &Quotes{}
+    service.Bootstrap(QuotesToken, QuotesConfigToken, injections)
+    service.Observability.Info("quotes", "service.started").Info("Quotes started")
+    return service, nil
+}
+```
+
 ## Shared Tokens and Types
 
 `artifacts.go` names every token that crosses package boundaries:
@@ -393,7 +414,8 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `observability.LoggerModule()` provides the application logger
 (`react.LoggerToken`) from the `*observability.LoggerConfig` under
 `react.LoggerConfigToken`. `observability.Module(config)` imports it and gives
-every consumer its own `*observability.Service` (`react.ObservabilityServiceToken`)
+every consumer its own `*observability.Service` (`react.ObservabilityServiceToken`;
+`observability.ServiceModule(config)` provides it without the logger)
 whose records carry the application name and instance ID; the application
 shell provides both. `Config.ErrorFields` decides how errors appear in
 records (the error text by default).

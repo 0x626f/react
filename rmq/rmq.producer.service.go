@@ -9,16 +9,16 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
-	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/rabbitmq/amqp091-go"
 )
 
 const ProducerServiceToken = gioc.Token("RMQProducerService")
 
-var ProducerServiceInjections = react.InjectFromBase(ServiceToken)
+var ProducerServiceInjections = application.InjectFromBase(ServiceToken)
 
 type ProducerService struct {
-	react.BaseService
+	application.BaseService
 
 	rmq      *Service
 	exchange *Exchange

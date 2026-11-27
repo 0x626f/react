@@ -7,13 +7,14 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	goredis "github.com/redis/go-redis/v9"
 )
 
-var ServiceInjections = react.InjectFromBase(ConfigToken)
+var ServiceInjections = application.InjectFromBase(ConfigToken)
 
 type Service struct {
-	react.BaseConfigurableService[*Config]
+	application.BaseConfigurableService[*Config]
 
 	client *goredis.Client
 }

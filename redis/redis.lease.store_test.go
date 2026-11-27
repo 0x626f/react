@@ -11,6 +11,7 @@ import (
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/lease"
+	"github.com/0x626f/react/observability"
 	"github.com/alicebob/miniredis/v2"
 )
 
@@ -28,7 +29,7 @@ func leaseInstance(t *testing.T, url, id string, tag *string) *lease.Registry[st
 	)
 	container := gioc.NewContainer()
 	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
-	if err := container.AddModules(identity, lifetime, ForFeature(Leases), lease.Module(lease.Config[string]{Key: key})); err != nil {
+	if err := container.AddModules(identity, lifetime, observability.ServiceModule(observability.Config{}), ForFeature(Leases), lease.Module(lease.Config[string]{Key: key})); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

@@ -10,18 +10,19 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/rabbitmq/amqp091-go"
 )
 
 // ServiceToken resolves the *Service; nil without a ModuleConfig.
 const ServiceToken = react.RmqServiceToken
 
-var ServiceInjections = react.InjectFromBase(
+var ServiceInjections = application.InjectFromBase(
 	ModuleConfigToken,
 )
 
 type Service struct {
-	react.BaseConfigurableService[*ModuleConfig]
+	application.BaseConfigurableService[*ModuleConfig]
 
 	connection             IConnection
 	connectionInterruption chan Error

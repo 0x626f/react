@@ -13,6 +13,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 	"github.com/rabbitmq/amqp091-go"
 )
 
@@ -109,7 +110,7 @@ func build(t *testing.T, config *ModuleConfig, logger react.ILogger) (*gioc.Cont
 		gioc.ValueProvider(react.LoggerToken, logger, true),
 	)
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}), Module()); err != nil {
+	if err := container.AddModules(values, application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}), observability.ServiceModule(observability.Config{}), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Module()); err != nil {
 		t.Fatal(err)
 	}
 	return container, container.Run()
