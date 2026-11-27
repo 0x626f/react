@@ -6,24 +6,52 @@ import (
 	"testing"
 	"time"
 
+	"github.com/0x626f/author"
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/lease"
 	"github.com/alicebob/miniredis/v2"
-	goredis "github.com/redis/go-redis/v9"
 )
+
+// leaseInstance builds one application instance whose registry keeps its
+// leases in the Redis at url, as a container does.
+func leaseInstance(t *testing.T, url, id string, tag *string) *lease.Registry[string] {
+	t.Helper()
+	key := func(name string) (string, error) { return "app:lease:token-ramp:" + name, nil }
+	identity := gioc.NewModule("LeaseInstance").Global().Provide(
+		ProvideConfig(&Config{URL: url}),
+		gioc.ValueProvider[react.ILogger](react.LoggerToken, author.New(author.Config{Level: author.NONE}), true),
+		gioc.ValueProvider(react.ApplicationNameToken, "token-ramp", true),
+		gioc.ValueProvider(react.ApplicationIdToken, &id, true),
+		gioc.ValueProvider(react.ApplicationTagToken, tag, true),
+	)
+	container := gioc.NewContainer()
+	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
+	if err := container.AddModules(identity, lifetime, ForFeature(Leases), lease.Module(lease.Config[string]{Key: key})); err != nil {
+		t.Fatal(err)
+	}
+	if err := container.Run(); err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(lifecycle.Shutdown)
+	registry, err := gioc.Get[*lease.Registry[string]](container, react.LeaseRegistryToken)
+	if err != nil || registry == nil {
+		t.Fatalf("registry %v: %v", registry, err)
+	}
+	return registry
+}
 
 func TestLeaseStoreKeepsLeasesAsExpiringHashes(t *testing.T) {
 	server := miniredis.RunT(t)
-	client := goredis.NewClient(&goredis.Options{Addr: server.Addr()})
-	t.Cleanup(func() { _ = client.Close() })
-	key := func(name string) (string, error) { return "app:lease:token-ramp:" + name, nil }
-	first, err := lease.New(lease.Config[string]{Store: NewLeaseStore(client), Key: key, Service: "token-ramp", ApplicationID: "ramp-a", ApplicationTag: "prod"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := lease.New(lease.Config[string]{Store: NewLeaseStore(client), Key: key, Service: "token-ramp", ApplicationID: "ramp-b"})
-	if err != nil {
-		t.Fatal(err)
-	}
+	url := "redis://" + server.Addr()
+	prod := "prod"
+	first := leaseInstance(t, url, "ramp-a", &prod)
+	second := leaseInstance(t, url, "ramp-b", nil)
 	ctx := context.Background()
 	held, err := first.Hold(ctx, "ethereum")
 	if err != nil {

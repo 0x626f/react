@@ -414,18 +414,23 @@ err = process.Run() // runs process services until the context ends
 
 Infrastructure is behind interfaces:
 
-- `runtime.Store` persists the managed settings document.
+- `runtime.Store` persists the managed settings document
+  (`react.RuntimeStoreToken`, through `Options.StoreToken`).
 - `lease.Registry[S]` guards resources of any comparable type against
-  duplicate deployments over a `lease.Store`: `lease.MemoryStore` for one
-  instance, `redis.NewLeaseStore(client)` for instances sharing Redis.
+  duplicate deployments over the `lease.Store` under `react.LeaseStoreToken`:
+  `lease.MemoryStore` for one instance, `redis.ForFeature(redis.Leases)` for
+  instances sharing Redis. The holder is the application instance (name, ID,
+  tag); without an instance ID the registry is nil and guards nothing.
 
 ```go
-leases, err := lease.New(lease.Config[Platform]{
-    Store:         reactredis.NewLeaseStore(client),
-    Key:           func(p Platform) (string, error) { return "app:lease:pricing:" + p.Name, nil },
-    Service:       "pricing",
-    ApplicationID: id,
-})
+modules := []*gioc.Module{
+    reactredis.ForFeature(reactredis.Leases), // react.LeaseStoreToken
+    lease.Module(lease.Config[Platform]{
+        Key: func(p Platform) (string, error) { return "app:lease:pricing:" + p.Name, nil },
+    }), // react.LeaseRegistryToken
+}
+
+leases := gioc.MustResolve[*lease.Registry[Platform]](react.LeaseRegistryToken, values)
 held, err := leases.Hold(ctx, platform) // held ends when the lease is lost
 go leases.Run(ctx, onLost)
 ```

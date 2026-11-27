@@ -2,8 +2,11 @@ package redis
 
 import (
 	"context"
+	"errors"
 	"time"
 
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/lease"
 	goredis "github.com/redis/go-redis/v9"
 )
@@ -17,9 +20,29 @@ type LeaseStore struct {
 
 var _ lease.Store = (*LeaseStore)(nil)
 
-// NewLeaseStore keeps leases through client, for example a *goredis.Client.
-func NewLeaseStore(client goredis.Cmdable) *LeaseStore {
-	return &LeaseStore{client: client}
+// LeaseStoreInjections are the dependencies of a LeaseStore: the Redis service
+// whose client it uses.
+var LeaseStoreInjections = gioc.Inject(ServiceToken)
+
+// Leases provides a LeaseStore as react.LeaseStoreToken, so lease.Module keeps
+// its leases in Redis.
+var Leases = Feature{
+	name: "leases",
+	providers: func() []gioc.IProvider {
+		return []gioc.IProvider{gioc.FactoryProvider(react.LeaseStoreToken, gioc.NewFactory(LeaseStoreInjections, gioc.Singleton, func(injections gioc.Injections) (lease.Store, error) {
+			return NewLeaseStore(injections)
+		}), true)}
+	},
+}
+
+// NewLeaseStore keeps leases through the Redis service's client.
+func NewLeaseStore(injections gioc.Injections) (*LeaseStore, error) {
+	gioc.Require(injections, LeaseStoreInjections...)
+	service := gioc.MustResolve[*Service](ServiceToken, injections)
+	if service == nil || service.Client() == nil {
+		return nil, errors.New("redis lease store requires the redis service")
+	}
+	return &LeaseStore{client: service.Client()}, nil
 }
 
 // takeLease creates the lease or extends this instance's own; it returns 0

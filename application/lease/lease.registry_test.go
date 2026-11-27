@@ -7,6 +7,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
 
 type platform struct {
@@ -68,6 +71,19 @@ func (store *failingStore) Holder(ctx context.Context, key string) (Holder, bool
 	return store.Store.Holder(ctx, key)
 }
 
+// newRegistry builds a registry as the container would.
+func newRegistry(store Store, config Config[platform], service string, id, tag *string) (*Registry[platform], error) {
+	return NewRegistry[platform](gioc.Injections{
+		{Token: react.LeaseStoreToken, Instance: store},
+		{Token: react.LeaseConfigToken, Instance: &config},
+		{Token: react.ApplicationNameToken, Instance: service},
+		{Token: react.ApplicationIdToken, Instance: id},
+		{Token: react.ApplicationTagToken, Instance: tag},
+	})
+}
+
+func text(value string) *string { return &value }
+
 type fixture struct {
 	clock         *testClock
 	memory        *MemoryStore
@@ -80,11 +96,12 @@ func registries(t *testing.T) fixture {
 	clock := &testClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	memory := &MemoryStore{Now: clock.Now}
 	store := &failingStore{Store: memory}
-	first, err := New(Config[platform]{Store: store, Key: platformKey, Service: "token-ramp", ApplicationID: "ramp-a", ApplicationTag: "prod", Now: clock.Now})
+	config := Config[platform]{Key: platformKey, Now: clock.Now}
+	first, err := newRegistry(store, config, "token-ramp", text("ramp-a"), text("prod"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := New(Config[platform]{Store: store, Key: platformKey, Service: "token-ramp", ApplicationID: "ramp-b", Now: clock.Now})
+	second, err := newRegistry(store, config, "token-ramp", text("ramp-b"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -101,8 +118,14 @@ func TestLeaseRecordsItsHolderUnderTheKey(t *testing.T) {
 	if err != nil || !found || holder.ApplicationID != "ramp-a" || holder.ApplicationTag != "prod" || holder.Service != "token-ramp" || !holder.Since.Equal(fixture.clock.Now()) {
 		t.Fatalf("holder %+v found %v err %v", holder, found, err)
 	}
-	if _, err := New(Config[platform]{Store: fixture.memory, Key: platformKey, Service: "token-ramp", ApplicationID: "a", TTL: time.Minute, Refresh: time.Minute}); err == nil {
+	if _, err := newRegistry(fixture.memory, Config[platform]{Key: platformKey, TTL: time.Minute, Refresh: time.Minute}, "token-ramp", text("a"), nil); err == nil {
 		t.Fatal("refresh not shorter than the TTL accepted")
+	}
+	if _, err := newRegistry(nil, Config[platform]{Key: platformKey}, "token-ramp", text("a"), nil); err == nil {
+		t.Fatal("a registry without a store was built")
+	}
+	if registry, err := newRegistry(fixture.memory, Config[platform]{Key: platformKey}, "token-ramp", nil, nil); err != nil || registry != nil {
+		t.Fatalf("without an instance ID the registry must be nil: %v %v", registry, err)
 	}
 	if _, err := fixture.first.Hold(ctx, platform{}); err == nil {
 		t.Fatal("key error ignored")
@@ -220,6 +243,29 @@ func TestLeaseRetainReleasesRemovedResources(t *testing.T) {
 	}
 	if held := first.Held(); len(held) != 1 || held[0] != base {
 		t.Fatalf("held %v", held)
+	}
+}
+
+func TestModuleProvidesTheRegistry(t *testing.T) {
+	container := gioc.NewContainer()
+	identity := gioc.NewModule("LeaseIdentity").Global().Provide(
+		gioc.ValueProvider[Store](react.LeaseStoreToken, &MemoryStore{}, true),
+		gioc.ValueProvider(react.ApplicationNameToken, "token-ramp", true),
+		gioc.ValueProvider(react.ApplicationIdToken, text("ramp-a"), true),
+		gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
+	)
+	if err := container.AddModules(identity, Module(Config[platform]{Key: platformKey})); err != nil {
+		t.Fatal(err)
+	}
+	if err := container.Run(); err != nil {
+		t.Fatal(err)
+	}
+	registry, err := gioc.Get[*Registry[platform]](container, react.LeaseRegistryToken)
+	if err != nil || registry == nil || registry.Self().ApplicationID != "ramp-a" {
+		t.Fatalf("registry %v: %v", registry, err)
+	}
+	if _, err = registry.Hold(context.Background(), ethereum); err != nil {
+		t.Fatal(err)
 	}
 }
 

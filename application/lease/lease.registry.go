@@ -3,7 +3,9 @@
 // time. Each held resource is a key in a shared Store that expires unless its
 // holder refreshes it, so a crashed instance frees its resources after the TTL.
 // The registry is generic over the resource type S; Config.Key names a
-// resource's lease key in the store.
+// resource's lease key in the store. Module provides the registry; the store
+// comes from react.LeaseStoreToken (MemoryStore for one instance,
+// react/redis for instances that share Redis).
 package lease
 
 import (
@@ -13,6 +15,9 @@ import (
 	"slices"
 	"sync"
 	"time"
+
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
 
 const (
@@ -65,15 +70,12 @@ func (err *ConflictError[S]) Error() string {
 	return fmt.Sprintf("lease: %s is already held by %s %s", err.Key, err.Holder.Service, err.Holder.ApplicationID)
 }
 
-// Config identifies the instance taking leases.
+// Config configures the registry (react.LeaseConfigToken). The holder's
+// identity is the application's: its name, instance ID and tag.
 type Config[S comparable] struct {
-	Store Store
 	// Key is the store key of a resource's lease, for example
 	// "app:lease:<service>:<resource>". It must be unique per resource.
-	Key            func(S) (string, error)
-	Service        string
-	ApplicationID  string
-	ApplicationTag string
+	Key func(S) (string, error)
 	// TTL, Refresh and CallTimeout default to DefaultTTL, DefaultRefresh and
 	// DefaultCallTimeout.
 	TTL         time.Duration
@@ -106,10 +108,40 @@ type hold[S comparable] struct {
 	expires time.Time
 }
 
-func New[S comparable](config Config[S]) (*Registry[S], error) {
-	if config.Store == nil || config.Key == nil || config.Service == "" || config.ApplicationID == "" {
-		return nil, errors.New("lease: store, key, service and applicationId are required")
+// RegistryInjections are the dependencies of a Registry: its Store and
+// Config, and the application's name, instance ID and tag.
+var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
+
+// Module provides the Registry of resources of type S (react.LeaseRegistryToken)
+// and its config (react.LeaseConfigToken). The application provides the
+// store under react.LeaseStoreToken.
+func Module[S comparable](config Config[S]) *gioc.Module {
+	return gioc.NewModule("Lease").Global().Provide(
+		gioc.ValueProvider(react.LeaseConfigToken, &config, true),
+		gioc.FactoryProvider(react.LeaseRegistryToken, gioc.NewFactory(RegistryInjections, gioc.Singleton, NewRegistry[S]), true),
+	)
+}
+
+// NewRegistry builds the registry of this application instance. Without an
+// instance ID (react.ApplicationIdToken is nil) it returns a nil Registry,
+// which guards nothing.
+func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error) {
+	gioc.Require(injections, RegistryInjections...)
+	id := gioc.MustResolve[*string](react.ApplicationIdToken, injections)
+	if id == nil || *id == "" {
+		return nil, nil
 	}
+	store, _ := gioc.Resolve[Store](react.LeaseStoreToken, injections)
+	configured := gioc.MustResolve[*Config[S]](react.LeaseConfigToken, injections)
+	service := gioc.MustResolve[string](react.ApplicationNameToken, injections)
+	tag := ""
+	if value := gioc.MustResolve[*string](react.ApplicationTagToken, injections); value != nil {
+		tag = *value
+	}
+	if store == nil || configured == nil || configured.Key == nil || service == "" {
+		return nil, errors.New("lease: store, key and application name are required")
+	}
+	config := *configured
 	if config.TTL <= 0 {
 		config.TTL = DefaultTTL
 	}
@@ -126,8 +158,8 @@ func New[S comparable](config Config[S]) (*Registry[S], error) {
 		return nil, errors.New("lease: refresh must be shorter than the TTL")
 	}
 	return &Registry[S]{
-		store: config.Store, key: config.Key, ttl: config.TTL, refresh: config.Refresh, timeout: config.CallTimeout, now: config.Now,
-		self:  Holder{Service: config.Service, ApplicationID: config.ApplicationID, ApplicationTag: config.ApplicationTag},
+		store: store, key: config.Key, ttl: config.TTL, refresh: config.Refresh, timeout: config.CallTimeout, now: config.Now,
+		self:  Holder{Service: service, ApplicationID: *id, ApplicationTag: tag},
 		holds: map[string]*hold[S]{},
 	}, nil
 }
