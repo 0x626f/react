@@ -15,6 +15,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -85,8 +86,8 @@ func (subscription *streamsSubscription) beginReclaim(now time.Time, interval ti
 // one or more pool workers as long-lived XREADGROUP readers and receives a
 // service-sized bounded channel. It never creates a worker pool per stream.
 type StreamsService struct {
-	ApplicationService *react.ApplicationService
-	Logger             react.ILogger
+	Lifecycle *application.Lifecycle
+	Logger    react.ILogger
 
 	backend *Service
 	config  StreamsConfig
@@ -112,7 +113,7 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	injections.Require(StreamsServiceInjections...)
 	baseService := gioc.MustResolve[*Service](ServiceToken, injections)
 	configured := gioc.MustResolve[*StreamsConfig](StreamsConfigToken, injections)
-	application := gioc.MustResolve[*react.ApplicationService](react.ApplicationContextServiceToken, injections)
+	lifecycle := gioc.MustResolve[*application.Lifecycle](application.LifecycleToken, injections)
 	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
 	if baseService == nil || baseService.client == nil {
 		return nil, fmt.Errorf("redis streams requires base service")
@@ -120,8 +121,8 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	if configured == nil {
 		return nil, fmt.Errorf("redis streams config is required")
 	}
-	if application == nil {
-		return nil, fmt.Errorf("redis streams application service is required")
+	if lifecycle == nil {
+		return nil, fmt.Errorf("redis streams application lifecycle is required")
 	}
 	if logger == nil {
 		return nil, fmt.Errorf("redis streams logger is required")
@@ -134,9 +135,9 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	if err != nil {
 		return nil, fmt.Errorf("create redis streams consumer identity: %w", err)
 	}
-	ctx, cancel := application.DeriveContext()
+	ctx, cancel := lifecycle.DeriveContext()
 	service := &StreamsService{
-		ApplicationService: application, Logger: logger, backend: baseService,
+		Lifecycle: lifecycle, Logger: logger, backend: baseService,
 		config: config, ctx: ctx, cancel: cancel, id: instanceID,
 		subscriptions: make(map[*streamsSubscription]struct{}),
 	}
@@ -155,7 +156,7 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 		service.Logger.Error("redis streams worker recovered panic: %v", recovered)
 	})
 	service.pool.Run()
-	application.AddPreShutdownHook(service.shutdown)
+	lifecycle.AddPreShutdownHook(service.shutdown)
 	return service, nil
 }
 

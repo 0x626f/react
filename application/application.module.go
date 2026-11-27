@@ -16,7 +16,6 @@ import (
 	"syscall"
 
 	"github.com/0x626f/gioc"
-	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/runtime"
 )
 
@@ -25,8 +24,6 @@ var (
 	ErrBootstrap = errors.New("application: invalid configuration")
 	// NameToken resolves the application's name.
 	NameToken = gioc.NewToken("ApplicationName")
-	// ContextToken resolves the application's lifetime context.
-	ContextToken = gioc.Token(react.ApplicationContextToken)
 	// ConfigurationServiceToken resolves the runtime configuration service.
 	ConfigurationServiceToken = runtime.ConfigurationServiceToken
 	// ServicesToken resolves the domain's Services.
@@ -59,8 +56,9 @@ type Options struct {
 	Imports []*gioc.Module
 }
 
-// Module builds the global application shell: the lifecycle context with
-// shutdown hooks, the runtime configuration service, the domain's services
+// Module builds the global application shell: the lifetime context and
+// Lifecycle with shutdown hooks (ContextModule), the runtime configuration
+// service, the domain's services
 // and the settings service over the domain's SettingsToken. The domain module
 // is Global, provides SettingsToken and registers its services.
 func Module(options Options) *gioc.Module {
@@ -69,8 +67,7 @@ func Module(options Options) *gioc.Module {
 		signals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 	}
 	imports := append([]*gioc.Module{
-		react.ApplicationModuleFor(react.ApplicationConfig{Interruptions: signals, EnableShutDownHooks: true}),
-		runtime.Module(runtime.Options{Name: options.Name, ErrorCodes: options.ErrorCodes}),
+		ContextModule(ContextConfig{Interruptions: signals, EnableShutDownHooks: true}),
 	}, options.Imports...)
 	injections := gioc.Inject(SettingsToken, ConfigurationServiceToken, ContextToken)
 	if options.StoreToken != "" {
@@ -83,6 +80,10 @@ func Module(options Options) *gioc.Module {
 		Import(imports...).
 		Provide(
 			gioc.ValueProvider(NameToken, options.Name, true),
+			gioc.ValueProvider(ConfigurationServiceToken, runtime.NewConfigurationService(), true),
+			gioc.FactoryProvider(ServicesToken, gioc.NewFactory(gioc.Inject(ContextToken, ConfigurationServiceToken, SettingsServiceToken), gioc.Singleton, func(values gioc.Injections) (*runtime.Services, error) {
+				return newServices(options, values)
+			}), true),
 			gioc.FactoryProvider(SettingsServiceToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*runtime.SettingsService, error) {
 				return newSettings(options, values)
 			}), true),
@@ -117,6 +118,16 @@ func isNil(value any) bool {
 	}
 	reflected := reflect.ValueOf(value)
 	return reflected.Kind() == reflect.Pointer && reflected.IsNil()
+}
+
+// newServices builds the domain's services and has them follow the managed
+// settings.
+func newServices(options Options, values gioc.Injections) (*runtime.Services, error) {
+	services := runtime.NewServices(gioc.MustResolve[context.Context](ContextToken, values), options.Name)
+	if options.ErrorCodes != nil {
+		services.UseErrorCodes(options.ErrorCodes)
+	}
+	return services, services.Follow(gioc.MustResolve[*runtime.RuntimeConfigurationService](ConfigurationServiceToken, values), gioc.MustResolve[*runtime.SettingsService](SettingsServiceToken, values))
 }
 
 // Satisfy runs validation units in order and returns the first error unchanged.

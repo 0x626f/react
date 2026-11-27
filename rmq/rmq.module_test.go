@@ -7,6 +7,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/rabbitmq/amqp091-go"
 )
 
@@ -150,15 +151,15 @@ func TestProvideModuleConfig(t *testing.T) {
 
 func TestServiceInjections(t *testing.T) {
 	assertInjection(t, ServiceInjections, ModuleConfigToken)
-	assertInjection(t, ServiceInjections, react.ApplicationContextServiceToken)
+	assertInjection(t, ServiceInjections, application.LifecycleToken)
 	assertInjection(t, ServiceInjections, react.LoggerToken)
 
 	assertInjection(t, ConsumerServiceInjections, ServiceToken)
-	assertInjection(t, ConsumerServiceInjections, react.ApplicationContextServiceToken)
+	assertInjection(t, ConsumerServiceInjections, application.LifecycleToken)
 	assertInjection(t, ConsumerServiceInjections, react.LoggerToken)
 
 	assertInjection(t, ProducerServiceInjections, ServiceToken)
-	assertInjection(t, ProducerServiceInjections, react.ApplicationContextServiceToken)
+	assertInjection(t, ProducerServiceInjections, application.LifecycleToken)
 	assertInjection(t, ProducerServiceInjections, react.LoggerToken)
 }
 

@@ -13,6 +13,7 @@ import (
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/rabbitmq/amqp091-go"
 )
 
@@ -20,7 +21,7 @@ func TestRmqIntegrationPublishConsume(t *testing.T) {
 	rawURL := requireRmqIntegrationURL(t)
 
 	config := moduleConfigFromURL(t, rawURL)
-	appModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	appModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
 		EnableShutDownHooks: true,
 	})
@@ -38,7 +39,7 @@ func TestRmqIntegrationPublishConsume(t *testing.T) {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -103,7 +104,7 @@ func TestRmqIntegrationManualAck(t *testing.T) {
 	rawURL := requireRmqIntegrationURL(t)
 
 	config := moduleConfigFromURL(t, rawURL)
-	appModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	appModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
 		EnableShutDownHooks: true,
 	})
@@ -121,7 +122,7 @@ func TestRmqIntegrationManualAck(t *testing.T) {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -198,7 +199,7 @@ func TestRmqIntegrationReconnectProducerAndConsumer(t *testing.T) {
 	config.RetryCount = 20
 	config.RetryDelay = 100 * time.Millisecond
 
-	appModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	appModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
 		EnableShutDownHooks: true,
 	})
@@ -216,7 +217,7 @@ func TestRmqIntegrationReconnectProducerAndConsumer(t *testing.T) {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -299,7 +300,7 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 	config.RetryCount = 20
 	config.RetryDelay = 100 * time.Millisecond
 
-	appModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	appModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
 		EnableShutDownHooks: true,
 	})
@@ -317,7 +318,7 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -459,7 +460,7 @@ func testRmqModule() *gioc.Module {
 		)
 }
 
-func newTestProducer(t *testing.T, container *gioc.Container, app *react.ApplicationService, rmqService *Service) *ProducerService {
+func newTestProducer(t *testing.T, container *gioc.Container, app *application.Lifecycle, rmqService *Service) *ProducerService {
 	t.Helper()
 
 	logger, err := gioc.Get[react.ILogger](container, react.LoggerToken)
@@ -473,7 +474,7 @@ func newTestProducer(t *testing.T, container *gioc.Container, app *react.Applica
 			Instance: rmqService,
 		},
 		{
-			Token:    react.ApplicationContextServiceToken,
+			Token:    application.LifecycleToken,
 			Instance: app,
 		},
 		{

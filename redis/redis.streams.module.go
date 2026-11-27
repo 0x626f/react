@@ -3,6 +3,7 @@ package redis
 import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 var StreamsServiceToken = gioc.NewToken("StreamsService")
@@ -10,7 +11,7 @@ var StreamsServiceToken = gioc.NewToken("StreamsService")
 var StreamsServiceInjections = []gioc.Token{
 	ServiceToken,
 	StreamsConfigToken,
-	react.ApplicationContextServiceToken,
+	application.LifecycleToken,
 	react.LoggerToken,
 }
 

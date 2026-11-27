@@ -10,6 +10,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 type sinkRoute struct {
@@ -23,8 +24,8 @@ type sinkRoute struct {
 type Service struct {
 	IStore
 
-	ApplicationService *react.ApplicationService
-	Logger             react.ILogger
+	Lifecycle *application.Lifecycle
+	Logger    react.ILogger
 
 	deliveryStore IDeliveryStore
 	config        Config
@@ -76,7 +77,7 @@ func NewService(injections gioc.Injections) (*Service, error) {
 	store := gioc.MustResolve[IStore](OutboxStoreToken, injections)
 	deliveryStore := gioc.MustResolve[IDeliveryStore](OutboxStoreToken, injections)
 	configured := gioc.MustResolve[*Config](OutboxConfigToken, injections)
-	application := gioc.MustResolve[*react.ApplicationService](react.ApplicationContextServiceToken, injections)
+	lifecycle := gioc.MustResolve[*application.Lifecycle](application.LifecycleToken, injections)
 	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
 	if isNilValue(store) || isNilValue(deliveryStore) {
 		return nil, invalid("store", "is required")
@@ -84,7 +85,7 @@ func NewService(injections gioc.Injections) (*Service, error) {
 	if configured == nil {
 		return nil, invalid("config", "is required")
 	}
-	if application == nil {
+	if lifecycle == nil {
 		return nil, invalid("application", "is required")
 	}
 	if isNilValue(logger) {
@@ -107,17 +108,17 @@ func NewService(injections gioc.Injections) (*Service, error) {
 	}
 
 	service := &Service{
-		IStore: store, ApplicationService: application, Logger: logger,
+		IStore: store, Lifecycle: lifecycle, Logger: logger,
 		deliveryStore: deliveryStore, config: config, owner: owner,
 		routes: make(map[string]*sinkRoute), wake: make(chan struct{}, 1),
 		inflight: make(map[ID]Record),
 	}
-	ctx, cancel := application.DeriveContext()
+	ctx, cancel := lifecycle.DeriveContext()
 	if err = service.start(ctx); err != nil {
 		cancel()
 		return nil, err
 	}
-	application.AddPreShutdownHook(func() {
+	lifecycle.AddPreShutdownHook(func() {
 		shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), config.ShutdownTimeout)
 		defer shutdownCancel()
 		if shutdownErr := service.Shutdown(shutdownCtx); shutdownErr != nil {
@@ -127,7 +128,7 @@ func NewService(injections gioc.Injections) (*Service, error) {
 	})
 	if closer, ok := store.(interface{ Close() error }); ok {
 		var closeOnce sync.Once
-		application.AddHook(func() {
+		lifecycle.AddHook(func() {
 			closeOnce.Do(func() {
 				if closeErr := closer.Close(); closeErr != nil {
 					service.Logger.Error("outbox store close failed: %v", closeErr)

@@ -11,6 +11,7 @@ import (
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 type streamsIntegrationPayload struct {
@@ -173,7 +174,7 @@ func TestStreamsIntegrationWorkerCapacityAndDeadLetter(t *testing.T) {
 func newStreamsIntegrationService(
 	t *testing.T,
 	configure func(*StreamsConfig),
-) (*react.ApplicationService, *StreamsService) {
+) (*application.Lifecycle, *StreamsService) {
 	t.Helper()
 	rawURL := requireIntegrationURL(t)
 	streamsConfig := DefaultStreamsConfig()
@@ -189,7 +190,7 @@ func newStreamsIntegrationService(
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		react.ApplicationModuleFor(react.ApplicationConfig{Parent: context.Background(), EnableShutDownHooks: true}),
+		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
 		react.LoggerModule(),
 		ForFeature(Streams),
 	); err != nil {
@@ -198,17 +199,17 @@ func newStreamsIntegrationService(
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
-	application, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
 	streams, err := gioc.Get[*StreamsService](container, StreamsServiceToken)
 	if err != nil {
-		application.Shutdown()
+		lifecycle.Shutdown()
 		t.Fatalf("resolve streams service: %v", err)
 	}
-	t.Cleanup(application.Shutdown)
-	return application, streams
+	t.Cleanup(lifecycle.Shutdown)
+	return lifecycle, streams
 }
 
 func cleanupStreamsIntegration(t testing.TB, streams *StreamsService, stream string) {

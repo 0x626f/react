@@ -1,4 +1,4 @@
-package react
+package application
 
 import (
 	"context"
@@ -8,7 +8,7 @@ import (
 
 func TestApplicationPreShutdownHooksRunBeforeResourceHooks(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
-	service := &ApplicationService{ctx: ctx, cancel: cancel, shutdownHooksEnabled: true}
+	service := &Lifecycle{ctx: ctx, cancel: cancel, shutdownHooksEnabled: true}
 	var order []string
 	service.AddHook(func() { order = append(order, "resource-one") })
 	service.AddPreShutdownHook(func() { order = append(order, "worker-one") })

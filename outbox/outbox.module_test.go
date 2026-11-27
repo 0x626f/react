@@ -10,6 +10,7 @@ import (
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 type moduleSink struct{ delivered chan Record }
@@ -27,16 +28,16 @@ func TestForFeatureInitializesServiceAndProvidesCapabilities(t *testing.T) {
 	store := newServiceStore(t)
 	workerConfig := moduleServiceConfig()
 	featureModule := ForFeature(moduleTestStoreFeature(store), workerConfig)
-	container, application := runOutboxContainer(t, featureModule)
+	container, lifecycle := runOutboxContainer(t, featureModule)
 	var shutdownOnce sync.Once
-	shutdown := func() { shutdownOnce.Do(application.Shutdown) }
+	shutdown := func() { shutdownOnce.Do(lifecycle.Shutdown) }
 	t.Cleanup(shutdown)
 
 	service, err := gioc.Get[*Service](container, OutboxServiceToken, featureModule)
 	if err != nil {
 		t.Fatalf("resolve outbox Service = %v", err)
 	}
-	if service.ApplicationService != application {
+	if service.Lifecycle != lifecycle {
 		t.Fatal("outbox Service did not receive React's ApplicationService")
 	}
 	if service.Logger == nil {
@@ -98,8 +99,8 @@ func TestForFeatureInitializesServiceAndProvidesCapabilities(t *testing.T) {
 func TestForFeatureRoutesMultipleDestinationsThroughOneWorkerPool(t *testing.T) {
 	store := newServiceStore(t)
 	featureModule := ForFeature(moduleTestStoreFeature(store), moduleServiceConfig())
-	container, application := runOutboxContainer(t, featureModule)
-	t.Cleanup(application.Shutdown)
+	container, lifecycle := runOutboxContainer(t, featureModule)
+	t.Cleanup(lifecycle.Shutdown)
 	service, err := gioc.Get[*Service](container, OutboxServiceToken, featureModule)
 	if err != nil {
 		t.Fatal(err)
@@ -135,7 +136,7 @@ func TestForFeatureRejectsNilStore(t *testing.T) {
 		}), true)
 	})
 	featureModule := ForFeature(feature)
-	applicationModule := react.ApplicationModuleFor(react.ApplicationConfig{Parent: context.Background()})
+	applicationModule := application.ContextModule(application.ContextConfig{Parent: context.Background()})
 	container := gioc.NewContainer()
 	if err := container.AddModules(applicationModule, testLoggerModule(), featureModule); err != nil {
 		t.Fatal(err)
@@ -170,9 +171,9 @@ func testLoggerModule() *gioc.Module {
 	)
 }
 
-func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Container, *react.ApplicationService) {
+func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Container, *application.Lifecycle) {
 	t.Helper()
-	applicationModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	applicationModule := application.ContextModule(application.ContextConfig{
 		Parent: context.Background(), EnableShutDownHooks: true,
 	})
 	container := gioc.NewContainer()
@@ -182,11 +183,11 @@ func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Contain
 	if err := container.Run(); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	application, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return container, application
+	return container, lifecycle
 }
 
 func waitForModuleState(t testing.TB, reader IReader, id ID, state State) {

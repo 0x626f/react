@@ -8,7 +8,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
-	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
@@ -26,7 +26,7 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		react.ApplicationModuleFor(react.ApplicationConfig{Parent: context.Background(), EnableShutDownHooks: true}),
+		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
 		postgresModule,
 	); err != nil {
 		t.Fatalf("add modules: %v", err)
@@ -34,7 +34,7 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
-	application, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -44,7 +44,7 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	}
 	t.Cleanup(func() {
 		dataSource.Close()
-		application.Shutdown()
+		lifecycle.Shutdown()
 	})
 	repository, err := gioc.Get[*integrationRepository](container, repositoryToken)
 	if err != nil {

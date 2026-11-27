@@ -46,7 +46,7 @@ func NewService(injections gioc.Injections) (*Service, error) {
 		return nil, err
 	}
 
-	service.ApplicationService.AddHook(func() {
+	service.Lifecycle.AddHook(func() {
 		_ = service.client.Close()
 	})
 

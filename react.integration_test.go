@@ -6,6 +6,7 @@ import (
 
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
+	"github.com/0x626f/react/application"
 )
 
 func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
@@ -15,7 +16,7 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		ApplicationModuleFor(ApplicationConfig{Parent: context.Background(), EnableShutDownHooks: true}),
+		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
 		LoggerModule(),
 	); err != nil {
 		t.Fatalf("add modules: %v", err)
@@ -23,7 +24,7 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
-	application, err := gioc.Get[*ApplicationService](container, ApplicationContextServiceToken)
+	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -31,9 +32,9 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	if err != nil || logger == nil {
 		t.Fatalf("resolve logger: %v", err)
 	}
-	derived, cancel := application.DeriveContext()
+	derived, cancel := lifecycle.DeriveContext()
 	defer cancel()
-	application.Shutdown()
+	lifecycle.Shutdown()
 	if derived.Err() == nil {
 		t.Fatal("application shutdown did not cancel a derived service context")
 	}

@@ -47,7 +47,7 @@ func NewRmqService(injections gioc.Injections) (service *Service, err error) {
 		return nil
 	}, service.reconnectRequests).Run()
 
-	service.ApplicationService.AddHook(func() {
+	service.Lifecycle.AddHook(func() {
 		service.Stop()
 		_ = service.closeConnection()
 	})

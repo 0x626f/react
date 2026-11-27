@@ -20,7 +20,7 @@
 
 `react` provides small application building blocks for Go services that use `gioc` dependency injection. It includes:
 
-- application lifecycle and cancellation context management
+- application lifecycle and cancellation context management (`application`)
 - logger provider configuration using `github.com/0x626f/author`
 - environment-backed config registration and derived config providers
 - reusable base service structs for context, logger, and config injection
@@ -41,6 +41,7 @@ Optional subpackages are imported only when needed:
 ```go
 import (
     "github.com/0x626f/react"
+    "github.com/0x626f/react/application"
     reactredis "github.com/0x626f/react/redis"
     reactrmq "github.com/0x626f/react/rmq"
     reactpostgres "github.com/0x626f/react/postgres"
@@ -60,6 +61,7 @@ import (
     "github.com/0x626f/author"
     "github.com/0x626f/gioc"
     "github.com/0x626f/react"
+    "github.com/0x626f/react/application"
 )
 
 func main() {
@@ -73,7 +75,7 @@ func main() {
         ),
     )
 
-    appModule := react.ApplicationModuleFor(react.ApplicationConfig{
+    appModule := application.ContextModule(application.ContextConfig{
         Parent:              context.Background(),
         Interruptions:       []os.Signal{os.Interrupt, syscall.SIGTERM},
         EnableShutDownHooks: true,
@@ -86,11 +88,11 @@ func main() {
         panic(err)
     }
 
-    app, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+    lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
     if err != nil {
         panic(err)
     }
-    app.Await()
+    lifecycle.Await()
 }
 ```
 
@@ -104,6 +106,7 @@ package main
 import (
     "github.com/0x626f/gioc"
     "github.com/0x626f/react"
+    "github.com/0x626f/react/application"
     reactredis "github.com/0x626f/react/redis"
 )
 
@@ -139,6 +142,7 @@ import (
 
     "github.com/0x626f/gioc"
     "github.com/0x626f/react"
+    "github.com/0x626f/react/application"
     reactredis "github.com/0x626f/react/redis"
 )
 
@@ -162,7 +166,7 @@ func cacheValue(service *reactredis.Service) error {
 
 func modules() []*gioc.Module {
     return []*gioc.Module{
-        react.ApplicationModuleFor(react.ApplicationConfig{EnableShutDownHooks: true}),
+        application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}),
         react.LoggerModule(),
         reactredis.Module,
     }
@@ -331,9 +335,15 @@ Provide `reactpostgres.ConfigToken` with a `*postgres.Config` containing `URL` b
 
 ## Application Shell
 
-`application` composes a process from one gioc graph, built once. The shell
-provides the lifecycle context, the runtime configuration service and the
-settings service; the domain module (Global) provides its `runtime.Settings`
+`application.ContextModule` provides the application's lifetime context
+(`application.ContextToken`) and its `*application.Lifecycle`
+(`application.LifecycleToken`), which owns the shutdown hooks
+(`AddPreShutdownHook` before `AddHook`) and derives service contexts.
+
+`application` also composes a whole process from one gioc graph, built once.
+The shell (`application.Module`) imports `ContextModule` and provides the
+runtime configuration service, the domain's services and the settings service;
+the domain module (Global) provides its `runtime.Settings`
 seed under `application.SettingsToken`, and its services register with
 `runtime.Services` while they are constructed.
 

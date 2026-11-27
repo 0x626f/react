@@ -12,6 +12,7 @@ import (
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 func TestServiceSuccessfulDelivery(t *testing.T) {
@@ -557,7 +558,7 @@ func newTestServiceWithConfig(t testing.TB, store IStore, sink ISink, config Con
 	feature := DefineStoreFeature("test", func(token gioc.Token) gioc.IProvider {
 		return gioc.ValueProvider(token, IStore(store), true)
 	})
-	applicationModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	applicationModule := application.ContextModule(application.ContextConfig{
 		Parent: context.Background(), EnableShutDownHooks: true,
 	})
 	loggerModule := gioc.NewModule("OutboxServiceTestLogger").Global().Provide(
@@ -571,11 +572,11 @@ func newTestServiceWithConfig(t testing.TB, store IStore, sink ISink, config Con
 	if err := container.Run(); err != nil {
 		t.Fatal(err)
 	}
-	application, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(application.Shutdown)
+	t.Cleanup(lifecycle.Shutdown)
 	service, err := gioc.Get[*Service](container, OutboxServiceToken, featureModule)
 	if err != nil {
 		t.Fatal(err)

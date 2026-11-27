@@ -10,6 +10,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/outbox"
 
 	reactpostgres "github.com/0x626f/react/postgres"
@@ -52,7 +53,7 @@ func TestPostgresForFeatureProvidesPostgresStoreService(t *testing.T) {
 		),
 	)
 	outboxModule := outbox.ForFeature(outbox.Postgres).Import(dependencies)
-	applicationModule := react.ApplicationModuleFor(react.ApplicationConfig{
+	applicationModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
 		EnableShutDownHooks: true,
 	})
@@ -66,11 +67,11 @@ func TestPostgresForFeatureProvidesPostgresStoreService(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	application, err := gioc.Get[*react.ApplicationService](container, react.ApplicationContextServiceToken)
+	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve ApplicationService = %v", err)
 	}
-	t.Cleanup(application.Shutdown)
+	t.Cleanup(lifecycle.Shutdown)
 	store, err := gioc.Get[*outbox.PostgresStoreService](container, outbox.OutboxStoreToken, outboxModule)
 	if err != nil {
 		t.Fatalf("resolve postgres StoreService = %v", err)

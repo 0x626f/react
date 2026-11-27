@@ -6,13 +6,14 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	reactredis "github.com/0x626f/react/redis"
 )
 
 // RedisStoreServiceInjections lists the dependencies used by NewRedisStoreService.
 var RedisStoreServiceInjections = []gioc.Token{
 	reactredis.ServiceToken,
-	react.ApplicationContextToken,
+	application.ContextToken,
 	OutboxRedisConfigToken,
 	react.LoggerToken,
 }
@@ -32,7 +33,7 @@ func NewRedisStoreService(injections gioc.Injections) (*RedisStoreService, error
 	injections.Require(RedisStoreServiceInjections...)
 	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
 	service := gioc.MustResolve[*reactredis.Service](reactredis.ServiceToken, injections)
-	ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, injections)
+	ctx := gioc.MustResolve[context.Context](application.ContextToken, injections)
 	config, err := resolveRedisStoreServiceConfig(injections)
 	if err != nil {
 		logger.Error("initialize Redis outbox RedisStoreService failed: %v", err)

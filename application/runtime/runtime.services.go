@@ -9,25 +9,11 @@ import (
 	"time"
 
 	"github.com/0x626f/gioc"
-	"github.com/0x626f/react"
 )
 
 // ServicesToken resolves the application's Services: every service the
 // domain's modules register while they are constructed.
 var ServicesToken = gioc.NewToken("RuntimeServices")
-
-var servicesInjections = gioc.Inject(react.ApplicationContextToken, ConfigurationServiceToken, SettingsServiceToken)
-
-// newServices builds the application's services and has them follow the
-// managed settings.
-func newServices(options Options, values gioc.Injections) (*Services, error) {
-	gioc.Require(values, servicesInjections...)
-	services := NewServices(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), options.Name)
-	if options.ErrorCodes != nil {
-		services.UseErrorCodes(options.ErrorCodes)
-	}
-	return services, services.Follow(gioc.MustResolve[*RuntimeConfigurationService](ConfigurationServiceToken, values), gioc.MustResolve[*SettingsService](SettingsServiceToken, values))
-}
 
 // Service is one managed part of the domain whose configuration is a C.
 // Start prepares and launches it from the current settings; the context

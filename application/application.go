@@ -6,7 +6,6 @@ import (
 	"sync"
 
 	"github.com/0x626f/gioc"
-	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/runtime"
 )
 
@@ -93,12 +92,12 @@ func (application *Application) Run() error {
 
 // captureLifecycle ensures partial construction still closes resources.
 func captureLifecycle() (*gioc.Module, func()) {
-	var lifecycle *react.ApplicationService
+	var lifecycle *Lifecycle
 	var once sync.Once
 	module := gioc.NewModule("ApplicationLifecycleCapture").Global().Provide(
-		gioc.FactoryProvider(gioc.NewToken("ApplicationLifecycleCapture"), gioc.NewFactory(gioc.Inject(react.ApplicationContextServiceToken), gioc.Singleton, func(values gioc.Injections) (*react.ApplicationService, error) {
-			gioc.Require(values, react.ApplicationContextServiceToken)
-			lifecycle = gioc.MustResolve[*react.ApplicationService](react.ApplicationContextServiceToken, values)
+		gioc.FactoryProvider(gioc.NewToken("ApplicationLifecycleCapture"), gioc.NewFactory(gioc.Inject(LifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
+			gioc.Require(values, LifecycleToken)
+			lifecycle = gioc.MustResolve[*Lifecycle](LifecycleToken, values)
 			return lifecycle, nil
 		}), false),
 	)

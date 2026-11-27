@@ -50,7 +50,7 @@ func NewProducerService(injections gioc.Injections) (service *ProducerService, e
 		err = nil
 	}
 
-	service.ApplicationService.AddHook(func() {
+	service.Lifecycle.AddHook(func() {
 		service.Stop()
 		_ = service.closeChannel()
 	})
