@@ -4,9 +4,11 @@ import (
 	"fmt"
 
 	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
 
-var ServiceToken = gioc.NewToken("RedisService")
+// ServiceToken resolves the *Service; nil without a Config.
+var ServiceToken = react.RedisServiceToken
 
 // Feature is an immutable Redis capability selected by ForFeature. Features
 // add only their own providers; the base Redis service is always available.
@@ -69,6 +71,6 @@ func invalidRedisFeatureProvider(feature Feature) gioc.IProvider {
 	)
 }
 
-// Module preserves the base Redis module API for applications that do not use
-// an optional feature.
-var Module = ForFeature()
+// Module provides the base Redis service without optional features. Each call
+// builds a new module.
+func Module() *gioc.Module { return ForFeature() }

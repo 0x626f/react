@@ -1,8 +1,8 @@
 package redis
 
 import (
+	"context"
 	"errors"
-	"fmt"
 	"time"
 
 	"github.com/0x626f/gioc"
@@ -26,31 +26,55 @@ func (service *Service) Client() goredis.UniversalClient {
 	return service.client
 }
 
+// NewService opens the client and pings the server within the configured
+// connect timeout; the application's shutdown closes it. A nil Config gives a
+// nil service: the application runs without Redis. Failures are logged
+// through the application's logger and returned.
 func NewService(injections gioc.Injections) (*Service, error) {
 	gioc.Require(injections, ServiceInjections...)
 
 	service := &Service{}
 	service.Bootstrap(ServiceToken, ConfigToken, injections)
-	if service.Config == nil || service.Config.URL == "" {
-		return nil, fmt.Errorf("redis url is required")
+	if service.Config == nil {
+		service.Stop()
+		return nil, nil
 	}
 
-	options, err := goredis.ParseURL(service.Config.URL)
+	options, err := service.Config.Options()
 	if err != nil {
+		service.Stop()
+		service.Logger.Error("Redis configuration rejected: %s", err)
 		return nil, err
 	}
 
 	service.client = goredis.NewClient(options)
-	if err = service.client.Ping(service.Ctx).Err(); err != nil {
+	ctx, cancel := context.WithTimeout(service.Ctx, service.Config.Connect())
+	defer cancel()
+	if err = service.client.Ping(ctx).Err(); err != nil {
 		_ = service.client.Close()
+		service.Stop()
+		service.Logger.Error("Redis connection failed: %s", err)
 		return nil, err
 	}
 
 	service.Lifecycle.AddHook(func() {
-		_ = service.client.Close()
+		service.Stop()
+		if err := service.client.Close(); err != nil {
+			service.Logger.Error("Redis client close failed: %s", err)
+		}
 	})
 
 	return service, nil
+}
+
+var _ react.IHealthChecker = (*Service)(nil)
+
+// Probe pings the server within ctx.
+func (service *Service) Probe(ctx context.Context) error {
+	if service == nil || service.client == nil {
+		return errors.New("redis: service is not open")
+	}
+	return service.client.Ping(ctx).Err()
 }
 
 func (service *Service) Set(key string, value any, ttl time.Duration) error {

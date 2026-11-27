@@ -2,7 +2,6 @@ package redis
 
 import (
 	"context"
-	"errors"
 	"time"
 
 	"github.com/0x626f/gioc"
@@ -30,17 +29,23 @@ var Leases = Feature{
 	name: "leases",
 	providers: func() []gioc.IProvider {
 		return []gioc.IProvider{gioc.FactoryProvider(react.LeaseStoreToken, gioc.NewFactory(LeaseStoreInjections, gioc.Singleton, func(injections gioc.Injections) (lease.Store, error) {
-			return NewLeaseStore(injections)
+			store, err := NewLeaseStore(injections)
+			if store == nil {
+				return nil, err
+			}
+			return store, err
 		}), true)}
 	},
 }
 
-// NewLeaseStore keeps leases through the Redis service's client.
+// NewLeaseStore keeps leases through the Redis service's client; without
+// Redis it returns a nil store.
 func NewLeaseStore(injections gioc.Injections) (*LeaseStore, error) {
 	gioc.Require(injections, LeaseStoreInjections...)
-	service := gioc.MustResolve[*Service](ServiceToken, injections)
+	service, _ := gioc.Resolve[*Service](ServiceToken, injections)
 	if service == nil || service.Client() == nil {
-		return nil, errors.New("redis lease store requires the redis service")
+		// Without Redis there is no shared store: the registry guards nothing.
+		return nil, nil
 	}
 	return &LeaseStore{client: service.Client()}, nil
 }

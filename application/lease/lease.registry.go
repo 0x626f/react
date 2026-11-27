@@ -123,8 +123,9 @@ func Module[S comparable](config Config[S]) *gioc.Module {
 }
 
 // NewRegistry builds the registry of this application instance. Without an
-// instance ID (react.ApplicationIdToken is nil) it returns a nil Registry,
-// which guards nothing.
+// instance ID (react.ApplicationIdToken is nil) or a store
+// (react.LeaseStoreToken is nil) it returns a nil Registry, which guards
+// nothing.
 func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error) {
 	gioc.Require(injections, RegistryInjections...)
 	id := gioc.MustResolve[*string](react.ApplicationIdToken, injections)
@@ -132,14 +133,18 @@ func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error)
 		return nil, nil
 	}
 	store, _ := gioc.Resolve[Store](react.LeaseStoreToken, injections)
+	if store == nil {
+		// Without a shared store (for example without Redis) nothing is guarded.
+		return nil, nil
+	}
 	configured := gioc.MustResolve[*Config[S]](react.LeaseConfigToken, injections)
 	service := gioc.MustResolve[string](react.ApplicationNameToken, injections)
 	tag := ""
 	if value := gioc.MustResolve[*string](react.ApplicationTagToken, injections); value != nil {
 		tag = *value
 	}
-	if store == nil || configured == nil || configured.Key == nil || service == "" {
-		return nil, errors.New("lease: store, key and application name are required")
+	if configured == nil || configured.Key == nil || service == "" {
+		return nil, errors.New("lease: key and application name are required")
 	}
 	config := *configured
 	if config.TTL <= 0 {

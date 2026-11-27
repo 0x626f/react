@@ -121,8 +121,11 @@ func TestLeaseRecordsItsHolderUnderTheKey(t *testing.T) {
 	if _, err := newRegistry(fixture.memory, Config[platform]{Key: platformKey, TTL: time.Minute, Refresh: time.Minute}, "token-ramp", text("a"), nil); err == nil {
 		t.Fatal("refresh not shorter than the TTL accepted")
 	}
-	if _, err := newRegistry(nil, Config[platform]{Key: platformKey}, "token-ramp", text("a"), nil); err == nil {
-		t.Fatal("a registry without a store was built")
+	if registry, err := newRegistry(nil, Config[platform]{Key: platformKey}, "token-ramp", text("a"), nil); err != nil || registry != nil {
+		t.Fatalf("without a store the registry must be nil: %v %v", registry, err)
+	}
+	if _, err := newRegistry(fixture.memory, Config[platform]{}, "token-ramp", text("a"), nil); err == nil {
+		t.Fatal("a registry without a key function was built")
 	}
 	if registry, err := newRegistry(fixture.memory, Config[platform]{Key: platformKey}, "token-ramp", nil, nil); err != nil || registry != nil {
 		t.Fatalf("without an instance ID the registry must be nil: %v %v", registry, err)

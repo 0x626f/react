@@ -115,7 +115,8 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	lifecycle := gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, injections)
 	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
 	if baseService == nil || baseService.client == nil {
-		return nil, fmt.Errorf("redis streams requires base service")
+		// Without Redis there are no streams.
+		return nil, nil
 	}
 	if configured == nil {
 		return nil, fmt.Errorf("redis streams config is required")

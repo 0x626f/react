@@ -170,17 +170,26 @@ func modules() []*gioc.Module {
     return []*gioc.Module{
         application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}),
         observability.LoggerModule(),
-        reactredis.Module,
+        reactredis.Module(), // or reactredis.ForFeature(reactredis.Streams, reactredis.Leases)
     }
 }
 ```
 
-`reactredis.ConfigToken` must be provided with a `*redis.Config` containing `URL`, usually through `RegisterConfigModule`.
+`reactredis.ConfigToken` takes a `*redis.Config`: either `url` (`redis://` or
+`rediss://`) or the server fields (`host`, `port`, `user`, `password`,
+`database`, `tls`), plus explicit pool and timeout settings (`poolSize`,
+`minIdleConnections`, `maxRetries`, `dialTimeout`, `readTimeout`,
+`writeTimeout`, `connectTimeout`). It decodes from env, JSON, YAML or TOML and
+`Validate()` reports a `*react.FieldError`. The service pings within
+`connectTimeout`, logs failures through `react.ILogger`, closes the client on
+shutdown and is a `react.IHealthChecker` (`Probe`). A nil config resolves the
+service, its streams and its lease store to nil: the application runs without
+Redis.
 
 ### Redis Streams Feature
 
 Redis Streams is opt-in. Provide both configurations and select the feature;
-`StreamsServiceToken` is not registered by the base `redis.Module`.
+`StreamsServiceToken` is not registered by the base `redis.Module()`.
 
 ```go
 streamsConfig := reactredis.DefaultStreamsConfig()
