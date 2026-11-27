@@ -27,7 +27,8 @@
 - optional Redis, PostgreSQL, and RabbitMQ modules
 - a generic transactional outbox with PostgreSQL and Redis storage
 - an application shell (`application`) with managed settings, an ordered
-  services lifecycle, resource leases and a configurable cipher
+  services lifecycle and resource leases
+- a configurable AES-256-GCM cipher service (`cipher`)
 
 ## Installation
 
@@ -360,7 +361,6 @@ Infrastructure is behind interfaces:
 - `lease.Registry[S]` guards resources of any comparable type against
   duplicate deployments over a `lease.Store`: `lease.MemoryStore` for one
   instance, `redis.NewLeaseStore(client)` for instances sharing Redis.
-- `cipher.CipherService` is an AES-256-GCM service configured per consumer.
 
 ```go
 leases, err := lease.New(lease.Config[Platform]{
@@ -371,6 +371,19 @@ leases, err := lease.New(lease.Config[Platform]{
 })
 held, err := leases.Hold(ctx, platform) // held ends when the lease is lost
 go leases.Run(ctx, onLost)
+```
+
+## Cipher
+
+`cipher.Module()` provides a new `*cipher.CipherService` for every resolution,
+so each consumer configures its own algorithm and key.
+
+```go
+service := cipher.NewCipherService()
+_ = service.SetAlgorithm(ctx, cipher.AES256GCM)
+_ = service.SetKey(ctx, key) // 32 bytes
+sealed, err := service.Encrypt(ctx, plaintext, []byte(walletID)) // associated data
+opened, err := service.Decrypt(ctx, sealed, []byte(walletID))
 ```
 
 ## Testing
