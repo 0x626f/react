@@ -419,8 +419,9 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `*observability.Service` (`react.ObservabilityServiceToken`) without a logger.
 The service resolves the application's name (`react.ApplicationNameToken`)
 and instance ID (`react.ApplicationIdToken`), which the application shell
-provides, and starts every record with them when they are set, as the
-OpenTelemetry resource attributes `service.name` and `service.instance.id`.
+provides, and starts every record with them, when set, as the object
+`"service": {"name": …, "instance": {"id": …}}` (the OpenTelemetry resource
+attributes `service.name` and `service.instance.id`).
 
 A service's logger is an `*author.Logger` set once with `SetLogger` (a second
 call is `ErrLoggerSet`, another `react.ILogger` is `ErrUnsupportedLogger`);
@@ -437,6 +438,7 @@ writing it at a level.
 ctx = observability.WithTraceId(ctx, traceID)
 ctx = observability.WithSpanId(ctx, spanID)
 ctx = observability.WithCorrelationId(ctx, orderID)
+ctx = observability.WithAttribute(ctx, "pair", pair)
 
 service := observability.ResolveService(values)
 _ = service.SetLogger(logger)
@@ -444,11 +446,19 @@ _ = service.Info(ctx, "quote %s computed in %sms", pair, observability.Millis(el
 if record, err := service.Record(ctx); err == nil {
     record.String("pair", pair).Debug("quote step")
 }
-// {"service.name":"pricing","service.instance.id":"…","traceId":"…","spanId":"…","correlationId":"…","level":"INFO","message":"quote BTC computed in 1.500ms"}
+// {"service":{"name":"pricing","instance":{"id":"…"}},"traceId":"…","spanId":"…","correlationId":"…","attributes":{"pair":"BTC"},"level":"INFO","message":"quote BTC computed in 1.500ms"}
 ```
 
-`observability.Value(ctx, key)` and `observability.Fields(ctx)` read the
-values back; `observability.ContextKeys` lists the keys.
+`observability.WithAttribute(ctx, key, value)` adds a named value to the
+context's attributes (`AttributesCtxKey`): it copies the existing ones and
+appends, so a parent context keeps its own. Records write them, keys sorted,
+as the `"attributes"` object; strings, numbers, booleans, string slices,
+errors, `fmt.Stringer` values and nested `observability.Attributes` keep
+their type.
+
+`observability.Value(ctx, key)`, `observability.Fields(ctx)` and
+`observability.ContextAttributes(ctx)` read the values back;
+`observability.ContextKeys` lists the telemetry keys.
 
 ## Application Shell
 

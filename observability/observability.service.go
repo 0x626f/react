@@ -29,18 +29,19 @@ var (
 type JsonLogRecord = *author.JsonLogRecord
 
 const (
-	// ServiceNameField is the record field of the application's name (the
-	// OpenTelemetry resource attribute service.name).
-	ServiceNameField = "service.name"
-	// ServiceInstanceIdField is the record field of the application's
-	// instance ID (the OpenTelemetry resource attribute service.instance.id).
-	ServiceInstanceIdField = "service.instance.id"
+	// ServiceField is the record object of the application:
+	// {"name": …, "instance": {"id": …}}, the OpenTelemetry resource
+	// attributes service.name and service.instance.id.
+	ServiceField = "service"
+	// AttributesField is the record object of the context's Attributes.
+	AttributesField = "attributes"
 )
 
 // Service writes JSON records (JsonLogRecord) through the *author.Logger it
-// is given once. Every record holds the application's name and instance ID
-// when they are set, its message and the telemetry values of its context,
-// with the logger's level and timestamp.
+// is given once. Every record holds the application's "service" object
+// ({"name", "instance": {"id"}}, when set), the telemetry values and
+// "attributes" of its context and its message, with the logger's level and
+// timestamp.
 type Service struct {
 	name, id string
 
@@ -84,8 +85,9 @@ func (service *Service) SetLogger(logger react.ILogger) error {
 	return nil
 }
 
-// Record starts a JSON record holding the application's name and instance ID
-// (when set) and the telemetry values of ctx; add fields
+// Record starts a JSON record holding the application's "service" object
+// (when its name or instance ID is set), the telemetry values of ctx and its
+// "attributes" object; add fields
 // and write it at a level, for example Record(ctx).String("pair", pair).Info(msg).
 func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 	if service == nil {
@@ -98,16 +100,16 @@ func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 		return nil, ErrNoLogger
 	}
 	record := logger.JSON()
-	if service.name != "" {
-		record.String(ServiceNameField, service.name)
-	}
-	if service.id != "" {
-		record.String(ServiceInstanceIdField, service.id)
+	if service.name != "" || service.id != "" {
+		record.Object(ServiceField, serviceObject{name: service.name, id: service.id})
 	}
 	for _, key := range ContextKeys {
 		if value := Value(ctx, key); value != "" {
 			record.String(string(key), value)
 		}
+	}
+	if attributes := ContextAttributes(ctx); len(attributes) > 0 {
+		record.Object(AttributesField, attributes)
 	}
 	return record, nil
 }

@@ -89,3 +89,37 @@ func WithCorrelationId(ctx context.Context, value string) context.Context {
 func WithRequestId(ctx context.Context, value string) context.Context {
 	return WithValue(ctx, RequestIdCtxKey, value)
 }
+
+// AttributesCtxKey carries the Attributes a record writes as its
+// "attributes" object.
+const AttributesCtxKey ContextKey = "attributes"
+
+// Attributes are named values a record writes as one JSON object, keys
+// sorted. Strings, booleans, integers, floats, string slices, errors and
+// fmt.Stringer values are written as such; any other value as its fmt text.
+type Attributes map[string]any
+
+// WithAttribute returns ctx carrying the attributes of ctx with key set to
+// value. The attributes of ctx are copied, never changed: a parent context
+// keeps its own.
+func WithAttribute(ctx context.Context, key string, value any) context.Context {
+	existing := ContextAttributes(ctx)
+	attributes := make(Attributes, len(existing)+1)
+	for name, current := range existing {
+		attributes[name] = current
+	}
+	attributes[key] = value
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	return context.WithValue(ctx, AttributesCtxKey, attributes)
+}
+
+// ContextAttributes are the attributes of ctx, or nil. Treat them as read-only.
+func ContextAttributes(ctx context.Context) Attributes {
+	if ctx == nil {
+		return nil
+	}
+	attributes, _ := ctx.Value(AttributesCtxKey).(Attributes)
+	return attributes
+}

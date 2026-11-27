@@ -221,16 +221,51 @@ func TestRecordsCarryTheApplicationNameAndInstanceId(t *testing.T) {
 	if err := service.Info(observability.WithTraceId(context.Background(), "4bf9"), "ready"); err != nil {
 		t.Fatal(err)
 	}
-	record := decode(t, strings.TrimSpace(out.String()))
-	if record[observability.ServiceNameField] != "pricing" || record[observability.ServiceInstanceIdField] != "pricing-1" || record["traceId"] != "4bf9" {
-		t.Fatalf("record %v", record)
+	line := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(line, `{"service":{"name":"pricing","instance":{"id":"pricing-1"}},"traceId":"4bf9"`) {
+		t.Fatalf("record %s", line)
 	}
 	out.Reset()
 	anonymous := newService(t, "", nil)
 	_ = anonymous.SetLogger(bufferLogger(&out, author.INFO))
 	_ = anonymous.Info(context.Background(), "ready")
-	record = decode(t, strings.TrimSpace(out.String()))
-	if _, named := record[observability.ServiceNameField]; named || len(record) != 2 {
+	record := decode(t, strings.TrimSpace(out.String()))
+	if _, named := record[observability.ServiceField]; named || len(record) != 2 {
 		t.Fatalf("empty identity must be left out: %v", record)
+	}
+	out.Reset()
+	named := newService(t, "pricing", nil)
+	_ = named.SetLogger(bufferLogger(&out, author.INFO))
+	_ = named.Info(context.Background(), "ready")
+	if line := strings.TrimSpace(out.String()); !strings.HasPrefix(line, `{"service":{"name":"pricing"},"level"`) {
+		t.Fatalf("record %s", line)
+	}
+}
+
+func TestWithAttributeAppendsWithoutChangingTheParent(t *testing.T) {
+	parent := observability.WithAttribute(context.Background(), "pair", "BTC")
+	child := observability.WithAttribute(parent, "attempt", 3)
+	child = observability.WithAttribute(child, "pair", "ETH")
+	if got := observability.ContextAttributes(parent); len(got) != 1 || got["pair"] != "BTC" {
+		t.Fatalf("parent attributes changed: %v", got)
+	}
+	if got := observability.ContextAttributes(child); len(got) != 2 || got["pair"] != "ETH" || got["attempt"] != 3 {
+		t.Fatalf("child attributes %v", got)
+	}
+	var out bytes.Buffer
+	service := newService(t, "", nil)
+	_ = service.SetLogger(bufferLogger(&out, author.INFO))
+	ctx := observability.WithAttribute(child, "error", errors.New("timeout"))
+	ctx = observability.WithAttribute(ctx, "nested", observability.Attributes{"depth": 2.5, "ok": true})
+	if err := service.Info(observability.WithRequestId(ctx, "r-1"), "quote"); err != nil {
+		t.Fatal(err)
+	}
+	line := strings.TrimSpace(out.String())
+	want := `{"requestId":"r-1","attributes":{"attempt":3,"error":"timeout","nested":{"depth":2.5,"ok":true},"pair":"ETH"},"level":"INFO","message":"quote"}`
+	if line != want {
+		t.Fatalf("record\n got %s\nwant %s", line, want)
+	}
+	if observability.ContextAttributes(nil) != nil { //nolint:staticcheck // a nil ctx is accepted
+		t.Fatal("nil context attributes")
 	}
 }
