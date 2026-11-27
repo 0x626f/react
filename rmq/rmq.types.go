@@ -203,6 +203,25 @@ func (queue *Queue) DeriveDLQ(suffix ...string) *Queue {
 	return queue
 }
 
+// WithDeadLetterQueue dead-letters rejected and expired messages of the queue
+// into its own <name><suffix> queue (".dlq" without a suffix) through the
+// default exchange. CreateQueues declares the dead-letter queue with the
+// queue's durability.
+func (queue *Queue) WithDeadLetterQueue(suffix ...string) *Queue {
+	name := queue.Name + ".dlq"
+	if len(suffix) > 0 && suffix[0] != "" {
+		name = queue.Name + suffix[0]
+	}
+	queue.ensureArgs()
+	queue.Args["x-dead-letter-exchange"] = ""
+	queue.Args["x-dead-letter-routing-key"] = name
+	queue.derived = append(queue.derived, &Queue{Name: name, Durable: queue.Durable, AutoDelete: queue.AutoDelete, NoWait: queue.NoWait})
+	return queue
+}
+
+// DeadLetterQueues are the queues WithDeadLetterQueue and DeriveDLQ added.
+func (queue *Queue) DeadLetterQueues() []*Queue { return append([]*Queue(nil), queue.derived...) }
+
 func (queue *Queue) ensureArgs() {
 	if queue.Args == nil {
 		queue.Args = Args{}

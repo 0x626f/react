@@ -2,6 +2,7 @@ package rmq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -12,7 +13,8 @@ import (
 	"github.com/rabbitmq/amqp091-go"
 )
 
-const ServiceToken = "RmqService"
+// ServiceToken resolves the *Service; nil without a ModuleConfig.
+const ServiceToken = react.RmqServiceToken
 
 var ServiceInjections = react.InjectFromBase(
 	ModuleConfigToken,
@@ -35,10 +37,21 @@ func NewRmqService(injections gioc.Injections) (service *Service, err error) {
 	service = &Service{}
 
 	service.Bootstrap(ServiceToken, ModuleConfigToken, injections)
+	if service.Config == nil {
+		service.Stop()
+		return nil, nil
+	}
+	if err = service.Config.Validate(); err != nil {
+		service.Stop()
+		service.Logger.Error("RabbitMQ configuration rejected: %s", err)
+		return nil, err
+	}
 	service.Ctx, service.Stop = context.WithCancel(service.Ctx)
 	service.reconnectRequests = make(chan struct{}, 1)
 
 	if err = service.connect(); err != nil {
+		service.Stop()
+		service.Logger.Error("RabbitMQ connection failed: %s", err)
 		return nil, err
 	}
 
@@ -49,16 +62,16 @@ func NewRmqService(injections gioc.Injections) (service *Service, err error) {
 
 	service.Lifecycle.AddHook(func() {
 		service.Stop()
-		_ = service.closeConnection()
+		if err := service.closeConnection(); err != nil && !errors.Is(err, amqp091.ErrClosed) {
+			service.Logger.Error("RabbitMQ connection close failed: %s", err)
+		}
 	})
 
 	return
 }
 
 func (service *Service) connect() (err error) {
-	url := service.Config.buildConnectionUrl()
-
-	connection, err := amqp091.Dial(url)
+	connection, err := Dial(service.Ctx, service.Config)
 	if err != nil {
 		return err
 	}
@@ -126,7 +139,6 @@ func (service *Service) reconnect() {
 	default:
 	}
 
-	url := service.Config.buildConnectionUrl()
 	for {
 		attempt := 0
 		err := workers.DoWithDelays(service.Ctx, func(time.Duration) error {
@@ -139,7 +151,7 @@ func (service *Service) reconnect() {
 
 			service.markReady()
 			return nil
-		}, retryDelays(service.Config.RetryCount, service.Config.RetryDelay)...)
+		}, retryDelays(service.Config.RetryCount, service.Config.RetryDelay.Value())...)
 
 		if err == nil {
 			return
@@ -152,9 +164,9 @@ func (service *Service) reconnect() {
 		}
 
 		if service.Config.RetryCount > 0 {
-			service.Logger.Error("Couldn't reconnect to RMQ using %s", url)
+			service.Logger.Error("RabbitMQ reconnection failed after %d attempts: %s", service.Config.RetryCount, err)
 		}
-		workers.Sleep(service.Ctx, service.Config.RetryDelay)
+		workers.Sleep(service.Ctx, service.Config.RetryDelay.Value())
 	}
 }
 
@@ -199,6 +211,21 @@ func (service *Service) ChannelContext(ctx context.Context) (channel IChannel, e
 	}
 
 	return connection.Channel()
+}
+
+var _ react.IHealthChecker = (*Service)(nil)
+
+// Probe reports whether the connection is open within ctx: it waits for a
+// reconnect in progress and opens and closes a channel.
+func (service *Service) Probe(ctx context.Context) error {
+	if service == nil {
+		return errors.New("rmq: service is not open")
+	}
+	channel, err := service.ChannelContext(ctx)
+	if err != nil {
+		return err
+	}
+	return channel.Close()
 }
 
 func (service *Service) Restarting() bool {

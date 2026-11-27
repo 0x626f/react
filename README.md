@@ -312,9 +312,23 @@ func publish(container *gioc.Container) error {
 }
 ```
 
-Provide `rmq.ModuleConfigToken` with `ProvideModuleConfig` or a config derivation before adding `rmq.Module`.
-`ModuleConfig.VirtualHost` is loaded from `RMQ_VIRTUAL_HOST`; leave it empty to use RabbitMQ's default `/` virtual host.
-The example above connects to the `operator` virtual host.
+Provide `rmq.ModuleConfigToken` with `ProvideModuleConfig` or a config derivation before adding `rmq.Module()`.
+`ModuleConfig` takes either `url` (`amqp://` or `amqps://`) or the server fields
+(`host`, `port`, `user`, `password`, `virtualHost`, `tls`), plus `dialTimeout`,
+`retryCount` and `retryDelay`; it decodes from env, JSON, YAML or TOML and
+`Validate()` reports a `*react.FieldError`. Leave `virtualHost` empty to use
+RabbitMQ's default `/` virtual host. A nil config resolves the service, the
+consumer service and producers to nil: the application runs without RabbitMQ.
+
+- `rmq.Dial(ctx, config)` opens a connection whose TCP, TLS and AMQP handshakes
+  are bounded by `ctx` and `dialTimeout`; `rmq.Probe(ctx, config)` dials and
+  closes. `*rmq.Service` is a `react.IHealthChecker` too. `config.URI()`
+  carries credentials and is never logged; failures go to `react.ILogger`.
+- `producer.ProduceConfirmed(ctx, publication)` publishes as mandatory on its
+  own channel and waits for the broker: `rmq.ErrUnroutable` when no queue took
+  it, `rmq.ErrNacked` when the broker refused it.
+- `queue.WithDeadLetterQueue()` dead-letters rejected and expired messages into
+  `<queue>.dlq` through the default exchange; `CreateQueues` declares both.
 
 ## PostgreSQL Example
 

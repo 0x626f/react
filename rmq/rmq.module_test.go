@@ -121,7 +121,7 @@ func TestProvideModuleConfig(t *testing.T) {
 		Host:       "localhost",
 		Port:       5672,
 		RetryCount: 3,
-		RetryDelay: time.Second,
+		RetryDelay: react.Duration(time.Second),
 	}
 
 	provider := ProvideModuleConfig(config)

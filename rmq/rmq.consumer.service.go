@@ -24,9 +24,14 @@ type ConsumerService struct {
 func NewConsumerService(injections gioc.Injections) (service *ConsumerService, err error) {
 	injections.Require(ConsumerServiceInjections...)
 
+	rmq, _ := gioc.Resolve[*Service](ServiceToken, injections)
+	if rmq == nil {
+		// Without RabbitMQ there is nothing to consume.
+		return nil, nil
+	}
 	service = &ConsumerService{}
 	service.Bootstrap(ConsumerServiceToken, injections)
-	service.rmq = gioc.MustResolve[*Service](ServiceToken, injections)
+	service.rmq = rmq
 	service.Ctx, service.Stop = context.WithCancel(service.rmq.Ctx)
 
 	return
@@ -103,14 +108,14 @@ func (service *ConsumerService) reconnectConsumer(consumer *Consumer) {
 
 		if retryErr := workers.DoWithRetries(service.Ctx, func(retry int) error {
 			if retry > 0 {
-				time.Sleep(service.rmq.Config.RetryDelay)
+				time.Sleep(service.rmq.Config.RetryDelay.Value())
 			}
 
 			service.Logger.Info("Retrying to consume from RMQ queue %s #%d", consumer.Queue.Name, retry)
 			return service.Consume(consumer)
 		}, service.rmq.Config.RetryCount); retryErr != nil {
 			service.Logger.Error("Couldn't consume from queue %s: %s", consumer.Queue.Name, retryErr.Error())
-			workers.Sleep(service.Ctx, service.rmq.Config.RetryDelay)
+			workers.Sleep(service.Ctx, service.rmq.Config.RetryDelay.Value())
 			continue
 		}
 

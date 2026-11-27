@@ -2,6 +2,7 @@ package rmq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"time"
@@ -9,6 +10,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
 	"github.com/0x626f/react"
+	"github.com/rabbitmq/amqp091-go"
 )
 
 const ProducerServiceToken = gioc.Token("RMQProducerService")
@@ -33,9 +35,14 @@ type ProducerService struct {
 func NewProducerService(injections gioc.Injections) (service *ProducerService, err error) {
 	injections.Require(ProducerServiceInjections...)
 
+	rmq, _ := gioc.Resolve[*Service](ServiceToken, injections)
+	if rmq == nil {
+		// Without RabbitMQ there is nothing to publish to.
+		return nil, nil
+	}
 	service = &ProducerService{}
 	service.Bootstrap(ProducerServiceToken, injections)
-	service.rmq = gioc.MustResolve[*Service](ServiceToken, injections)
+	service.rmq = rmq
 	service.Ctx, service.Stop = context.WithCancel(service.rmq.Ctx)
 	service.reconnectRequests = make(chan struct{}, 1)
 
@@ -52,7 +59,9 @@ func NewProducerService(injections gioc.Injections) (service *ProducerService, e
 
 	service.Lifecycle.AddHook(func() {
 		service.Stop()
-		_ = service.closeChannel()
+		if err := service.closeChannel(); err != nil && !errors.Is(err, amqp091.ErrClosed) {
+			service.Logger.Error("RabbitMQ producer channel close failed: %s", err)
+		}
 	})
 
 	return
@@ -168,14 +177,14 @@ func (producer *ProducerService) reconnectChannel() {
 
 		if retryErr := workers.DoWithRetries(producer.Ctx, func(retry int) error {
 			if retry > 0 {
-				time.Sleep(producer.rmq.Config.RetryDelay)
+				time.Sleep(producer.rmq.Config.RetryDelay.Value())
 			}
 
 			producer.Logger.Info("Retrying to create RMQ producer channel #%d", retry)
 			return producer.connectChannel()
 		}, producer.rmq.Config.RetryCount); retryErr != nil {
 			producer.Logger.Error("Couldn't recreate RMQ producer channel: %s", retryErr.Error())
-			workers.Sleep(producer.Ctx, producer.rmq.Config.RetryDelay)
+			workers.Sleep(producer.Ctx, producer.rmq.Config.RetryDelay.Value())
 			continue
 		}
 

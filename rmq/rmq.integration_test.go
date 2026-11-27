@@ -2,6 +2,7 @@ package rmq
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	neturl "net/url"
@@ -198,7 +199,7 @@ func TestRmqIntegrationReconnectProducerAndConsumer(t *testing.T) {
 
 	config := moduleConfigFromURL(t, rawURL)
 	config.RetryCount = 20
-	config.RetryDelay = 100 * time.Millisecond
+	config.RetryDelay = react.Duration(100 * time.Millisecond)
 
 	appModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
@@ -299,7 +300,7 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 
 	config := moduleConfigFromURL(t, rawURL)
 	config.RetryCount = 20
-	config.RetryDelay = 100 * time.Millisecond
+	config.RetryDelay = react.Duration(100 * time.Millisecond)
 
 	appModule := application.ContextModule(application.ContextConfig{
 		Parent:              context.Background(),
@@ -518,7 +519,7 @@ func moduleConfigFromURL(t *testing.T, rawURL string) *ModuleConfig {
 		Host:       host,
 		Port:       port,
 		RetryCount: 3,
-		RetryDelay: 50 * time.Millisecond,
+		RetryDelay: react.Duration(50 * time.Millisecond),
 	}
 	if parsed.User != nil {
 		config.User = parsed.User.Username()
@@ -566,5 +567,80 @@ func TestModuleConfigFromURLVirtualHost(t *testing.T) {
 				t.Fatalf("moduleConfigFromURL(%q).VirtualHost = %q, want %q", test.rawURL, config.VirtualHost, test.wantVirtualHost)
 			}
 		})
+	}
+}
+
+func TestRmqIntegrationConfirmedPublishDeadLettersAndProbe(t *testing.T) {
+	rawURL := requireRmqIntegrationURL(t)
+	config := moduleConfigFromURL(t, rawURL)
+	configModule := gioc.NewModule("RmqConfirmTestConfig").Global().
+		Provide(
+			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
+			ProvideModuleConfig(config),
+		)
+	container := gioc.NewContainer()
+	if err := container.AddModules(configModule, application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}), observability.LoggerModule(), Module()); err != nil {
+		t.Fatalf("add modules: %v", err)
+	}
+	if err := container.Run(); err != nil {
+		t.Fatalf("run container: %v", err)
+	}
+	app, _ := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
+	t.Cleanup(app.Shutdown)
+	rmqService, err := gioc.Get[*Service](container, ServiceToken)
+	if err != nil || rmqService.Probe(t.Context()) != nil {
+		t.Fatalf("service not healthy: %v", err)
+	}
+	if err := Probe(t.Context(), config); err != nil {
+		t.Fatalf("probe: %v", err)
+	}
+	producer, err := gioc.Get[*ProducerService](container, ProducerServiceToken)
+	if err != nil {
+		t.Fatalf("resolve producer: %v", err)
+	}
+	producer.Bind(&Exchange{})
+	// RabbitMQ 4 refuses transient non-exclusive queues: declare durable ones
+	// and delete them afterwards.
+	queue := NewQueue(fmt.Sprintf("operator-rmq-confirm-%d", time.Now().UnixNano())).SetDurable(true).WithDeadLetterQueue()
+	if _, err := rmqService.CreateQueues(queue); err != nil {
+		t.Fatalf("create queues: %v", err)
+	}
+	t.Cleanup(func() {
+		if channel, err := rmqService.ChannelContext(context.Background()); err == nil {
+			_, _ = channel.QueueDelete(queue.Name, false, false, false)
+			_, _ = channel.QueueDelete(queue.Name+".dlq", false, false, false)
+			_ = channel.Close()
+		}
+	})
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	defer cancel()
+	if err := producer.ProduceConfirmed(ctx, &Publication{Destination: queue.Name, Message: amqp091.Publishing{Body: []byte("confirmed")}}); err != nil {
+		t.Fatalf("confirmed publish: %v", err)
+	}
+	if err := producer.ProduceConfirmed(ctx, &Publication{Destination: queue.Name + ".absent", Message: amqp091.Publishing{Body: []byte("lost")}}); !errors.Is(err, ErrUnroutable) {
+		t.Fatalf("unroutable publish: %v", err)
+	}
+	channel, err := rmqService.ChannelContext(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer channel.Close()
+	delivery, ok, err := channel.Get(queue.Name, false)
+	if err != nil || !ok {
+		t.Fatalf("get: %v %v", ok, err)
+	}
+	if err := delivery.Reject(false); err != nil {
+		t.Fatal(err)
+	}
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		inspected, err := channel.QueueInspect(queue.Name + ".dlq")
+		if err == nil && inspected.Messages == 1 {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("rejected message did not reach the dead-letter queue: %+v %v", inspected, err)
+		}
+		time.Sleep(50 * time.Millisecond)
 	}
 }
