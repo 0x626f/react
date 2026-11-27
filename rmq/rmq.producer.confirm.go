@@ -43,12 +43,26 @@ func (producer *ProducerService) ProduceConfirmed(ctx context.Context, publicati
 	if exchange == nil {
 		return fmt.Errorf("rabbit producer has no bound exchange")
 	}
-	opened, err := producer.rmq.ChannelContext(ctx)
+	return PublishConfirmed(ctx, producer.rmq, exchange.Name, publication)
+}
+
+// PublishConfirmed publishes to exchange (the default exchange when empty) on
+// a channel of its own, as mandatory, and returns once the broker confirmed
+// it within ctx: ErrUnroutable when no queue took it, ErrNacked when the
+// broker refused it.
+func PublishConfirmed(ctx context.Context, service *Service, exchange string, publication *Publication) error {
+	if ctx == nil {
+		return fmt.Errorf("rabbit publish context is required")
+	}
+	if service == nil || publication == nil {
+		return fmt.Errorf("rabbit service and publication are required")
+	}
+	opened, err := service.ChannelContext(ctx)
 	if err != nil {
 		return err
 	}
 	defer opened.Close()
-	return publishConfirmed(ctx, opened, exchange.Name, publication)
+	return publishConfirmed(ctx, opened, exchange, publication)
 }
 
 func publishConfirmed(ctx context.Context, opened IChannel, exchange string, publication *Publication) error {

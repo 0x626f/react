@@ -504,6 +504,19 @@ PostgreSQL 16/17/18, Redis 7.2/8.10, and RabbitMQ 4.2.9/4.3.5.
 The storage-independent outbox, adapters, worker pool, operational APIs, and
 production guidance are documented in [outbox/README.md](outbox/README.md).
 
+`outbox/rmq` delivers records to RabbitMQ: `outboxrmq.Module(config)` routes
+each destination to an exchange and routing key (the message type by default)
+and provides a `*outboxrmq.Sink` that counts a record as delivered only once
+the broker confirmed it. An unrouted destination is terminal; an unroutable
+publication is retried unless its route is `optional`.
+
+```go
+sink := gioc.MustResolve[*outboxrmq.Sink](outboxrmq.SinkToken, values) // nil without RabbitMQ
+if sink != nil {
+    err = outboxService.Register(sink, outbox.DestinationsConfig{Destinations: sink.Destinations()})
+}
+```
+
 Direct integration-test runs skip when their service URL is absent. For example:
 
 ```bash
