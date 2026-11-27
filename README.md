@@ -100,34 +100,39 @@ func main() {
 
 ## Config Module
 
-Use `RegisterConfigModule` to load `.env` files and expose a typed app config. Providers can derive module-specific configs from the root config.
+`application.Register[T](options)` provides a typed configuration as the global
+module `Config[<T>]`. It loads `.env`, `.json`, `.yaml`/`.yml` and `.toml`
+entries (package `application/config`): the `.env` files are loaded into the
+process environment and decoded first, then the JSON, YAML and TOML files are
+decoded over it in order, so files override the environment. A missing `.env`
+is skipped; a missing config file fails the container. A `Relative` entry is
+resolved against the directory of the file that calls `Register`. A `*T` with
+`Validate() error` is validated. Providers derive module configs from it.
 
 ```go
 package main
 
 import (
-    "github.com/0x626f/gioc"
-    "github.com/0x626f/react"
     "github.com/0x626f/react/application"
+    "github.com/0x626f/react/application/config"
     reactredis "github.com/0x626f/react/redis"
 )
 
-const AppConfigToken = gioc.Token("AppConfig")
-
 type AppConfig struct {
-    RedisURL string `env:"REDIS_URL"`
+    Redis *reactredis.Config `yaml:"redis"`
 }
 
-var ConfigModule = react.RegisterConfigModule[AppConfig](react.ConfigModuleParams[AppConfig]{
-    AppConfigToken: AppConfigToken,
-    LoadEnvs: []react.EnvEntry{
-        {Path: ".env", Relative: true},
+var ConfigModule = application.Register(application.ConfigOptions[AppConfig]{
+    // Token defaults to react.ApplicationConfigToken.
+    Entries: []config.ConfigEntry{
+        {FilePath: ".env", Relative: true},
+        {FilePath: "config.yaml", Relative: true},
     },
-    Providers: []react.ConfigProviders[AppConfig]{
+    Providers: []application.ConfigProvider[AppConfig]{
         {
             Token: reactredis.ConfigToken,
             Provider: func(config *AppConfig) (any, error) {
-                return &reactredis.Config{URL: config.RedisURL}, nil
+                return config.Redis, nil
             },
         },
     },

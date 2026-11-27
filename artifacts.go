@@ -16,6 +16,9 @@ const (
 	// ApplicationContextToken resolves the application's lifetime
 	// context.Context.
 	ApplicationContextToken gioc.Token = "ApplicationContext"
+	// ApplicationConfigToken resolves the application's loaded configuration
+	// (*T of application.Register[T]) unless Register names another token.
+	ApplicationConfigToken gioc.Token = "ApplicationConfig"
 	// ApplicationLifecycleToken resolves the application's lifecycle
 	// (ILifecycle; *application.Lifecycle).
 	ApplicationLifecycleToken gioc.Token = "ApplicationLifecycle"
