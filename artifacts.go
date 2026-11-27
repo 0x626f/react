@@ -67,3 +67,17 @@ const (
 	// application instance ID, which guards nothing.
 	LeaseRegistryToken gioc.Token = "LeaseRegistry"
 )
+
+// Infrastructure, provided by react/postgres, react/redis and react/rmq. Each
+// resolves nil when its configuration is nil: the application runs without
+// that infrastructure.
+const (
+	// PostgresDataSourceToken resolves the *pgxext.DataSource.
+	PostgresDataSourceToken gioc.Token = "PostgresDataSource"
+	// PostgresPoolToken resolves the *pgxpool.Pool of the data source.
+	PostgresPoolToken gioc.Token = "PostgresPool"
+	// RedisServiceToken resolves the *redis.Service.
+	RedisServiceToken gioc.Token = "RedisService"
+	// RmqServiceToken resolves the *rmq.Service.
+	RmqServiceToken gioc.Token = "RmqService"
+)
