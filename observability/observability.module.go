@@ -12,7 +12,9 @@ func Module() *gioc.Module {
 }
 
 // ServiceModule provides a new *Service, without a logger, for every
-// resolution of react.ObservabilityServiceToken.
+// resolution of react.ObservabilityServiceToken. The application provides
+// react.ApplicationNameToken and react.ApplicationIdToken (the application
+// shell does).
 func ServiceModule() *gioc.Module {
 	return gioc.NewModule("ObservabilityService").Global().Provide(
 		gioc.FactoryProvider(react.ObservabilityServiceToken, gioc.NewFactory(ServiceInjections, gioc.Prototype, NewService), true),

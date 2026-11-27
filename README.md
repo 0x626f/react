@@ -417,6 +417,10 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.LoggerConfigToken`. `observability.Module()` imports it and
 `observability.ServiceModule()`, which gives every consumer a new
 `*observability.Service` (`react.ObservabilityServiceToken`) without a logger.
+The service resolves the application's name (`react.ApplicationNameToken`)
+and instance ID (`react.ApplicationIdToken`), which the application shell
+provides, and starts every record with them when they are set, as the
+OpenTelemetry resource attributes `service.name` and `service.instance.id`.
 
 A service's logger is an `*author.Logger` set once with `SetLogger` (a second
 call is `ErrLoggerSet`, another `react.ILogger` is `ErrUnsupportedLogger`);
@@ -440,7 +444,7 @@ _ = service.Info(ctx, "quote %s computed in %sms", pair, observability.Millis(el
 if record, err := service.Record(ctx); err == nil {
     record.String("pair", pair).Debug("quote step")
 }
-// {"traceId":"…","spanId":"…","correlationId":"…","level":"INFO","message":"quote BTC computed in 1.500ms"}
+// {"service.name":"pricing","service.instance.id":"…","traceId":"…","spanId":"…","correlationId":"…","level":"INFO","message":"quote BTC computed in 1.500ms"}
 ```
 
 `observability.Value(ctx, key)` and `observability.Fields(ctx)` read the

@@ -22,6 +22,7 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
+		gioc.NewModule("ReactIntegrationIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "pricing", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
 		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
 		observability.Module(),
 	); err != nil {
@@ -51,15 +52,26 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	}
 }
 
+// newService builds a service as the container does, for name and id.
+func newService(t *testing.T, name string, id *string) *observability.Service {
+	t.Helper()
+	service, err := observability.NewService(gioc.Injections{
+		{Token: react.ApplicationNameToken, Instance: name},
+		{Token: react.ApplicationIdToken, Instance: id},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return service
+}
+
 func bufferLogger(out *bytes.Buffer, level author.LogLevel) *author.Logger {
 	return author.New(author.Config{Level: level, Format: author.JSON, Out: out, Err: out})
 }
 
 func TestTheLoggerIsSetOnceAndRequired(t *testing.T) {
-	service, err := observability.NewService(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
+	service := newService(t, "", nil)
+	var err error
 	if err = service.Info(context.Background(), "no logger"); !errors.Is(err, observability.ErrNoLogger) {
 		t.Fatalf("without a logger: %v", err)
 	}
@@ -111,7 +123,7 @@ func decode(t *testing.T, line string) map[string]any {
 
 func TestEveryLevelWritesAJSONRecordWithTheContext(t *testing.T) {
 	var out bytes.Buffer
-	service, _ := observability.NewService(nil)
+	service := newService(t, "", nil)
 	_ = service.SetLogger(bufferLogger(&out, author.TRACE))
 	for level, write := range map[string]func(context.Context, string, ...any) error{
 		"TRACE": service.Trace, "DEBUG": service.Debug, "INFO": service.Info, "WARNING": service.Warning, "ERROR": service.Error,
@@ -129,7 +141,7 @@ func TestEveryLevelWritesAJSONRecordWithTheContext(t *testing.T) {
 
 func TestRecordAddsFieldsToTheContextRecord(t *testing.T) {
 	var out bytes.Buffer
-	service, _ := observability.NewService(nil)
+	service := newService(t, "", nil)
 	_ = service.SetLogger(bufferLogger(&out, author.INFO))
 	record, err := service.Record(telemetryContext())
 	if err != nil {
@@ -145,7 +157,7 @@ func TestRecordAddsFieldsToTheContextRecord(t *testing.T) {
 
 func TestRecordsBelowTheLevelAreSkippedAndCarryTheContext(t *testing.T) {
 	var out bytes.Buffer
-	service, _ := observability.NewService(nil)
+	service := newService(t, "", nil)
 	if err := service.SetLogger(bufferLogger(&out, author.DEBUG)); err != nil {
 		t.Fatal(err)
 	}
@@ -200,3 +212,25 @@ func (*plainLogger) Warning(string, ...any) {}
 func (*plainLogger) Error(string, ...any)   {}
 func (*plainLogger) Fatal(string, ...any)   {}
 func (*plainLogger) Panic(string, ...any)   {}
+
+func TestRecordsCarryTheApplicationNameAndInstanceId(t *testing.T) {
+	var out bytes.Buffer
+	id := "pricing-1"
+	service := newService(t, "pricing", &id)
+	_ = service.SetLogger(bufferLogger(&out, author.INFO))
+	if err := service.Info(observability.WithTraceId(context.Background(), "4bf9"), "ready"); err != nil {
+		t.Fatal(err)
+	}
+	record := decode(t, strings.TrimSpace(out.String()))
+	if record[observability.ServiceNameField] != "pricing" || record[observability.ServiceInstanceIdField] != "pricing-1" || record["traceId"] != "4bf9" {
+		t.Fatalf("record %v", record)
+	}
+	out.Reset()
+	anonymous := newService(t, "", nil)
+	_ = anonymous.SetLogger(bufferLogger(&out, author.INFO))
+	_ = anonymous.Info(context.Background(), "ready")
+	record = decode(t, strings.TrimSpace(out.String()))
+	if _, named := record[observability.ServiceNameField]; named || len(record) != 2 {
+		t.Fatalf("empty identity must be left out: %v", record)
+	}
+}

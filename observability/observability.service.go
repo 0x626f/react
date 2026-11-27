@@ -28,22 +28,40 @@ var (
 // JsonLogRecord is one JSON record of the service's logger.
 type JsonLogRecord = *author.JsonLogRecord
 
+const (
+	// ServiceNameField is the record field of the application's name (the
+	// OpenTelemetry resource attribute service.name).
+	ServiceNameField = "service.name"
+	// ServiceInstanceIdField is the record field of the application's
+	// instance ID (the OpenTelemetry resource attribute service.instance.id).
+	ServiceInstanceIdField = "service.instance.id"
+)
+
 // Service writes JSON records (JsonLogRecord) through the *author.Logger it
-// is given once. Every record holds its message and the telemetry values of
-// its context, with the logger's level and timestamp.
+// is given once. Every record holds the application's name and instance ID
+// when they are set, its message and the telemetry values of its context,
+// with the logger's level and timestamp.
 type Service struct {
+	name, id string
+
 	mu     sync.RWMutex
 	logger *author.Logger
 }
 
-// ServiceInjections are the dependencies of a Service: none. Its logger is
-// set by its consumer (BaseService sets the service's own logger).
-var ServiceInjections = gioc.Inject()
+// ServiceInjections are the dependencies of a Service: the application's
+// name and instance ID, either of which may be empty. Its logger is set by its
+// consumer (BaseService sets the service's own logger).
+var ServiceInjections = gioc.Inject(react.ApplicationNameToken, react.ApplicationIdToken)
 
-// NewService builds a Service without a logger.
+// NewService builds a Service for the application, without a logger.
 func NewService(injections gioc.Injections) (*Service, error) {
 	gioc.Require(injections, ServiceInjections...)
-	return &Service{}, nil
+	service := &Service{}
+	service.name, _ = gioc.Resolve[string](react.ApplicationNameToken, injections)
+	if id, _ := gioc.Resolve[*string](react.ApplicationIdToken, injections); id != nil {
+		service.id = *id
+	}
+	return service, nil
 }
 
 // SetLogger sets the logger the service writes through. It can be set once:
@@ -66,7 +84,8 @@ func (service *Service) SetLogger(logger react.ILogger) error {
 	return nil
 }
 
-// Record starts a JSON record holding the telemetry values of ctx; add fields
+// Record starts a JSON record holding the application's name and instance ID
+// (when set) and the telemetry values of ctx; add fields
 // and write it at a level, for example Record(ctx).String("pair", pair).Info(msg).
 func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 	if service == nil {
@@ -79,6 +98,12 @@ func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 		return nil, ErrNoLogger
 	}
 	record := logger.JSON()
+	if service.name != "" {
+		record.String(ServiceNameField, service.name)
+	}
+	if service.id != "" {
+		record.String(ServiceInstanceIdField, service.id)
+	}
 	for _, key := range ContextKeys {
 		if value := Value(ctx, key); value != "" {
 			record.String(string(key), value)
