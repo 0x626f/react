@@ -11,15 +11,6 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
-
-	"github.com/0x626f/gioc"
-)
-
-var (
-	// ConfigurationServiceToken resolves the application's RuntimeConfigurationService.
-	ConfigurationServiceToken = gioc.NewToken("RuntimeConfigurationService")
-	// ManagedSettingsToken names the application's managed configuration.
-	ManagedSettingsToken = gioc.NewToken("ApplicationManagedSettings")
 )
 
 var (

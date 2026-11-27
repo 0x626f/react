@@ -7,16 +7,7 @@ import (
 	"sync"
 	"time"
 
-	"github.com/0x626f/gioc"
-)
-
-var (
-	// SettingsToken resolves the domain's initial settings: the typed Settings
-	// with the dependencies their validation and preflight use. The domain
-	// provides it; the runtime restores the saved settings onto it.
-	SettingsToken = gioc.NewToken("DomainSettings")
-	// SettingsServiceToken resolves the application's SettingsService.
-	SettingsServiceToken = gioc.NewToken("RuntimeSettings")
+	"github.com/0x626f/react"
 )
 
 // Settings is a domain's managed settings. ServiceConfiguration is the saved,
@@ -115,10 +106,10 @@ func NewSettingsService(ctx context.Context, seed Settings, store Store, service
 		}
 	}
 	settings := &SettingsService{current: seed, binder: binder, service: service}
-	if err = service.Manage(ManagedSettingsToken, store, document); err != nil {
+	if err = service.Manage(react.ManagedSettingsToken, store, document); err != nil {
 		return nil, err
 	}
-	return settings, service.Listen(ManagedSettingsToken, settings)
+	return settings, service.Listen(react.ManagedSettingsToken, settings)
 }
 
 // UseTracer records the steps of settings updates with tracer, for example a
@@ -165,7 +156,7 @@ func (settings *SettingsService) Update(ctx context.Context, patch json.RawMessa
 	}
 	ctx, cancel := context.WithTimeout(ctx, operationTimeout)
 	defer cancel()
-	return settings.service.Update(ctx, ManagedSettingsToken, patch)
+	return settings.service.Update(ctx, react.ManagedSettingsToken, patch)
 }
 
 // Preflight checks the current settings' external requirements.

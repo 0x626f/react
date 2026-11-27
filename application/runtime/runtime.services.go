@@ -8,12 +8,8 @@ import (
 	"sync"
 	"time"
 
-	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
-
-// ServicesToken resolves the application's Services: every service the
-// domain's modules register while they are constructed.
-var ServicesToken = gioc.NewToken("RuntimeServices")
 
 // Service is one managed part of the domain whose configuration is a C.
 // Start prepares and launches it from the current settings; the context
@@ -264,7 +260,7 @@ func (services *Services) publishLocked() {
 // settings: an update that changes the settings they select stops them,
 // saves the settings and starts them again if they were running or failed.
 func (services *Services) Follow(config *RuntimeConfigurationService, settings *SettingsService) error {
-	return config.Register(ManagedSettingsToken, &follower{services: services, settings: settings})
+	return config.Register(react.ManagedSettingsToken, &follower{services: services, settings: settings})
 }
 
 // Lookup returns the first registered service of type T.

@@ -6,6 +6,7 @@ import (
 	"sync"
 
 	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/runtime"
 )
 
@@ -42,12 +43,12 @@ func Create(shell *gioc.Module, domain ...*gioc.Module) (*Application, error) {
 		shutdown()
 		return nil, err
 	}
-	ctx, err := gioc.Get[context.Context](container, ContextToken, module)
+	ctx, err := gioc.Get[context.Context](container, react.ApplicationContextToken, module)
 	if err != nil {
 		shutdown()
 		return nil, err
 	}
-	service, err := gioc.Get[*runtime.RuntimeConfigurationService](container, ConfigurationServiceToken, module)
+	service, err := gioc.Get[*runtime.RuntimeConfigurationService](container, react.ConfigurationServiceToken, module)
 	if err != nil {
 		shutdown()
 		return nil, err
@@ -95,9 +96,9 @@ func captureLifecycle() (*gioc.Module, func()) {
 	var lifecycle *Lifecycle
 	var once sync.Once
 	module := gioc.NewModule("ApplicationLifecycleCapture").Global().Provide(
-		gioc.FactoryProvider(gioc.NewToken("ApplicationLifecycleCapture"), gioc.NewFactory(gioc.Inject(LifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
-			gioc.Require(values, LifecycleToken)
-			lifecycle = gioc.MustResolve[*Lifecycle](LifecycleToken, values)
+		gioc.FactoryProvider(gioc.NewToken("ApplicationLifecycleCapture"), gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
+			gioc.Require(values, react.ApplicationLifecycleToken)
+			lifecycle = gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values)
 			return lifecycle, nil
 		}), false),
 	)

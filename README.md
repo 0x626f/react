@@ -21,7 +21,8 @@
 `react` provides small application building blocks for Go services that use `gioc` dependency injection. It includes:
 
 - application lifecycle and cancellation context management (`application`)
-- logger provider configuration using `github.com/0x626f/author`
+- shared tokens (`artifacts.go`) and types (`types.go`) every package uses
+- logging and identity-tagged records (`observability`) using `github.com/0x626f/author`
 - environment-backed config registration and derived config providers
 - reusable base service structs for context, logger, and config injection
 - optional Redis, PostgreSQL, and RabbitMQ modules
@@ -62,6 +63,7 @@ import (
     "github.com/0x626f/gioc"
     "github.com/0x626f/react"
     "github.com/0x626f/react/application"
+    "github.com/0x626f/react/observability"
 )
 
 func main() {
@@ -70,7 +72,7 @@ func main() {
     configModule := gioc.NewModule("Config").Global().Provide(
         gioc.ValueProvider(
             react.LoggerConfigToken,
-            &react.LoggerModuleConfig{Level: author.INFO},
+            &observability.LoggerConfig{Level: author.INFO},
             true,
         ),
     )
@@ -81,14 +83,14 @@ func main() {
         EnableShutDownHooks: true,
     })
 
-    if err := container.AddModules(configModule, appModule, react.LoggerModule()); err != nil {
+    if err := container.AddModules(configModule, appModule, observability.LoggerModule()); err != nil {
         panic(err)
     }
     if err := container.Run(); err != nil {
         panic(err)
     }
 
-    lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+    lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
     if err != nil {
         panic(err)
     }
@@ -167,7 +169,7 @@ func cacheValue(service *reactredis.Service) error {
 func modules() []*gioc.Module {
     return []*gioc.Module{
         application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}),
-        react.LoggerModule(),
+        observability.LoggerModule(),
         reactredis.Module,
     }
 }
@@ -333,30 +335,61 @@ var PostgresModule = reactpostgres.ForRepositories([]reactpostgres.RepositoryCon
 
 Provide `reactpostgres.ConfigToken` with a `*postgres.Config` containing `URL` before adding the PostgreSQL module.
 
+## Shared Tokens and Types
+
+`artifacts.go` names every token that crosses package boundaries:
+application identity and lifetime (`ApplicationNameToken`, `ApplicationIdToken`,
+`ApplicationTagToken`, `ApplicationContextToken`, `ApplicationLifecycleToken`),
+logging (`LoggerToken`, `LoggerConfigToken`, `ObservabilityServiceToken`) and
+the runtime (`ConfigurationServiceToken`, `ServicesToken`, `SettingsToken`,
+`SettingsServiceToken`, `ManagedSettingsToken`). `types.go` holds the shared
+contracts: `react.ILogger` (an alias of `author.ILogger`) and
+`react.ILifecycle`.
+
+## Observability
+
+`observability.LoggerModule()` provides the application logger
+(`react.LoggerToken`) from the `*observability.LoggerConfig` under
+`react.LoggerConfigToken`. `observability.Module(options)` imports it and gives
+every consumer its own `*observability.Service` (`react.ObservabilityServiceToken`)
+whose records carry the application name and instance ID; the application
+shell provides both. `Options.ErrorFields` decides how errors appear in
+records (the error text by default).
+
+```go
+service := observability.ResolveService(values)
+service.Info("pricing", "quote.computed").String("pair", pair).Info("Quote computed")
+if record := service.Debug("pricing", "quote.step"); record != nil {
+    record.String("durationMs", observability.Millis(elapsed)).Debug("Quote step")
+}
+service.TraceError(service.Info("pricing", "quote.failed"), err).Error("Quote failed")
+```
+
 ## Application Shell
 
 `application.ContextModule` provides the application's lifetime context
-(`application.ContextToken`) and its `*application.Lifecycle`
-(`application.LifecycleToken`), which owns the shutdown hooks
+(`react.ApplicationContextToken`) and its `*application.Lifecycle`
+(`react.ApplicationLifecycleToken`, a `react.ILifecycle`), which owns the shutdown hooks
 (`AddPreShutdownHook` before `AddHook`) and derives service contexts.
 
 `application` also composes a whole process from one gioc graph, built once.
 The shell (`application.Module`) imports `ContextModule` and provides the
 runtime configuration service, the domain's services and the settings service;
 the domain module (Global) provides its `runtime.Settings`
-seed under `application.SettingsToken`, and its services register with
+seed under `react.SettingsToken`, and its services register with
 `runtime.Services` while they are constructed.
 
 ```go
 var DomainModule = gioc.NewModule("Domain").Global().Provide(
-    gioc.ValueProvider[runtime.Settings](application.SettingsToken, &Settings{}, true),
+    gioc.ValueProvider[runtime.Settings](react.SettingsToken, &Settings{}, true),
     // services: runtime.Add(services, service) in their constructors
 )
 
 process, err := application.Create(application.Module(application.Options{
     Name:       "pricing",
+    ID:         instanceID, // react.ApplicationIdToken
     StoreToken: SettingsStoreToken, // any runtime.Store; memory without it
-    Imports:    []*gioc.Module{infrastructure},
+    Imports:    []*gioc.Module{config, observability.Module(observability.Options{}), infrastructure},
 }), DomainModule)
 if err != nil {
     log.Fatal(err)

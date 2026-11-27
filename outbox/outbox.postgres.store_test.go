@@ -11,8 +11,8 @@ import (
 	"github.com/0x626f/pgxext"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 	"github.com/0x626f/react/outbox"
-
 	reactpostgres "github.com/0x626f/react/postgres"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
@@ -58,7 +58,7 @@ func TestPostgresForFeatureProvidesPostgresStoreService(t *testing.T) {
 		EnableShutDownHooks: true,
 	})
 	loggerModule := gioc.NewModule("OutboxPostgresStoreServiceTestLogger").Global().Provide(
-		react.Logger(author.Config{Level: author.FATAL}),
+		observability.Logger(author.Config{Level: author.FATAL}),
 	)
 	container := gioc.NewContainer()
 	if err := container.AddModules(applicationModule, loggerModule, outboxModule); err != nil {
@@ -67,7 +67,7 @@ func TestPostgresForFeatureProvidesPostgresStoreService(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve ApplicationService = %v", err)
 	}

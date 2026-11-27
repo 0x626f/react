@@ -7,7 +7,6 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
-	"github.com/0x626f/react/application"
 )
 
 func TestStreamsConfigZeroValueUsesDefaults(t *testing.T) {
@@ -66,7 +65,7 @@ func TestStreamsFeatureDeclaresDedicatedDependencies(t *testing.T) {
 	for _, token := range []gioc.Token{
 		ServiceToken,
 		StreamsConfigToken,
-		application.LifecycleToken,
+		react.ApplicationLifecycleToken,
 		react.LoggerToken,
 	} {
 		found := false

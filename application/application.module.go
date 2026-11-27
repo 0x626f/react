@@ -16,29 +16,23 @@ import (
 	"syscall"
 
 	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/runtime"
 )
 
 var (
 	// ErrBootstrap rejects an invalid application configuration.
 	ErrBootstrap = errors.New("application: invalid configuration")
-	// NameToken resolves the application's name.
-	NameToken = gioc.NewToken("ApplicationName")
-	// ConfigurationServiceToken resolves the runtime configuration service.
-	ConfigurationServiceToken = runtime.ConfigurationServiceToken
-	// ServicesToken resolves the domain's Services.
-	ServicesToken = runtime.ServicesToken
-	// SettingsToken is provided by the domain: its initial runtime.Settings.
-	// The shell resolves it, so the domain module that provides it is Global.
-	SettingsToken = runtime.SettingsToken
-	// SettingsServiceToken resolves the application's settings service.
-	SettingsServiceToken = runtime.SettingsServiceToken
 )
 
 // Options configure the application shell.
 type Options struct {
-	// Name names the application and the service its status reports.
+	// Name names the application and the service its status reports
+	// (ApplicationNameToken).
 	Name string
+	// ID identifies this instance (ApplicationIdToken); Tag names its
+	// deployment (ApplicationTagToken). Either is nil when empty.
+	ID, Tag string
 	// InterruptionSignals end the application; os.Interrupt and SIGTERM when
 	// empty.
 	InterruptionSignals []os.Signal
@@ -59,8 +53,8 @@ type Options struct {
 // Module builds the global application shell: the lifetime context and
 // Lifecycle with shutdown hooks (ContextModule), the runtime configuration
 // service, the domain's services
-// and the settings service over the domain's SettingsToken. The domain module
-// is Global, provides SettingsToken and registers its services.
+// and the settings service over the domain's react.SettingsToken. The domain module
+// is Global, provides react.SettingsToken and registers its services.
 func Module(options Options) *gioc.Module {
 	signals := options.InterruptionSignals
 	if len(signals) == 0 {
@@ -69,7 +63,7 @@ func Module(options Options) *gioc.Module {
 	imports := append([]*gioc.Module{
 		ContextModule(ContextConfig{Interruptions: signals, EnableShutDownHooks: true}),
 	}, options.Imports...)
-	injections := gioc.Inject(SettingsToken, ConfigurationServiceToken, ContextToken)
+	injections := gioc.Inject(react.SettingsToken, react.ConfigurationServiceToken, react.ApplicationContextToken)
 	if options.StoreToken != "" {
 		injections = append(injections, options.StoreToken)
 	}
@@ -79,12 +73,14 @@ func Module(options Options) *gioc.Module {
 	return gioc.NewModule(gioc.NewToken("Application["+options.Name+"]")).Global().
 		Import(imports...).
 		Provide(
-			gioc.ValueProvider(NameToken, options.Name, true),
-			gioc.ValueProvider(ConfigurationServiceToken, runtime.NewConfigurationService(), true),
-			gioc.FactoryProvider(ServicesToken, gioc.NewFactory(gioc.Inject(ContextToken, ConfigurationServiceToken, SettingsServiceToken), gioc.Singleton, func(values gioc.Injections) (*runtime.Services, error) {
+			gioc.ValueProvider(react.ApplicationNameToken, options.Name, true),
+			gioc.ValueProvider(react.ApplicationIdToken, optional(options.ID), true),
+			gioc.ValueProvider(react.ApplicationTagToken, optional(options.Tag), true),
+			gioc.ValueProvider(react.ConfigurationServiceToken, runtime.NewConfigurationService(), true),
+			gioc.FactoryProvider(react.ServicesToken, gioc.NewFactory(gioc.Inject(react.ApplicationContextToken, react.ConfigurationServiceToken, react.SettingsServiceToken), gioc.Singleton, func(values gioc.Injections) (*runtime.Services, error) {
 				return newServices(options, values)
 			}), true),
-			gioc.FactoryProvider(SettingsServiceToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*runtime.SettingsService, error) {
+			gioc.FactoryProvider(react.SettingsServiceToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*runtime.SettingsService, error) {
 				return newSettings(options, values)
 			}), true),
 		)
@@ -98,7 +94,7 @@ func newSettings(options Options, values gioc.Injections) (*runtime.SettingsServ
 			store = configured
 		}
 	}
-	settings, err := runtime.NewSettingsService(gioc.MustResolve[context.Context](ContextToken, values), gioc.MustResolve[runtime.Settings](SettingsToken, values), store, gioc.MustResolve[*runtime.RuntimeConfigurationService](ConfigurationServiceToken, values))
+	settings, err := runtime.NewSettingsService(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), gioc.MustResolve[runtime.Settings](react.SettingsToken, values), store, gioc.MustResolve[*runtime.RuntimeConfigurationService](react.ConfigurationServiceToken, values))
 	if err != nil {
 		return nil, err
 	}
@@ -108,6 +104,14 @@ func newSettings(options Options, values gioc.Injections) (*runtime.SettingsServ
 		}
 	}
 	return settings, nil
+}
+
+// optional is value's pointer, or nil when it is empty.
+func optional(value string) *string {
+	if value == "" {
+		return nil
+	}
+	return &value
 }
 
 // isNil reports a nil interface or one holding a nil pointer, as a provider
@@ -123,11 +127,11 @@ func isNil(value any) bool {
 // newServices builds the domain's services and has them follow the managed
 // settings.
 func newServices(options Options, values gioc.Injections) (*runtime.Services, error) {
-	services := runtime.NewServices(gioc.MustResolve[context.Context](ContextToken, values), options.Name)
+	services := runtime.NewServices(gioc.MustResolve[context.Context](react.ApplicationContextToken, values), options.Name)
 	if options.ErrorCodes != nil {
 		services.UseErrorCodes(options.ErrorCodes)
 	}
-	return services, services.Follow(gioc.MustResolve[*runtime.RuntimeConfigurationService](ConfigurationServiceToken, values), gioc.MustResolve[*runtime.SettingsService](SettingsServiceToken, values))
+	return services, services.Follow(gioc.MustResolve[*runtime.RuntimeConfigurationService](react.ConfigurationServiceToken, values), gioc.MustResolve[*runtime.SettingsService](react.SettingsServiceToken, values))
 }
 
 // Satisfy runs validation units in order and returns the first error unchanged.

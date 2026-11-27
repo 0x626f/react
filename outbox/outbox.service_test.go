@@ -13,6 +13,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 )
 
 func TestServiceSuccessfulDelivery(t *testing.T) {
@@ -562,7 +563,7 @@ func newTestServiceWithConfig(t testing.TB, store IStore, sink ISink, config Con
 		Parent: context.Background(), EnableShutDownHooks: true,
 	})
 	loggerModule := gioc.NewModule("OutboxServiceTestLogger").Global().Provide(
-		react.Logger(author.Config{Level: author.FATAL}),
+		observability.Logger(author.Config{Level: author.FATAL}),
 	)
 	featureModule := ForFeature(feature, config)
 	container := gioc.NewContainer()
@@ -572,7 +573,7 @@ func newTestServiceWithConfig(t testing.TB, store IStore, sink ISink, config Con
 	if err := container.Run(); err != nil {
 		t.Fatal(err)
 	}
-	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatal(err)
 	}

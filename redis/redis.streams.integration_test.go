@@ -12,6 +12,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 )
 
 type streamsIntegrationPayload struct {
@@ -174,7 +175,7 @@ func TestStreamsIntegrationWorkerCapacityAndDeadLetter(t *testing.T) {
 func newStreamsIntegrationService(
 	t *testing.T,
 	configure func(*StreamsConfig),
-) (*application.Lifecycle, *StreamsService) {
+) (react.ILifecycle, *StreamsService) {
 	t.Helper()
 	rawURL := requireIntegrationURL(t)
 	streamsConfig := DefaultStreamsConfig()
@@ -183,7 +184,7 @@ func newStreamsIntegrationService(
 		configure(&streamsConfig)
 	}
 	configModule := gioc.NewModule(streamsIntegrationName("config")).Global().Provide(
-		gioc.ValueProvider(react.LoggerConfigToken, &react.LoggerModuleConfig{Level: author.NONE}, true),
+		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
 		ProvideConfig(&Config{URL: rawURL}),
 		ProvideStreamsConfig(&streamsConfig),
 	)
@@ -191,7 +192,7 @@ func newStreamsIntegrationService(
 	if err := container.AddModules(
 		configModule,
 		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
-		react.LoggerModule(),
+		observability.LoggerModule(),
 		ForFeature(Streams),
 	); err != nil {
 		t.Fatalf("add modules: %v", err)
@@ -199,7 +200,7 @@ func newStreamsIntegrationService(
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
-	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}

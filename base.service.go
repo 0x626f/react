@@ -4,11 +4,10 @@ import (
 	"context"
 
 	"github.com/0x626f/gioc"
-	"github.com/0x626f/react/application"
 )
 
 var BaseServiceInjections = []gioc.Token{
-	application.LifecycleToken,
+	ApplicationLifecycleToken,
 	LoggerToken,
 }
 
@@ -16,14 +15,14 @@ type BaseService struct {
 	Ctx  context.Context
 	Stop context.CancelFunc
 
-	Lifecycle *application.Lifecycle
+	Lifecycle ILifecycle
 	Logger    ILogger
 }
 
 func (service *BaseService) Bootstrap(_ gioc.Token, injections gioc.Injections) {
 	injections.Require(BaseServiceInjections...)
 
-	service.Lifecycle = gioc.MustResolve[*application.Lifecycle](application.LifecycleToken, injections)
+	service.Lifecycle = gioc.MustResolve[ILifecycle](ApplicationLifecycleToken, injections)
 	service.Logger = gioc.MustResolve[ILogger](LoggerToken, injections)
 
 	service.Ctx, service.Stop = service.Lifecycle.DeriveContext()

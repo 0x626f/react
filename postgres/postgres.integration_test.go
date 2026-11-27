@@ -8,6 +8,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
 )
 
@@ -34,7 +35,7 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
-	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}

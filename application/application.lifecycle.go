@@ -6,17 +6,11 @@ import (
 	"os/signal"
 
 	"github.com/0x626f/gioc"
-)
-
-const (
-	// LifecycleToken resolves the application's *Lifecycle.
-	LifecycleToken gioc.Token = "ApplicationService"
-	// ContextToken resolves the application's lifetime context.
-	ContextToken gioc.Token = "ApplicationContext"
+	"github.com/0x626f/react"
 )
 
 // ShutDownHook runs when the application shuts down.
-type ShutDownHook func()
+type ShutDownHook = func()
 
 // ContextConfig configures the application's lifetime context.
 type ContextConfig struct {
@@ -29,8 +23,8 @@ type ContextConfig struct {
 	EnableShutDownHooks bool
 }
 
-// ContextModule provides the application's lifetime context (ContextToken) and
-// its Lifecycle (LifecycleToken) to the whole application.
+// ContextModule provides the application's lifetime context (react.ApplicationContextToken) and
+// its Lifecycle (react.ApplicationLifecycleToken) to the whole application.
 func ContextModule(config ContextConfig) *gioc.Module {
 	module := gioc.NewModule("ApplicationContext").Global()
 
@@ -55,17 +49,18 @@ func ContextModule(config ContextConfig) *gioc.Module {
 
 	return module.
 		Provide(
-			gioc.ValueProvider(LifecycleToken, lifecycle, true),
-			gioc.ValueProvider(ContextToken, ctx, true),
+			gioc.ValueProvider(react.ApplicationLifecycleToken, lifecycle, true),
+			gioc.ValueProvider(react.ApplicationContextToken, ctx, true),
 		)
 }
 
 // ContextProvider provides ctx as the application's lifetime context.
 func ContextProvider(ctx context.Context) gioc.IProvider {
-	return gioc.ValueProvider(ContextToken, ctx, true)
+	return gioc.ValueProvider(react.ApplicationContextToken, ctx, true)
 }
 
 // Lifecycle owns the application's lifetime context and its shutdown hooks.
+// It is the react.ILifecycle that react.ApplicationLifecycleToken resolves.
 type Lifecycle struct {
 	ctx    context.Context
 	cancel context.CancelFunc
@@ -74,6 +69,8 @@ type Lifecycle struct {
 	preShutdownHooks     []ShutDownHook
 	shutdownHooks        []ShutDownHook
 }
+
+var _ react.ILifecycle = (*Lifecycle)(nil)
 
 // Await blocks until the application's context ends.
 func (lifecycle *Lifecycle) Await() {

@@ -10,7 +10,6 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
-	"github.com/0x626f/react/application"
 )
 
 type sinkRoute struct {
@@ -24,7 +23,7 @@ type sinkRoute struct {
 type Service struct {
 	IStore
 
-	Lifecycle *application.Lifecycle
+	Lifecycle react.ILifecycle
 	Logger    react.ILogger
 
 	deliveryStore IDeliveryStore
@@ -77,7 +76,7 @@ func NewService(injections gioc.Injections) (*Service, error) {
 	store := gioc.MustResolve[IStore](OutboxStoreToken, injections)
 	deliveryStore := gioc.MustResolve[IDeliveryStore](OutboxStoreToken, injections)
 	configured := gioc.MustResolve[*Config](OutboxConfigToken, injections)
-	lifecycle := gioc.MustResolve[*application.Lifecycle](application.LifecycleToken, injections)
+	lifecycle := gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, injections)
 	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
 	if isNilValue(store) || isNilValue(deliveryStore) {
 		return nil, invalid("store", "is required")

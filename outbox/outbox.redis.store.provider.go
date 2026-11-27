@@ -5,8 +5,7 @@ import (
 	"fmt"
 
 	"github.com/0x626f/gioc"
-	"github.com/0x626f/react/application"
-
+	"github.com/0x626f/react"
 	reactredis "github.com/0x626f/react/redis"
 )
 
@@ -28,12 +27,12 @@ func RedisStoreProvider(token gioc.Token, config RedisConfig) gioc.IProvider {
 	return gioc.FactoryProvider(
 		token,
 		gioc.NewFactory(
-			[]gioc.Token{reactredis.ServiceToken, application.ContextToken},
+			[]gioc.Token{reactredis.ServiceToken, react.ApplicationContextToken},
 			gioc.Singleton,
 			func(injections gioc.Injections) (*RedisStore, error) {
-				injections.Require(reactredis.ServiceToken, application.ContextToken)
+				injections.Require(reactredis.ServiceToken, react.ApplicationContextToken)
 				service := gioc.MustResolve[*reactredis.Service](reactredis.ServiceToken, injections)
-				ctx := gioc.MustResolve[context.Context](application.ContextToken, injections)
+				ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, injections)
 				return NewRedisStoreFromService(ctx, service, config)
 			},
 		),

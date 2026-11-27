@@ -11,6 +11,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 )
 
 type moduleSink struct{ delivered chan Record }
@@ -167,11 +168,11 @@ func moduleServiceConfig() Config {
 
 func testLoggerModule() *gioc.Module {
 	return gioc.NewModule("OutboxTestLogger").Global().Provide(
-		react.Logger(author.Config{Level: author.FATAL}),
+		observability.Logger(author.Config{Level: author.FATAL}),
 	)
 }
 
-func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Container, *application.Lifecycle) {
+func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Container, react.ILifecycle) {
 	t.Helper()
 	applicationModule := application.ContextModule(application.ContextConfig{
 		Parent: context.Background(), EnableShutDownHooks: true,
@@ -183,7 +184,7 @@ func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Contain
 	if err := container.Run(); err != nil {
 		t.Fatalf("Run() = %v", err)
 	}
-	lifecycle, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatal(err)
 	}

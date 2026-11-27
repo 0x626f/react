@@ -14,6 +14,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 	"github.com/rabbitmq/amqp091-go"
 )
 
@@ -27,19 +28,19 @@ func TestRmqIntegrationPublishConsume(t *testing.T) {
 	})
 	configModule := gioc.NewModule("RmqTestConfig").Global().
 		Provide(
-			gioc.ValueProvider(react.LoggerConfigToken, &react.LoggerModuleConfig{Level: author.NONE}, true),
+			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
 			ProvideModuleConfig(config),
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, react.LoggerModule(), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.LoggerModule(), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	app, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -110,19 +111,19 @@ func TestRmqIntegrationManualAck(t *testing.T) {
 	})
 	configModule := gioc.NewModule("RmqManualAckTestConfig").Global().
 		Provide(
-			gioc.ValueProvider(react.LoggerConfigToken, &react.LoggerModuleConfig{Level: author.NONE}, true),
+			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
 			ProvideModuleConfig(config),
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, react.LoggerModule(), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.LoggerModule(), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	app, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -205,19 +206,19 @@ func TestRmqIntegrationReconnectProducerAndConsumer(t *testing.T) {
 	})
 	configModule := gioc.NewModule("RmqReconnectTestConfig").Global().
 		Provide(
-			gioc.ValueProvider(react.LoggerConfigToken, &react.LoggerModuleConfig{Level: author.NONE}, true),
+			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
 			ProvideModuleConfig(config),
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, react.LoggerModule(), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.LoggerModule(), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	app, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -306,19 +307,19 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 	})
 	configModule := gioc.NewModule("RmqRepeatedCloseTestConfig").Global().
 		Provide(
-			gioc.ValueProvider(react.LoggerConfigToken, &react.LoggerModuleConfig{Level: author.NONE}, true),
+			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
 			ProvideModuleConfig(config),
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, react.LoggerModule(), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.LoggerModule(), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
 		t.Fatalf("run container: %v", err)
 	}
 
-	app, err := gioc.Get[*application.Lifecycle](container, application.LifecycleToken)
+	app, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
 	if err != nil {
 		t.Fatalf("resolve application service: %v", err)
 	}
@@ -460,7 +461,7 @@ func testRmqModule() *gioc.Module {
 		)
 }
 
-func newTestProducer(t *testing.T, container *gioc.Container, app *application.Lifecycle, rmqService *Service) *ProducerService {
+func newTestProducer(t *testing.T, container *gioc.Container, app react.ILifecycle, rmqService *Service) *ProducerService {
 	t.Helper()
 
 	logger, err := gioc.Get[react.ILogger](container, react.LoggerToken)
@@ -474,7 +475,7 @@ func newTestProducer(t *testing.T, container *gioc.Container, app *application.L
 			Instance: rmqService,
 		},
 		{
-			Token:    application.LifecycleToken,
+			Token:    react.ApplicationLifecycleToken,
 			Instance: app,
 		},
 		{

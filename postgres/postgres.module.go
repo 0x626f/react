@@ -5,7 +5,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
-	"github.com/0x626f/react/application"
+	"github.com/0x626f/react"
 )
 
 var ConfigToken = gioc.NewToken("PostgresConfig")
@@ -51,10 +51,10 @@ var Module = gioc.NewModule("PostgresModule").
 		gioc.FactoryProvider(
 			DataSourceToken,
 			gioc.NewFactory(
-				[]gioc.Token{application.ContextToken, ConfigToken},
+				[]gioc.Token{react.ApplicationContextToken, ConfigToken},
 				gioc.Singleton,
 				func(injections gioc.Injections) (ds *pgxext.DataSource, err error) {
-					ctx := gioc.MustResolve[context.Context](application.ContextToken, injections)
+					ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, injections)
 					config := gioc.MustResolve[*Config](ConfigToken, injections)
 
 					clientConfig := &pgxext.Config{}

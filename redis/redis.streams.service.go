@@ -15,7 +15,6 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
 	"github.com/0x626f/react"
-	"github.com/0x626f/react/application"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -86,7 +85,7 @@ func (subscription *streamsSubscription) beginReclaim(now time.Time, interval ti
 // one or more pool workers as long-lived XREADGROUP readers and receives a
 // service-sized bounded channel. It never creates a worker pool per stream.
 type StreamsService struct {
-	Lifecycle *application.Lifecycle
+	Lifecycle react.ILifecycle
 	Logger    react.ILogger
 
 	backend *Service
@@ -113,7 +112,7 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	injections.Require(StreamsServiceInjections...)
 	baseService := gioc.MustResolve[*Service](ServiceToken, injections)
 	configured := gioc.MustResolve[*StreamsConfig](StreamsConfigToken, injections)
-	lifecycle := gioc.MustResolve[*application.Lifecycle](application.LifecycleToken, injections)
+	lifecycle := gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, injections)
 	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
 	if baseService == nil || baseService.client == nil {
 		return nil, fmt.Errorf("redis streams requires base service")

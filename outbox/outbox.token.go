@@ -3,7 +3,6 @@ package outbox
 import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
-	"github.com/0x626f/react/application"
 )
 
 const (
@@ -36,7 +35,7 @@ const (
 var ServiceInjections = []gioc.Token{
 	OutboxStoreToken,
 	OutboxConfigToken,
-	application.LifecycleToken,
+	react.ApplicationLifecycleToken,
 	react.LoggerToken,
 }
 

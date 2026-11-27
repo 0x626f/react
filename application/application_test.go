@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/runtime"
 )
 
@@ -40,11 +41,11 @@ var storeToken = gioc.NewToken("FixtureStore")
 
 func domainModule(served *bool, failure error, lifecycle *context.Context) *gioc.Module {
 	return gioc.NewModule("FixtureDomain").Global().Provide(
-		gioc.ValueProvider[runtime.Settings](SettingsToken, &fixtureSettings{Value: 1}, true),
-		gioc.FactoryProvider(gioc.NewToken("FixtureService"), gioc.NewFactory(gioc.Inject(ConfigurationServiceToken, ContextToken, SettingsServiceToken), gioc.Singleton, func(values gioc.Injections) (*processFixture, error) {
-			*lifecycle = gioc.MustResolve[context.Context](ContextToken, values)
+		gioc.ValueProvider[runtime.Settings](react.SettingsToken, &fixtureSettings{Value: 1}, true),
+		gioc.FactoryProvider(gioc.NewToken("FixtureService"), gioc.NewFactory(gioc.Inject(react.ConfigurationServiceToken, react.ApplicationContextToken, react.SettingsServiceToken), gioc.Singleton, func(values gioc.Injections) (*processFixture, error) {
+			*lifecycle = gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
 			service := &processFixture{run: func(context.Context) error { *served = true; return failure }}
-			return service, gioc.MustResolve[*runtime.RuntimeConfigurationService](ConfigurationServiceToken, values).RegisterProcess(service)
+			return service, gioc.MustResolve[*runtime.RuntimeConfigurationService](react.ConfigurationServiceToken, values).RegisterProcess(service)
 		}), false),
 	)
 }
@@ -81,9 +82,9 @@ func TestCreateRestoresSettingsFromTheConfiguredStore(t *testing.T) {
 	var settings *runtime.SettingsService
 	var services *runtime.Services
 	capture := gioc.NewModule("FixtureCapture").Provide(
-		gioc.FactoryProvider(gioc.NewToken("FixtureCapture"), gioc.NewFactory(gioc.Inject(SettingsServiceToken, ServicesToken), gioc.Singleton, func(values gioc.Injections) (struct{}, error) {
-			settings = gioc.MustResolve[*runtime.SettingsService](SettingsServiceToken, values)
-			services = gioc.MustResolve[*runtime.Services](ServicesToken, values)
+		gioc.FactoryProvider(gioc.NewToken("FixtureCapture"), gioc.NewFactory(gioc.Inject(react.SettingsServiceToken, react.ServicesToken), gioc.Singleton, func(values gioc.Injections) (struct{}, error) {
+			settings = gioc.MustResolve[*runtime.SettingsService](react.SettingsServiceToken, values)
+			services = gioc.MustResolve[*runtime.Services](react.ServicesToken, values)
 			return struct{}{}, nil
 		}), false),
 	)
