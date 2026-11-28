@@ -2,6 +2,7 @@ package redis
 
 import (
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 
@@ -68,13 +69,7 @@ func TestStreamsFeatureDeclaresDedicatedDependencies(t *testing.T) {
 		react.ApplicationLifecycleToken,
 		react.LoggerToken,
 	} {
-		found := false
-		for _, injection := range StreamsServiceInjections {
-			if injection == token {
-				found = true
-				break
-			}
-		}
+		found := slices.Contains(StreamsServiceInjections, token)
 		if !found {
 			t.Fatalf("StreamsServiceInjections does not contain %q", token)
 		}

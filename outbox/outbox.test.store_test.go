@@ -1,10 +1,11 @@
 package outbox
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 )
@@ -196,15 +197,13 @@ func (store *memoryTestStore) Claim(ctx context.Context, request ClaimRequest) (
 		}
 		candidates = append(candidates, current)
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		left, right := candidates[i].record, candidates[j].record
-		if comparison := left.AvailableAt.Compare(right.AvailableAt); comparison != 0 {
-			return comparison < 0
-		}
-		if comparison := left.CreatedAt.Compare(right.CreatedAt); comparison != 0 {
-			return comparison < 0
-		}
-		return left.ID < right.ID
+	slices.SortFunc(candidates, func(leftCandidate, rightCandidate *entry) int {
+		left, right := leftCandidate.record, rightCandidate.record
+		return cmp.Or(
+			left.AvailableAt.Compare(right.AvailableAt),
+			left.CreatedAt.Compare(right.CreatedAt),
+			cmp.Compare(left.ID, right.ID),
+		)
 	})
 	if len(candidates) > request.Limit {
 		candidates = candidates[:request.Limit]
@@ -261,12 +260,11 @@ func (store *memoryTestStore) recoverExpired(now time.Time, limit int) {
 			expired = append(expired, current)
 		}
 	}
-	sort.Slice(expired, func(i, j int) bool {
-		left, right := expired[i].record.LeaseUntil, expired[j].record.LeaseUntil
-		if comparison := left.Compare(*right); comparison != 0 {
-			return comparison < 0
-		}
-		return expired[i].record.ID < expired[j].record.ID
+	slices.SortFunc(expired, func(left, right *entry) int {
+		return cmp.Or(
+			left.record.LeaseUntil.Compare(*right.record.LeaseUntil),
+			cmp.Compare(left.record.ID, right.record.ID),
+		)
 	})
 	if len(expired) > limit {
 		expired = expired[:limit]
@@ -553,28 +551,13 @@ func inRange(value time.Time, valueRange TimeRange) bool {
 	return true
 }
 func containsID(values []ID, value ID) bool {
-	for _, candidate := range values {
-		if candidate == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, value)
 }
 func containsState(values []State, value State) bool {
-	for _, candidate := range values {
-		if candidate == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, value)
 }
 func containsString(values []string, value string) bool {
-	for _, candidate := range values {
-		if candidate == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, value)
 }
 
 func (store *memoryTestStore) Cancel(ctx context.Context, id ID, reason string) error {
@@ -722,12 +705,11 @@ func (store *memoryTestStore) Purge(ctx context.Context, request PurgeRequest) (
 			}
 		}
 	}
-	sort.Slice(candidates, func(i, j int) bool {
-		left, right := terminalTime(candidates[i].record), terminalTime(candidates[j].record)
-		if comparison := left.Compare(*right); comparison != 0 {
-			return comparison < 0
-		}
-		return candidates[i].record.ID < candidates[j].record.ID
+	slices.SortFunc(candidates, func(left, right *entry) int {
+		return cmp.Or(
+			terminalTime(left.record).Compare(*terminalTime(right.record)),
+			cmp.Compare(left.record.ID, right.record.ID),
+		)
 	})
 	if len(candidates) > request.Limit {
 		candidates = candidates[:request.Limit]

@@ -155,7 +155,7 @@ func TestRedisConnectionLossAndContextCancellation(t *testing.T) {
 	url := requireOutboxIntegrationURL(t, redisTestURLVariable, "Redis")
 	client, store := newRedisIntegrationStore(t, url)
 	t.Cleanup(func() { _ = store.Close(); _ = client.Close() })
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := store.Get(ctx, "cancelled-request"); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Get with cancelled context = %v, want context.Canceled", err)

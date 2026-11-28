@@ -2,6 +2,7 @@ package outbox
 
 import (
 	"fmt"
+	"slices"
 	"time"
 )
 
@@ -133,7 +134,7 @@ func (config DestinationsConfig) normalized(service Config) (DestinationsConfig,
 	}
 	seen := make(map[string]struct{}, len(config.Destinations))
 	result := DestinationsConfig{
-		Destinations: append([]string(nil), config.Destinations...),
+		Destinations: slices.Clone(config.Destinations),
 		Concurrency:  config.Concurrency,
 	}
 	for _, destination := range result.Destinations {

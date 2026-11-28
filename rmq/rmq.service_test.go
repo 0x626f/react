@@ -7,14 +7,13 @@ import (
 )
 
 func TestWaitReadyContextHonorsCallerCancellation(t *testing.T) {
-	serviceCtx, stopService := context.WithCancel(context.Background())
-	defer stopService()
+	serviceCtx := t.Context()
 	ready := make(chan struct{})
 	close(ready)
 	service := &Service{ready: ready}
 	service.Ctx = serviceCtx
 
-	requestCtx, cancelRequest := context.WithCancel(context.Background())
+	requestCtx, cancelRequest := context.WithCancel(t.Context())
 	cancelRequest()
 	if err := service.WaitReadyContext(requestCtx); !errors.Is(err, context.Canceled) {
 		t.Fatalf("WaitReadyContext() = %v, want context.Canceled", err)
@@ -22,7 +21,7 @@ func TestWaitReadyContextHonorsCallerCancellation(t *testing.T) {
 }
 
 func TestWaitReadyContextHonorsServiceCancellation(t *testing.T) {
-	serviceCtx, stopService := context.WithCancel(context.Background())
+	serviceCtx, stopService := context.WithCancel(t.Context())
 	service := &Service{ready: make(chan struct{})}
 	service.Ctx = serviceCtx
 	stopService()

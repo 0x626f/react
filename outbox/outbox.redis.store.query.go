@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 
@@ -105,7 +105,7 @@ func (store *RedisStore) Find(ctx context.Context, query Query) (Page, error) {
 			}
 		}
 	}
-	sort.Strings(members)
+	slices.Sort(members)
 	if query.Direction == SortDescending {
 		reverseStrings(members)
 	}
@@ -245,20 +245,10 @@ func redisMatches(record Record, query Query) bool {
 	return true
 }
 func stateIn(values []State, value State) bool {
-	for _, candidate := range values {
-		if candidate == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, value)
 }
 func stringIn(values []string, value string) bool {
-	for _, candidate := range values {
-		if candidate == value {
-			return true
-		}
-	}
-	return false
+	return slices.Contains(values, value)
 }
 func redisTimeInRange(value time.Time, valueRange TimeRange) bool {
 	return (valueRange.From == nil || !value.Before(*valueRange.From)) && (valueRange.To == nil || !value.After(*valueRange.To))

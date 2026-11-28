@@ -19,8 +19,8 @@ const (
 )
 
 // Valid reports whether s is a defined durable state.
-func (s State) Valid() bool {
-	switch s {
+func (state State) Valid() bool {
+	switch state {
 	case StatePending, StateLeased, StateDelivered, StateDead, StateCancelled:
 		return true
 	default:
@@ -29,8 +29,8 @@ func (s State) Valid() bool {
 }
 
 // Terminal reports whether records in s may be purged by retention policy.
-func (s State) Terminal() bool {
-	return s == StateDelivered || s == StateDead || s == StateCancelled
+func (state State) Terminal() bool {
+	return state == StateDelivered || state == StateDead || state == StateCancelled
 }
 
 // DuplicateMode controls append behavior when an ID or idempotency key exists.
@@ -42,7 +42,7 @@ const (
 )
 
 // Valid reports whether m is a defined duplicate mode.
-func (m DuplicateMode) Valid() bool { return m == RejectDuplicate || m == AcceptIdentical }
+func (mode DuplicateMode) Valid() bool { return mode == RejectDuplicate || mode == AcceptIdentical }
 
 // ClaimRequest describes one bounded due-record lease operation.
 type ClaimRequest struct {
@@ -64,8 +64,8 @@ type LeaseRef struct {
 }
 
 // LeaseRef returns the complete fence from a claimed record snapshot.
-func (r Record) LeaseRef() LeaseRef {
-	return LeaseRef{ID: r.ID, Owner: r.LeaseOwner, Token: r.LeaseToken, Version: r.Version}
+func (record Record) LeaseRef() LeaseRef {
+	return LeaseRef{ID: record.ID, Owner: record.LeaseOwner, Token: record.LeaseToken, Version: record.Version}
 }
 
 // DeliveryResult is intentionally transport-neutral. Delivery is considered

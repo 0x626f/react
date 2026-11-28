@@ -4,7 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"slices"
 	"sync"
 	"time"
 
@@ -173,7 +173,7 @@ func (service *Service) Register(sink ISink, config DestinationsConfig) error {
 		service.routes[destination] = route
 		service.destinations = append(service.destinations, destination)
 	}
-	sort.Strings(service.destinations)
+	slices.Sort(service.destinations)
 	if service.claimOffset >= len(service.destinations) {
 		service.claimOffset = 0
 	}
@@ -189,7 +189,7 @@ func (service *Service) Destinations() []string {
 	}
 	service.mu.Lock()
 	defer service.mu.Unlock()
-	return append([]string(nil), service.destinations...)
+	return slices.Clone(service.destinations)
 }
 
 func (service *Service) start(parent context.Context) error {
@@ -414,10 +414,7 @@ func (service *Service) renew(ctx context.Context, cancelDelivery context.Cancel
 	defer close(done)
 	leaseUntil := *record.LeaseUntil
 	for {
-		delay := leaseUntil.Sub(time.Now()) - service.config.LeaseRenewalThreshold
-		if delay < time.Millisecond {
-			delay = time.Millisecond
-		}
+		delay := max(leaseUntil.Sub(time.Now())-service.config.LeaseRenewalThreshold, time.Millisecond)
 		timer := time.NewTimer(delay)
 		select {
 		case <-ctx.Done():
@@ -451,7 +448,7 @@ func (service *Service) nextClaimDestinations() []string {
 		return nil
 	}
 	if count <= MaxClaimDestinations {
-		return append([]string(nil), service.destinations...)
+		return slices.Clone(service.destinations)
 	}
 	result := make([]string, MaxClaimDestinations)
 	for index := range result {

@@ -10,6 +10,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -187,7 +188,6 @@ func testContractDuplicates(t *testing.T, harness testHarness) {
 	start := make(chan struct{})
 	conflictingResults := make(chan error, 2)
 	for _, payload := range [][]byte{[]byte("concurrent-a"), []byte("concurrent-b")} {
-		payload := payload
 		go func() {
 			<-start
 			_, appendErr := batchAppender.AppendBatch(ctx, AppendRequest{Records: []NewRecord{testRecord(testWithID("concurrent-conflict"), testWithPayload(payload))}, DuplicateMode: AcceptIdentical})
@@ -713,7 +713,7 @@ func testContractMaintenance(t *testing.T, harness testHarness) {
 }
 
 func testContractContextCancellation(t *testing.T, harness testHarness) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
 	if _, err := harness.Store.Append(ctx, testRecord(testWithID("cancelled-context"))); !errors.Is(err, context.Canceled) {
 		t.Fatalf("Append cancelled context = %v", err)
@@ -964,7 +964,7 @@ type testScriptedSink struct {
 
 // newTestScriptedSink constructs a sink with successive outcomes.
 func newTestScriptedSink(outcomes ...error) *testScriptedSink {
-	return &testScriptedSink{errors: append([]error(nil), outcomes...)}
+	return &testScriptedSink{errors: slices.Clone(outcomes)}
 }
 func (sink *testScriptedSink) Deliver(ctx context.Context, record Record) error {
 	if err := ctx.Err(); err != nil {

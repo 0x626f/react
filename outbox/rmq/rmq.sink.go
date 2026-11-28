@@ -7,7 +7,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -87,19 +88,14 @@ func NewSink(injections gioc.Injections) (*Sink, error) {
 		return nil, err
 	}
 	routes := make(map[string]Route, len(config.Routes))
-	for destination, route := range config.Routes {
-		routes[destination] = route
-	}
+	maps.Copy(routes, config.Routes)
 	return &Sink{service: service, routes: routes}, nil
 }
 
 // Destinations are the routed destinations, sorted.
 func (sink *Sink) Destinations() []string {
-	destinations := make([]string, 0, len(sink.routes))
-	for destination := range sink.routes {
-		destinations = append(destinations, destination)
-	}
-	sort.Strings(destinations)
+	destinations := slices.AppendSeq(make([]string, 0, len(sink.routes)), maps.Keys(sink.routes))
+	slices.Sort(destinations)
 	return destinations
 }
 
@@ -133,6 +129,6 @@ func publication(route Route, record outbox.Record) *reactrmq.Publication {
 	}
 	return &reactrmq.Publication{Destination: key, Message: amqp091.Publishing{
 		MessageId: string(record.ID), Type: record.MessageType, ContentType: contentType,
-		DeliveryMode: amqp091.Persistent, Headers: headers, Body: append([]byte(nil), record.Payload...),
+		DeliveryMode: amqp091.Persistent, Headers: headers, Body: slices.Clone(record.Payload),
 	}}
 }

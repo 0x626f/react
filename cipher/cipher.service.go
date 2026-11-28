@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"io"
+	"slices"
 	"strings"
 	"sync"
 
@@ -75,7 +76,7 @@ func (service *CipherService) SetKey(ctx context.Context, key []byte) error {
 	if len(key) == 0 {
 		return ErrKeyRequired
 	}
-	key = append([]byte(nil), key...)
+	key = slices.Clone(key)
 
 	service.mu.Lock()
 	defer service.mu.Unlock()

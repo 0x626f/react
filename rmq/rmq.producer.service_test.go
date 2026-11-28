@@ -10,8 +10,7 @@ import (
 )
 
 func TestProducerRequestContextTimeout(t *testing.T) {
-	parent, stop := context.WithCancel(context.Background())
-	defer stop()
+	parent := t.Context()
 
 	producer := &ProducerService{
 		rmq: &Service{},
@@ -33,8 +32,7 @@ func TestProducerRequestContextTimeout(t *testing.T) {
 }
 
 func TestProducerProduceUsesRequestTimeout(t *testing.T) {
-	parent, stop := context.WithCancel(context.Background())
-	defer stop()
+	parent := t.Context()
 
 	producer := &ProducerService{
 		rmq:     &Service{},

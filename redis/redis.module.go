@@ -2,6 +2,7 @@ package redis
 
 import (
 	"fmt"
+	"strings"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -24,7 +25,8 @@ func (feature Feature) Name() string { return feature.name }
 // capabilities. Select redis.Streams to make StreamsServiceToken
 // injectable. Its dedicated config remains the application's responsibility.
 func ForFeature(features ...Feature) *gioc.Module {
-	moduleName := "RedisModule"
+	var moduleName strings.Builder
+	moduleName.WriteString("RedisModule")
 	seen := make(map[string]struct{}, len(features))
 	providers := []gioc.IProvider{redisServiceProvider()}
 	for _, feature := range features {
@@ -32,7 +34,7 @@ func ForFeature(features ...Feature) *gioc.Module {
 			continue
 		}
 		seen[feature.name] = struct{}{}
-		moduleName += ":" + feature.name
+		moduleName.WriteString(":" + feature.name)
 		if feature.name == "" || feature.providers == nil {
 			providers = append(providers, invalidRedisFeatureProvider(feature))
 			continue
@@ -40,7 +42,7 @@ func ForFeature(features ...Feature) *gioc.Module {
 		providers = append(providers, feature.providers()...)
 	}
 
-	return gioc.NewModule(gioc.NewToken(moduleName)).
+	return gioc.NewModule(gioc.NewToken(moduleName.String())).
 		Global().
 		Provide(providers...)
 }

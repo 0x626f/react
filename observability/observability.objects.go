@@ -2,18 +2,15 @@ package observability
 
 import (
 	"fmt"
-	"sort"
+	"maps"
+	"slices"
 
 	"github.com/0x626f/author"
 )
 
 // Marshall writes the attributes, keys sorted, as the fields of a JSON object.
 func (attributes Attributes) Marshall(record *author.JsonLogRecord) {
-	names := make([]string, 0, len(attributes))
-	for name := range attributes {
-		names = append(names, name)
-	}
-	sort.Strings(names)
+	names := slices.Sorted(maps.Keys(attributes))
 	for _, name := range names {
 		writeValue(record, name, attributes[name])
 	}

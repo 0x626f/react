@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -75,9 +76,7 @@ func planUpdate(entries []*entry, base, candidate json.RawMessage) (plan, error)
 			cascade = cascade || !value.keyed
 		}
 	}
-	for key := range keys {
-		result.keys = append(result.keys, key)
-	}
+	result.keys = slices.AppendSeq(result.keys, maps.Keys(keys))
 	slices.Sort(result.keys)
 	return result, nil
 }
@@ -110,7 +109,7 @@ func (config *managed) snapshot() (json.RawMessage, uint64, []*entry) {
 	config.mu.Unlock()
 	config.entriesMu.Lock()
 	defer config.entriesMu.Unlock()
-	return document, version, append([]*entry(nil), config.entries...)
+	return document, version, slices.Clone(config.entries)
 }
 
 func covers(held []string, keys []string) bool {

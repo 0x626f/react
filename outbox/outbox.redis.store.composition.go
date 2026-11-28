@@ -2,7 +2,9 @@ package outbox
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 )
 
@@ -54,14 +56,14 @@ func (store *RedisStore) Compose(ctx context.Context, request RedisCompositionRe
 	const applyHook = "-- react-outbox:domain-apply-hook"
 	beforeValidation, remainder, found := strings.Cut(appendScript.source, validationHook)
 	if !found {
-		return nil, fmt.Errorf("Redis outbox composition validation hook is unavailable")
+		return nil, errors.New("outbox: redis composition validation hook is unavailable")
 	}
 	betweenHooks, afterApply, found := strings.Cut(remainder, applyHook)
 	if !found {
-		return nil, fmt.Errorf("Redis outbox composition apply hook is unavailable")
+		return nil, errors.New("outbox: redis composition apply hook is unavailable")
 	}
 	source := beforeValidation + request.ValidateLua + betweenHooks + request.ApplyLua + afterApply
-	keys := append(append([]string(nil), outboxKeys...), request.DomainKeys...)
+	keys := slices.Concat(outboxKeys, request.DomainKeys)
 	arguments := []any{int(request.Append.DuplicateMode), encoded}
 	arguments = append(arguments, request.DomainArguments...)
 	value, err := store.runScript(ctx, newLuaScript(source), keys, arguments...)

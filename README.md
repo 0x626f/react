@@ -21,7 +21,7 @@
 `react` provides small application building blocks for Go services that use `gioc` dependency injection. It includes:
 
 - application lifecycle and cancellation context management (`application`)
-- shared tokens (`artifacts.go`) and types (`types.go`) every package uses
+- shared tokens (`react.artifacts.go`) and types (`react.types.go`) every package uses
 - logging and identity-tagged records (`observability`) using `github.com/0x626f/author`
 - environment-backed config registration and derived config providers
 - reusable base services (`application.BaseService`) for context, lifecycle, logger, observability and config injection
@@ -401,12 +401,12 @@ func NewQuotes(injections gioc.Injections) (*Quotes, error) {
 
 ## Shared Tokens and Types
 
-`artifacts.go` names every token that crosses package boundaries:
+`react.artifacts.go` names every token that crosses package boundaries:
 application identity and lifetime (`ApplicationNameToken`, `ApplicationIdToken`,
 `ApplicationTagToken`, `ApplicationContextToken`, `ApplicationLifecycleToken`),
 logging (`LoggerToken`, `LoggerConfigToken`, `ObservabilityServiceToken`) and
 the runtime (`RuntimeServiceToken`, `RuntimeSettingsToken`,
-`ConfigurationToken`, `ManagedSettingsToken`). `types.go` holds the shared
+`ConfigurationToken`, `ManagedSettingsToken`). `react.types.go` holds the shared
 contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.ILifecycle`.
 
@@ -582,6 +582,105 @@ RMQ_TEST_URL=amqp://guest:guest@localhost:5672 go test ./rmq -run Integration
 REDIS_TEST_URL=redis://localhost:6379/0 go test ./redis -run Integration
 POSTGRES_TEST_URL='postgres://postgres:postgres@localhost/react?sslmode=disable' go test ./postgres -run Integration
 ```
+
+## Package Layout
+
+```text
+github.com/0x626f/react
+├── application/
+│   ├── config/
+│   │   └── config.loader.go  # ErrFormat, ConfigEntry, Load, Into, …
+│   ├── lease/
+│   │   ├── lease.memory.go  # MemoryStore
+│   │   └── lease.registry.go  # ErrUnavailable, Holder, Store, ConflictError, …
+│   ├── runtime/
+│   │   ├── runtime.document.go  # Merge, Same, Specified, MemoryStore
+│   │   ├── runtime.service.go  # Config, ServiceInjections, Component, Observer, …
+│   │   ├── runtime.settings.go  # Settings, SettingsInjections, NewSettings, CurrentOf
+│   │   ├── runtime.types.go  # ErrConfiguration, ErrState, ErrUnknown, State, …
+│   │   └── runtime.updates.go  # managed settings updates and key locks
+│   ├── application.application.go  # Application, Create
+│   ├── application.base.service.go  # BaseServiceInjections, BaseService, BaseConfigurableService, InjectFromBase
+│   ├── application.config.go  # ConfigOptions, ConfigProvider, Register, DeriveConfig
+│   ├── application.lifecycle.go  # ShutDownHook, ContextConfig, ContextModule, ContextProvider, …
+│   └── application.module.go  # ErrBootstrap, Options, Module, Satisfy
+├── cipher/
+│   ├── cipher.module.go  # CipherServiceToken, ServiceToken, Module, ResolveCipherService, …
+│   ├── cipher.service.go  # CipherService, ServiceInjections, NewCipherService
+│   └── cipher.types.go  # Algorithm, ErrNilService, ErrAlgorithmRequired
+├── observability/
+│   ├── observability.context.go  # ContextKey, ContextKeys, WithValue, Value, …
+│   ├── observability.logger.module.go  # LoggerConfig, Logger, LoggerModule
+│   ├── observability.module.go  # Module, ServiceModule, ResolveService
+│   ├── observability.objects.go  # Attributes JSON rendering
+│   └── observability.service.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger, JsonLogRecord, …
+├── outbox/
+│   ├── rmq/
+│   │   └── rmq.sink.go  # SinkToken, ConfigToken, ErrConfig, Route, …
+│   ├── outbox.capability.provider.go  # ServiceCapabilityProviders
+│   ├── outbox.config.go  # Config, DestinationsConfig, DefaultConfig
+│   ├── outbox.delivery.policy.go  # SinkFunc, DeliveryOutcome, ErrorClassifierFunc, TerminalError, …
+│   ├── outbox.delivery.types.go  # State, DuplicateMode, ClaimRequest, LeaseRef, …
+│   ├── outbox.errors.go  # ErrNotFound, ErrConflict, ErrDuplicateID, FieldError, …
+│   ├── outbox.health.go  # Backlog, Health
+│   ├── outbox.interfaces.go  # IAppender, AppendRequest, IBatchAppender, IDeliveryStore, …
+│   ├── outbox.module.go  # StoreProviderFactory, StoreFeature, DefineStoreFeature, ForFeature
+│   ├── outbox.postgres.config.go  # PostgresConfig, DefaultPostgresConfig
+│   ├── outbox.postgres.interfaces.go  # IPostgresDB, IPostgresRowScanner
+│   ├── outbox.postgres.migration.go  # PostgresMigration
+│   ├── outbox.postgres.store.appender.go  # PostgresTxAppender
+│   ├── outbox.postgres.store.delivery.go  # PostgreSQL store claim, ack and retry methods
+│   ├── outbox.postgres.store.go  # PostgresStore, NewPostgresStore
+│   ├── outbox.postgres.store.provider.go  # NewPostgresStoreFromDataSource, PostgresStoreProvider
+│   ├── outbox.postgres.store.query.go  # PostgreSQL store query methods
+│   ├── outbox.postgres.store.service.go  # PostgresStoreServiceInjections, PostgresStoreService, NewPostgresStoreService, PostgresStoreServiceProvider, …
+│   ├── outbox.query.types.go  # SortField, SortDirection, TimeRange, Query, …
+│   ├── outbox.redis.config.go  # RedisConfig, DefaultRedisConfig
+│   ├── outbox.redis.store.appender.go  # Redis store append methods
+│   ├── outbox.redis.store.composition.go  # RedisCompositionRequest
+│   ├── outbox.redis.store.delivery.go  # Redis store claim, ack and retry methods
+│   ├── outbox.redis.store.durability.go  # RedisDurabilityMode, ErrRedisUnsafeDurability, RedisDurabilityReport
+│   ├── outbox.redis.store.go  # RedisStore, NewRedisStore
+│   ├── outbox.redis.store.keys.go  # RedisKeys, NewRedisKeys, RedisClusterSlot
+│   ├── outbox.redis.store.provider.go  # NewRedisStoreFromService, RedisStoreProvider
+│   ├── outbox.redis.store.query.go  # Redis store query methods
+│   ├── outbox.redis.store.scripts.go  # Redis Lua scripts
+│   ├── outbox.redis.store.service.go  # RedisStoreServiceInjections, RedisStoreService, NewRedisStoreService, RedisStoreServiceProvider, …
+│   ├── outbox.retry.go  # ExponentialBackoffConfig, ExponentialBackoff, NewExponentialBackoff, DefaultRetryPolicy
+│   ├── outbox.service.go  # Service, NewService
+│   ├── outbox.token.go  # ServiceInjections, Tokens, NewTokens, ModuleTokens
+│   └── outbox.types.go  # ID, NewRecord, Record, CanonicalTime, …
+├── postgres/
+│   ├── postgres.config.go  # ErrConfig, ConfigToken, ProvideConfig, Config
+│   └── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, …
+├── redis/
+│   ├── redis.config.go  # ErrConfig, ConfigToken, ProvideConfig, Config
+│   ├── redis.lease.store.go  # LeaseStore, LeaseStoreInjections, Leases, NewLeaseStore
+│   ├── redis.module.go  # ServiceToken, Feature, ForFeature, Module
+│   ├── redis.service.go  # ServiceInjections, Service, NewService
+│   ├── redis.streams.config.go  # StreamsConfigToken, StreamsConfig, DefaultStreamsConfig, ProvideStreamsConfig
+│   ├── redis.streams.errors.go  # ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost
+│   ├── redis.streams.interfaces.go  # IStreamsService
+│   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections, Streams
+│   ├── redis.streams.service.go  # StreamsService, NewStreamsService
+│   └── redis.streams.types.go  # StreamsStart, StreamsConsumerConfig, StreamsMessage
+├── rmq/
+│   ├── rmq.config.go  # ErrConfig, ProvideModuleConfig, ModuleConfig, Dial, …
+│   ├── rmq.consumer.service.go  # ConsumerServiceInjections, ConsumerService, NewConsumerService
+│   ├── rmq.interfaces.go  # IConnection, IChannel
+│   ├── rmq.module.go  # Module
+│   ├── rmq.producer.confirm.go  # ErrUnroutable, ErrNacked, ErrConfirmUnsupported, PublishConfirmed
+│   ├── rmq.producer.service.go  # ProducerServiceInjections, ProducerService, NewProducerService
+│   ├── rmq.service.go  # ServiceInjections, Service, NewRmqService
+│   └── rmq.types.go  # Args, Error, ChannelProvider, OutcomeMessage, …
+├── react.artifacts.go  # shared cross-package tokens
+├── react.errors.go  # FieldError, InvalidField
+└── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration
+```
+
+Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
+`*.fixtures_test.go`; suites that need live infrastructure use `*.integration_test.go`
+and skip without their environment variables. Agents follow [AGENTS.md](AGENTS.md).
 
 ## License
 

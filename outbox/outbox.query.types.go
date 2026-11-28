@@ -2,11 +2,12 @@ package outbox
 
 import (
 	"bytes"
+	"cmp"
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
-	"sort"
+	"slices"
 	"time"
 )
 
@@ -232,19 +233,15 @@ func RecordSortTime(record Record, field SortField) time.Time {
 
 // SortRecords orders records by the complete time-plus-ID tuple.
 func SortRecords(records []Record, field SortField, direction SortDirection) {
-	sort.Slice(records, func(i, j int) bool {
-		left, right := RecordSortTime(records[i], field), RecordSortTime(records[j], field)
-		comparison := left.Compare(right)
-		if comparison == 0 {
-			if direction == SortDescending {
-				return records[i].ID > records[j].ID
-			}
-			return records[i].ID < records[j].ID
-		}
+	slices.SortFunc(records, func(left, right Record) int {
+		comparison := cmp.Or(
+			RecordSortTime(left, field).Compare(RecordSortTime(right, field)),
+			cmp.Compare(left.ID, right.ID),
+		)
 		if direction == SortDescending {
-			return comparison > 0
+			return -comparison
 		}
-		return comparison < 0
+		return comparison
 	})
 }
 

@@ -89,7 +89,7 @@ func decodeAppendResult(value any, expected int) ([]Record, error) {
 		return nil, fmt.Errorf("unexpected Redis append result code %d", code)
 	}
 	if len(values)-1 != expected {
-		return nil, fmt.Errorf("Redis append returned %d records, want %d", len(values)-1, expected)
+		return nil, fmt.Errorf("outbox: redis append returned %d records, want %d", len(values)-1, expected)
 	}
 	result := make([]Record, expected)
 	for index, raw := range values[1:] {

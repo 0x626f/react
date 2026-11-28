@@ -31,17 +31,17 @@ type FieldError struct {
 	Message string
 }
 
-func (e *FieldError) Error() string {
-	if e == nil {
+func (fieldError *FieldError) Error() string {
+	if fieldError == nil {
 		return ErrInvalidArgument.Error()
 	}
-	if e.Field == "" {
-		return fmt.Sprintf("%s: %s", ErrInvalidArgument, e.Message)
+	if fieldError.Field == "" {
+		return fmt.Sprintf("%s: %s", ErrInvalidArgument, fieldError.Message)
 	}
-	return fmt.Sprintf("%s: %s: %s", ErrInvalidArgument, e.Field, e.Message)
+	return fmt.Sprintf("%s: %s: %s", ErrInvalidArgument, fieldError.Field, fieldError.Message)
 }
 
-func (e *FieldError) Unwrap() error { return ErrInvalidArgument }
+func (fieldError *FieldError) Unwrap() error { return ErrInvalidArgument }
 
 func invalid(field, message string) error {
 	return &FieldError{Field: field, Message: message}
@@ -54,11 +54,11 @@ type OperationError struct {
 	Err       error
 }
 
-func (e *OperationError) Error() string {
-	if e == nil {
+func (operationError *OperationError) Error() string {
+	if operationError == nil {
 		return "outbox operation failed"
 	}
-	return fmt.Sprintf("outbox %s: %v", e.Operation, e.Err)
+	return fmt.Sprintf("outbox %s: %v", operationError.Operation, operationError.Err)
 }
 
-func (e *OperationError) Unwrap() error { return e.Err }
+func (operationError *OperationError) Unwrap() error { return operationError.Err }

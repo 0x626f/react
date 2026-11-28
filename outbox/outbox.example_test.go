@@ -6,7 +6,6 @@ import (
 	"os"
 
 	"github.com/0x626f/react/outbox"
-
 	"github.com/jackc/pgx/v5/pgxpool"
 	goredis "github.com/redis/go-redis/v9"
 )

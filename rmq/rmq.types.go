@@ -2,6 +2,7 @@ package rmq
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"sync"
 	"time"
@@ -46,7 +47,7 @@ func (message IncomeMessage) Retry(multiple, requeue bool) (Retry, error) {
 
 func readXDeath(headers Args) Retry {
 	retry := Retry{Count: 0}
-	deaths, ok := headers["x-death"].([]interface{})
+	deaths, ok := headers["x-death"].([]any)
 	if !ok {
 		return retry
 	}
@@ -220,7 +221,7 @@ func (queue *Queue) WithDeadLetterQueue(suffix ...string) *Queue {
 }
 
 // DeadLetterQueues are the queues WithDeadLetterQueue and DeriveDLQ added.
-func (queue *Queue) DeadLetterQueues() []*Queue { return append([]*Queue(nil), queue.derived...) }
+func (queue *Queue) DeadLetterQueues() []*Queue { return slices.Clone(queue.derived) }
 
 func (queue *Queue) ensureArgs() {
 	if queue.Args == nil {

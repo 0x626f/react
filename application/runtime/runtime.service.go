@@ -129,7 +129,7 @@ func (services *Service) Begin() []ProcessService {
 	services.mu.Lock()
 	defer services.mu.Unlock()
 	services.began = true
-	return append([]ProcessService(nil), services.processes...)
+	return slices.Clone(services.processes)
 }
 
 func (services *Service) code(err error) string {

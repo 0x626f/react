@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -103,7 +104,7 @@ func TestServiceGracefulShutdownWaitsForInflight(t *testing.T) {
 	}
 	shutdownDone := make(chan error, 1)
 	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 		defer cancel()
 		shutdownDone <- service.Shutdown(ctx)
 	}()
@@ -131,7 +132,7 @@ func TestServiceForcedShutdownIsBoundedAndReleasesLease(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("delivery did not start")
 	}
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), 300*time.Millisecond)
+	shutdownCtx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
 	defer cancel()
 	started := time.Now()
 	if err := service.Shutdown(shutdownCtx); err != nil {
@@ -486,7 +487,7 @@ type claimRequestCapture struct {
 
 func (store *claimRequestCapture) Claim(ctx context.Context, request ClaimRequest) ([]Record, error) {
 	copy := request
-	copy.Destinations = append([]string(nil), request.Destinations...)
+	copy.Destinations = slices.Clone(request.Destinations)
 	select {
 	case store.requests <- copy:
 	case <-ctx.Done():

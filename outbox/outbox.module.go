@@ -3,6 +3,7 @@ package outbox
 import (
 	"fmt"
 	"reflect"
+	"slices"
 
 	"github.com/0x626f/gioc"
 )
@@ -62,7 +63,7 @@ func ForFeature(storage StoreFeature, configs ...Config) *gioc.Module {
 }
 
 func serviceConfigProvider(configs []Config) gioc.IProvider {
-	copied := append([]Config(nil), configs...)
+	copied := slices.Clone(configs)
 	return gioc.FactoryProvider(
 		OutboxConfigToken,
 		gioc.NewFactory(

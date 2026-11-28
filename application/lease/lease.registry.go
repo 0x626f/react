@@ -12,6 +12,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"slices"
 	"sync"
 	"time"
@@ -283,11 +284,7 @@ func (registry *Registry[S]) Held() []S {
 	}
 	registry.mu.Lock()
 	defer registry.mu.Unlock()
-	keys := make([]string, 0, len(registry.holds))
-	for key := range registry.holds {
-		keys = append(keys, key)
-	}
-	slices.Sort(keys)
+	keys := slices.Sorted(maps.Keys(registry.holds))
 	result := make([]S, 0, len(keys))
 	for _, key := range keys {
 		result = append(result, registry.holds[key].scope)
@@ -390,10 +387,7 @@ func (registry *Registry[S]) RefreshAll(ctx context.Context, onLost func(S, erro
 		return
 	}
 	registry.mu.Lock()
-	keys := make([]string, 0, len(registry.holds))
-	for key := range registry.holds {
-		keys = append(keys, key)
-	}
+	keys := slices.Collect(maps.Keys(registry.holds))
 	registry.mu.Unlock()
 	slices.Sort(keys)
 	for _, key := range keys {

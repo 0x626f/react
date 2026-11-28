@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
+	"slices"
 	"strings"
 )
 
@@ -37,7 +39,7 @@ func (store *RedisStore) CheckDurability(ctx context.Context) (report RedisDurab
 	}
 	defer func() {
 		copy := report
-		copy.Warnings = append([]string(nil), report.Warnings...)
+		copy.Warnings = slices.Clone(report.Warnings)
 		store.durability.Store(&copy)
 	}()
 	if store.config.DurabilityMode == RedisDurabilityUnchecked && !store.config.RequireNoEviction {
@@ -54,9 +56,7 @@ func (store *RedisStore) CheckDurability(ctx context.Context) (report RedisDurab
 			report.Warnings = append(report.Warnings, "Redis persistence and eviction configuration could not be inspected")
 			return report, nil
 		}
-		for key, value := range result {
-			values[key] = value
-		}
+		maps.Copy(values, result)
 	}
 	report.AOFEnabled = strings.EqualFold(values["appendonly"], "yes")
 	report.AOFFsync = strings.ToLower(values["appendfsync"])
@@ -98,7 +98,7 @@ func (store *RedisStore) CheckDurability(ctx context.Context) (report RedisDurab
 
 func parseInfo(value string) map[string]string {
 	result := make(map[string]string)
-	for _, line := range strings.Split(value, "\n") {
+	for line := range strings.SplitSeq(value, "\n") {
 		line = strings.TrimSpace(line)
 		if line == "" || strings.HasPrefix(line, "#") {
 			continue

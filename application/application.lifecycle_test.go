@@ -7,7 +7,7 @@ import (
 )
 
 func TestApplicationPreShutdownHooksRunBeforeResourceHooks(t *testing.T) {
-	ctx, cancel := context.WithCancel(context.Background())
+	ctx, cancel := context.WithCancel(t.Context())
 	service := &Lifecycle{ctx: ctx, cancel: cancel, shutdownHooksEnabled: true}
 	var order []string
 	service.AddHook(func() { order = append(order, "resource-one") })

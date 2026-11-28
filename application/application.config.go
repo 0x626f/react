@@ -4,6 +4,7 @@ import (
 	"path/filepath"
 	"reflect"
 	goruntime "runtime"
+	"slices"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -43,7 +44,7 @@ func Register[T any](options ConfigOptions[T]) *gioc.Module {
 	if token == "" {
 		token = react.ApplicationConfigToken
 	}
-	entries := append([]config.ConfigEntry(nil), options.Entries...)
+	entries := slices.Clone(options.Entries)
 	providers := []gioc.IProvider{
 		gioc.FactoryProvider(token, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (*T, error) {
 			loaded, err := config.Load[T](base, entries...)

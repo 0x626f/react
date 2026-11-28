@@ -119,7 +119,7 @@ func TestServicesEveryRunsAtStartAndStops(t *testing.T) {
 	case <-time.After(time.Second):
 		t.Fatal("periodic work did not run at start")
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
 	defer cancel()
 	if err := services.Stop(ctx); err != nil {
 		t.Fatal(err)

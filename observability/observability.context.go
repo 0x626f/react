@@ -1,6 +1,9 @@
 package observability
 
-import "context"
+import (
+	"context"
+	"maps"
+)
 
 // ContextKey names one telemetry value carried by a context. Records written
 // by Service include every key set on their context under the key's name,
@@ -105,9 +108,7 @@ type Attributes map[string]any
 func WithAttribute(ctx context.Context, key string, value any) context.Context {
 	existing := ContextAttributes(ctx)
 	attributes := make(Attributes, len(existing)+1)
-	for name, current := range existing {
-		attributes[name] = current
-	}
+	maps.Copy(attributes, existing)
 	attributes[key] = value
 	if ctx == nil {
 		ctx = context.Background()

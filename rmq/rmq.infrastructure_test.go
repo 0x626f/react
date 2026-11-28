@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -39,7 +40,7 @@ func (logger *recordingLogger) Panic(msg string, args ...any) { logger.record(ms
 func (logger *recordingLogger) logged() []string {
 	logger.mu.Lock()
 	defer logger.mu.Unlock()
-	return append([]string(nil), logger.errors...)
+	return slices.Clone(logger.errors)
 }
 
 func TestModuleConfigValidate(t *testing.T) {

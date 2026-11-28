@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"errors"
+	"slices"
 	"testing"
 )
 
@@ -32,7 +33,7 @@ func TestCipherServiceEncryptsWithAuthenticatedRandomNonces(t *testing.T) {
 		t.Fatalf("decrypted data = %x, want %x", decrypted, plaintext)
 	}
 
-	tampered := append([]byte(nil), first...)
+	tampered := slices.Clone(first)
 	tampered[len(tampered)-1] ^= 1
 	if _, err = service.Decrypt(context.Background(), tampered, associatedData); !errors.Is(
 		err,

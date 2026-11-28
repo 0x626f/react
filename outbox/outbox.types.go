@@ -8,8 +8,9 @@ import (
 	"encoding/binary"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"regexp"
-	"sort"
+	"slices"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -77,21 +78,21 @@ type Record struct {
 }
 
 // Clone returns a deep copy suitable for crossing an API boundary.
-func (r Record) Clone() Record {
-	r.Headers = cloneHeaders(r.Headers)
-	r.Payload = bytes.Clone(r.Payload)
-	r.LeaseUntil = cloneTime(r.LeaseUntil)
-	r.DeliveredAt = cloneTime(r.DeliveredAt)
-	r.DeadAt = cloneTime(r.DeadAt)
-	r.CancelledAt = cloneTime(r.CancelledAt)
-	return r
+func (record Record) Clone() Record {
+	record.Headers = cloneHeaders(record.Headers)
+	record.Payload = bytes.Clone(record.Payload)
+	record.LeaseUntil = cloneTime(record.LeaseUntil)
+	record.DeliveredAt = cloneTime(record.DeliveredAt)
+	record.DeadAt = cloneTime(record.DeadAt)
+	record.CancelledAt = cloneTime(record.CancelledAt)
+	return record
 }
 
 // Clone returns a deep copy of an append request.
-func (r NewRecord) Clone() NewRecord {
-	r.Headers = cloneHeaders(r.Headers)
-	r.Payload = bytes.Clone(r.Payload)
-	return r
+func (record NewRecord) Clone() NewRecord {
+	record.Headers = cloneHeaders(record.Headers)
+	record.Payload = bytes.Clone(record.Payload)
+	return record
 }
 
 func cloneHeaders(headers map[string]string) map[string]string {
@@ -99,9 +100,7 @@ func cloneHeaders(headers map[string]string) map[string]string {
 		return nil
 	}
 	copy := make(map[string]string, len(headers))
-	for key, value := range headers {
-		copy[key] = value
-	}
+	maps.Copy(copy, headers)
 	return copy
 }
 
@@ -183,88 +182,88 @@ func DefaultLimits() Limits {
 	}
 }
 
-func (l Limits) withDefaults() Limits {
+func (limits Limits) withDefaults() Limits {
 	d := DefaultLimits()
-	if l.MaxIDBytes <= 0 {
-		l.MaxIDBytes = d.MaxIDBytes
+	if limits.MaxIDBytes <= 0 {
+		limits.MaxIDBytes = d.MaxIDBytes
 	}
-	if l.MaxDestinationBytes <= 0 {
-		l.MaxDestinationBytes = d.MaxDestinationBytes
+	if limits.MaxDestinationBytes <= 0 {
+		limits.MaxDestinationBytes = d.MaxDestinationBytes
 	}
-	if l.MaxMessageTypeBytes <= 0 {
-		l.MaxMessageTypeBytes = d.MaxMessageTypeBytes
+	if limits.MaxMessageTypeBytes <= 0 {
+		limits.MaxMessageTypeBytes = d.MaxMessageTypeBytes
 	}
-	if l.MaxAggregateTypeBytes <= 0 {
-		l.MaxAggregateTypeBytes = d.MaxAggregateTypeBytes
+	if limits.MaxAggregateTypeBytes <= 0 {
+		limits.MaxAggregateTypeBytes = d.MaxAggregateTypeBytes
 	}
-	if l.MaxAggregateIDBytes <= 0 {
-		l.MaxAggregateIDBytes = d.MaxAggregateIDBytes
+	if limits.MaxAggregateIDBytes <= 0 {
+		limits.MaxAggregateIDBytes = d.MaxAggregateIDBytes
 	}
-	if l.MaxOrderingKeyBytes <= 0 {
-		l.MaxOrderingKeyBytes = d.MaxOrderingKeyBytes
+	if limits.MaxOrderingKeyBytes <= 0 {
+		limits.MaxOrderingKeyBytes = d.MaxOrderingKeyBytes
 	}
-	if l.MaxIdempotencyKeyBytes <= 0 {
-		l.MaxIdempotencyKeyBytes = d.MaxIdempotencyKeyBytes
+	if limits.MaxIdempotencyKeyBytes <= 0 {
+		limits.MaxIdempotencyKeyBytes = d.MaxIdempotencyKeyBytes
 	}
-	if l.MaxPayloadBytes <= 0 {
-		l.MaxPayloadBytes = d.MaxPayloadBytes
+	if limits.MaxPayloadBytes <= 0 {
+		limits.MaxPayloadBytes = d.MaxPayloadBytes
 	}
-	if l.MaxHeaders <= 0 {
-		l.MaxHeaders = d.MaxHeaders
+	if limits.MaxHeaders <= 0 {
+		limits.MaxHeaders = d.MaxHeaders
 	}
-	if l.MaxHeaderKeyBytes <= 0 {
-		l.MaxHeaderKeyBytes = d.MaxHeaderKeyBytes
+	if limits.MaxHeaderKeyBytes <= 0 {
+		limits.MaxHeaderKeyBytes = d.MaxHeaderKeyBytes
 	}
-	if l.MaxHeaderValueBytes <= 0 {
-		l.MaxHeaderValueBytes = d.MaxHeaderValueBytes
+	if limits.MaxHeaderValueBytes <= 0 {
+		limits.MaxHeaderValueBytes = d.MaxHeaderValueBytes
 	}
-	if l.MaxHeaderBytes <= 0 {
-		l.MaxHeaderBytes = d.MaxHeaderBytes
+	if limits.MaxHeaderBytes <= 0 {
+		limits.MaxHeaderBytes = d.MaxHeaderBytes
 	}
-	if l.MaxErrorCodeBytes <= 0 {
-		l.MaxErrorCodeBytes = d.MaxErrorCodeBytes
+	if limits.MaxErrorCodeBytes <= 0 {
+		limits.MaxErrorCodeBytes = d.MaxErrorCodeBytes
 	}
-	if l.MaxErrorMessageBytes <= 0 {
-		l.MaxErrorMessageBytes = d.MaxErrorMessageBytes
+	if limits.MaxErrorMessageBytes <= 0 {
+		limits.MaxErrorMessageBytes = d.MaxErrorMessageBytes
 	}
-	if l.MaxLeaseOwnerBytes <= 0 {
-		l.MaxLeaseOwnerBytes = d.MaxLeaseOwnerBytes
+	if limits.MaxLeaseOwnerBytes <= 0 {
+		limits.MaxLeaseOwnerBytes = d.MaxLeaseOwnerBytes
 	}
-	if l.MaxLeaseTokenBytes <= 0 {
-		l.MaxLeaseTokenBytes = d.MaxLeaseTokenBytes
+	if limits.MaxLeaseTokenBytes <= 0 {
+		limits.MaxLeaseTokenBytes = d.MaxLeaseTokenBytes
 	}
-	if l.MaxBatchSize <= 0 {
-		l.MaxBatchSize = d.MaxBatchSize
+	if limits.MaxBatchSize <= 0 {
+		limits.MaxBatchSize = d.MaxBatchSize
 	}
-	if l.MaxClaimBatchSize <= 0 {
-		l.MaxClaimBatchSize = d.MaxClaimBatchSize
+	if limits.MaxClaimBatchSize <= 0 {
+		limits.MaxClaimBatchSize = d.MaxClaimBatchSize
 	}
-	if l.MaxPageSize <= 0 {
-		l.MaxPageSize = d.MaxPageSize
+	if limits.MaxPageSize <= 0 {
+		limits.MaxPageSize = d.MaxPageSize
 	}
-	if l.MaxQueryIDs <= 0 {
-		l.MaxQueryIDs = d.MaxQueryIDs
+	if limits.MaxQueryIDs <= 0 {
+		limits.MaxQueryIDs = d.MaxQueryIDs
 	}
-	if l.MaxQueryValues <= 0 {
-		l.MaxQueryValues = d.MaxQueryValues
+	if limits.MaxQueryValues <= 0 {
+		limits.MaxQueryValues = d.MaxQueryValues
 	}
-	if l.MaxPurgeSize <= 0 {
-		l.MaxPurgeSize = d.MaxPurgeSize
+	if limits.MaxPurgeSize <= 0 {
+		limits.MaxPurgeSize = d.MaxPurgeSize
 	}
-	if l.MaxAttempts <= 0 {
-		l.MaxAttempts = d.MaxAttempts
+	if limits.MaxAttempts <= 0 {
+		limits.MaxAttempts = d.MaxAttempts
 	}
-	if l.MaxWorkerCount <= 0 {
-		l.MaxWorkerCount = d.MaxWorkerCount
+	if limits.MaxWorkerCount <= 0 {
+		limits.MaxWorkerCount = d.MaxWorkerCount
 	}
-	if l.MaxDestinationWorkers <= 0 {
-		l.MaxDestinationWorkers = d.MaxDestinationWorkers
+	if limits.MaxDestinationWorkers <= 0 {
+		limits.MaxDestinationWorkers = d.MaxDestinationWorkers
 	}
-	return l
+	return limits
 }
 
 // Normalized returns a copy with safe defaults applied to zero-valued fields.
-func (l Limits) Normalized() Limits { return l.withDefaults() }
+func (limits Limits) Normalized() Limits { return limits.withDefaults() }
 
 var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`)
 
@@ -438,11 +437,7 @@ func ImmutableDigest(record NewRecord) string {
 	writeDigestString(record.AggregateID)
 	writeDigestString(record.OrderingKey)
 	writeDigestString(record.IdempotencyKey)
-	keys := make([]string, 0, len(record.Headers))
-	for key := range record.Headers {
-		keys = append(keys, key)
-	}
-	sort.Strings(keys)
+	keys := slices.Sorted(maps.Keys(record.Headers))
 	for _, key := range keys {
 		writeDigestString(key)
 		writeDigestString(record.Headers[key])

@@ -5,7 +5,6 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
-
 	reactpostgres "github.com/0x626f/react/postgres"
 )
 

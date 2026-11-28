@@ -349,7 +349,7 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 		_, _ = channel.QueueDelete(queue.Name, false, false, false)
 	})
 
-	for i := 0; i < 3; i++ {
+	for i := range 3 {
 		_ = rmqService.closeConnection()
 		_ = rmqService.closeConnection()
 

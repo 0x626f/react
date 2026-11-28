@@ -1,8 +1,6 @@
 package cipher
 
-import (
-	"github.com/0x626f/gioc"
-)
+import "github.com/0x626f/gioc"
 
 var (
 	CipherServiceToken = gioc.NewToken("CipherService")

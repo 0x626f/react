@@ -35,20 +35,20 @@ func (outcome DeliveryOutcome) Valid() bool {
 // ErrorClassifierFunc adapts a function to IErrorClassifier.
 type ErrorClassifierFunc func(error) DeliveryOutcome
 
-func (f ErrorClassifierFunc) Classify(err error) DeliveryOutcome { return f(err) }
+func (classify ErrorClassifierFunc) Classify(err error) DeliveryOutcome { return classify(err) }
 
 // TerminalError lets a sink explicitly identify an error that retrying cannot
 // fix. All unclassified and ambiguous errors are retried for at-least-once
 // delivery.
 type TerminalError struct{ Err error }
 
-func (e *TerminalError) Error() string {
-	if e == nil || e.Err == nil {
+func (terminalError *TerminalError) Error() string {
+	if terminalError == nil || terminalError.Err == nil {
 		return "terminal delivery error"
 	}
-	return e.Err.Error()
+	return terminalError.Err.Error()
 }
-func (e *TerminalError) Unwrap() error { return e.Err }
+func (terminalError *TerminalError) Unwrap() error { return terminalError.Err }
 
 // DefaultErrorClassifier treats TerminalError as terminal and every other
 // non-nil error as retryable.

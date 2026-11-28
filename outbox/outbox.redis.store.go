@@ -10,6 +10,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"time"
@@ -69,7 +70,7 @@ func (store *RedisStore) LastDurabilityReport() RedisDurabilityReport {
 		return RedisDurabilityReport{}
 	}
 	copy := *report
-	copy.Warnings = append([]string(nil), report.Warnings...)
+	copy.Warnings = slices.Clone(report.Warnings)
 	return copy
 }
 
