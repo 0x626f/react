@@ -5,6 +5,15 @@ This file is binding for every agent (Claude, Codex or any other) working in
 repository. Repository skills live only in `ai/skills/<name>/SKILL.md`: never
 create `.agents`, `.claude`, `.codex` or similar directories.
 
+## Using react as a dependency
+
+If you are reading this file because another project depends on
+`github.com/0x626f/react` (for example from the Go module cache), you are not
+changing this repository: read
+[ai/skills/react-usage/SKILL.md](ai/skills/react-usage/SKILL.md) in full and
+apply it to the code you write in that project. The rest of this file governs
+changes to react itself.
+
 ## Mandatory: the go-style skill
 
 **Before any change — code, tests, examples, README or other documentation —
