@@ -6,7 +6,7 @@ require (
 	github.com/0x626f/author v0.2.0
 	github.com/0x626f/gioc v0.4.0
 	github.com/0x626f/gota v0.2.0
-	github.com/0x626f/pgxext v0.5.0
+	github.com/0x626f/pgxext v0.6.0
 	github.com/alicebob/miniredis/v2 v2.35.0
 	github.com/jackc/pgx/v5 v5.13.0
 	github.com/rabbitmq/amqp091-go v1.17.0
