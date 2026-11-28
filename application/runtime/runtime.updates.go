@@ -97,8 +97,8 @@ func (config *managed) lock(keys []string) func() {
 		lock.Lock()
 	}
 	return func() {
-		for index := len(locks) - 1; index >= 0; index-- {
-			locks[index].Unlock()
+		for _, lock := range slices.Backward(locks) {
+			lock.Unlock()
 		}
 	}
 }
@@ -189,8 +189,8 @@ func (config *managed) update(ctx context.Context, patch json.RawMessage) error 
 	// saved or applied; restart only the services that stopped successfully.
 	stopped := make([]DynamicService, 0, len(entries))
 	restart := func(ctx context.Context) error {
-		for index := len(stopped) - 1; index >= 0; index-- {
-			if err := stopped[index].Start(ctx); err != nil {
+		for _, service := range slices.Backward(stopped) {
+			if err := service.Start(ctx); err != nil {
 				return err
 			}
 		}
@@ -201,11 +201,11 @@ func (config *managed) update(ctx context.Context, patch json.RawMessage) error 
 		defer cancel()
 		return errors.Join(err, restart(recovery))
 	}
-	for index := len(entries) - 1; index >= 0; index-- {
+	for index, current := range slices.Backward(entries) {
 		if !planned.affected[index] {
 			continue
 		}
-		if dynamic, ok := entries[index].listener.(DynamicService); ok {
+		if dynamic, ok := current.listener.(DynamicService); ok {
 			if err := dynamic.Stop(ctx); err != nil {
 				return recoverPrevious(err)
 			}

@@ -57,8 +57,7 @@ func DefaultErrorClassifier() IErrorClassifier {
 		if err == nil {
 			return OutcomeSuccess
 		}
-		var terminal *TerminalError
-		if errors.As(err, &terminal) {
+		if _, ok := errors.AsType[*TerminalError](err); ok {
 			return OutcomeTerminal
 		}
 		return OutcomeRetryable
