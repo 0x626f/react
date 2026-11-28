@@ -32,7 +32,7 @@ func (service *Service) Client() goredis.UniversalClient {
 // nil service: the application runs without Redis. Failures are logged
 // through the application's logger and returned.
 func NewService(injections gioc.Injections) (*Service, error) {
-	gioc.Require(injections, ServiceInjections...)
+	injections.Require(ServiceInjections...)
 
 	service := &Service{}
 	service.Bootstrap(ServiceToken, ConfigToken, injections)

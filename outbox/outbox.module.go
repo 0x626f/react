@@ -49,7 +49,7 @@ func ForFeature(storage StoreFeature, configs ...Config) *gioc.Module {
 	if storage.name == "" {
 		moduleName += "invalid"
 	}
-	module := gioc.NewModule(gioc.NewToken(moduleName))
+	module := gioc.NewModule(moduleName)
 
 	if storage.provider == nil {
 		module.Provide(invalidStoreFeatureProvider(storage))

@@ -30,7 +30,7 @@ func container(t *testing.T, config *Config, logger react.ILogger, modules ...*g
 
 func TestWithoutConfigTheApplicationRunsWithoutPostgres(t *testing.T) {
 	type repository struct{}
-	token := gioc.NewToken("PostgresTestRepository")
+	token := "PostgresTestRepository"
 	built := container(t, nil, &recordingLogger{}, ForRepositories(Repository(token, func(*pgxext.DataSource) *repository { return &repository{} })))
 	dataSource, err := gioc.Get[*pgxext.DataSource](built, DataSourceToken)
 	if err != nil || dataSource != nil {

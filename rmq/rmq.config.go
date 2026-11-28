@@ -26,8 +26,10 @@ const ModuleConfigToken = gioc.Token("RmqModuleConfig")
 // ModuleConfig.DialTimeout is zero.
 const DefaultDialTimeout = 10 * time.Second
 
+// ProvideModuleConfig provides config under ModuleConfigToken, exported so
+// that rmq.Module can see it from a global configuration module.
 func ProvideModuleConfig(config *ModuleConfig) gioc.IProvider {
-	return gioc.ValueProvider(ModuleConfigToken, config, false)
+	return gioc.ValueProvider(ModuleConfigToken, config, true)
 }
 
 // ModuleConfig is the RabbitMQ broker. Give either URL (amqp:// or amqps://)

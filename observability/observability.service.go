@@ -56,7 +56,7 @@ var ServiceInjections = gioc.Inject(react.ApplicationNameToken, react.Applicatio
 
 // NewService builds a Service for the application, without a logger.
 func NewService(injections gioc.Injections) (*Service, error) {
-	gioc.Require(injections, ServiceInjections...)
+	injections.Require(ServiceInjections...)
 	service := &Service{}
 	service.name, _ = gioc.Resolve[string](react.ApplicationNameToken, injections)
 	if id, _ := gioc.Resolve[*string](react.ApplicationIdToken, injections); id != nil {

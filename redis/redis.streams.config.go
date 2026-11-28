@@ -17,7 +17,7 @@ const (
 // StreamsConfigToken is intentionally separate from ConfigToken. The
 // application must provide it only when redis.ForFeature(redis.Streams)
 // is selected.
-var StreamsConfigToken = gioc.NewToken("StreamsConfig")
+var StreamsConfigToken = "StreamsConfig"
 
 // StreamsConfig controls the single inbound worker pool and the default
 // bounded channel created by every Consume call. Zero-valued fields receive

@@ -41,7 +41,7 @@ var Leases = Feature{
 // NewLeaseStore keeps leases through the Redis service's client; without
 // Redis it returns a nil store.
 func NewLeaseStore(injections gioc.Injections) (*LeaseStore, error) {
-	gioc.Require(injections, LeaseStoreInjections...)
+	injections.Require(LeaseStoreInjections...)
 	service, _ := gioc.Resolve[*Service](ServiceToken, injections)
 	if service == nil || service.Client() == nil {
 		// Without Redis there is no shared store: the registry guards nothing.

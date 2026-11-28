@@ -3,7 +3,7 @@ package cipher
 import "github.com/0x626f/gioc"
 
 var (
-	CipherServiceToken = gioc.NewToken("CipherService")
+	CipherServiceToken = "CipherService"
 	ServiceToken       = CipherServiceToken
 )
 

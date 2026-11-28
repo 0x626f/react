@@ -58,12 +58,12 @@ func NewTokens(name string) (Tokens, error) {
 	}
 	prefix := "Outbox:" + name + ":"
 	return Tokens{
-		Service:          gioc.NewToken(prefix + "Service"),
-		Store:            gioc.NewToken(prefix + "Store"),
-		Appender:         gioc.NewToken(prefix + "Appender"),
-		DeliveryStore:    gioc.NewToken(prefix + "DeliveryStore"),
-		Reader:           gioc.NewToken(prefix + "Reader"),
-		MaintenanceStore: gioc.NewToken(prefix + "MaintenanceStore"),
+		Service:          prefix + "Service",
+		Store:            prefix + "Store",
+		Appender:         prefix + "Appender",
+		DeliveryStore:    prefix + "DeliveryStore",
+		Reader:           prefix + "Reader",
+		MaintenanceStore: prefix + "MaintenanceStore",
 	}, nil
 }
 

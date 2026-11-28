@@ -66,7 +66,7 @@ func Module(options Options) *gioc.Module {
 			return configured, nil
 		}), true)
 	}
-	return gioc.NewModule(gioc.NewToken("Application["+options.Name+"]")).Global().
+	return gioc.NewModule("Application["+options.Name+"]").Global().
 		Import(imports...).
 		Provide(
 			gioc.ValueProvider(react.ApplicationNameToken, options.Name, true),

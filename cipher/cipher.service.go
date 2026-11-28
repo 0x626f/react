@@ -31,7 +31,7 @@ var ServiceInjections = gioc.Inject()
 // NewCipherService builds an unconfigured cipher; SetAlgorithm and SetKey
 // configure it.
 func NewCipherService(injections gioc.Injections) (*CipherService, error) {
-	gioc.Require(injections, ServiceInjections...)
+	injections.Require(ServiceInjections...)
 	return &CipherService{}, nil
 }
 

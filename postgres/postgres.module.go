@@ -28,7 +28,7 @@ var DataSourceInjections = gioc.Inject(react.ApplicationContextToken, react.Appl
 // connect timeout; the application's shutdown closes it. A nil Config gives a
 // nil data source. A failure is logged and returned.
 func NewDataSource(injections gioc.Injections) (*pgxext.DataSource, error) {
-	gioc.Require(injections, DataSourceInjections...)
+	injections.Require(DataSourceInjections...)
 	config, _ := gioc.Resolve[*Config](ConfigToken, injections)
 	if config == nil {
 		return nil, nil

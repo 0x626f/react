@@ -18,7 +18,7 @@ var ErrConfig = errors.New("redis: invalid configuration")
 
 // ConfigToken resolves the *Config; a nil config means the application runs
 // without Redis.
-var ConfigToken = gioc.NewToken("RedisConfig")
+var ConfigToken = "RedisConfig"
 
 // DefaultConnectTimeout bounds the first ping when Config.ConnectTimeout is zero.
 const DefaultConnectTimeout = 10 * time.Second

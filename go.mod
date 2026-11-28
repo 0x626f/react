@@ -4,7 +4,7 @@ go 1.26.0
 
 require (
 	github.com/0x626f/author v0.2.0
-	github.com/0x626f/gioc v0.2.0
+	github.com/0x626f/gioc v0.4.0
 	github.com/0x626f/gota v0.2.0
 	github.com/0x626f/pgxext v0.5.0
 	github.com/alicebob/miniredis/v2 v2.35.0

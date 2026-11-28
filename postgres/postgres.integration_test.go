@@ -15,7 +15,7 @@ import (
 func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	rawURL := requirePostgresIntegrationURL(t)
 	type integrationRepository struct{ dataSource *pgxext.DataSource }
-	repositoryToken := gioc.NewToken("PostgresIntegrationRepository")
+	repositoryToken := "PostgresIntegrationRepository"
 	postgresModule := ForRepositories(
 		Repository(repositoryToken, func(dataSource *pgxext.DataSource) *integrationRepository {
 			return &integrationRepository{dataSource: dataSource}

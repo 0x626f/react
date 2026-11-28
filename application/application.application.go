@@ -96,8 +96,8 @@ func captureLifecycle() (*gioc.Module, func()) {
 	var lifecycle *Lifecycle
 	var once sync.Once
 	module := gioc.NewModule("ApplicationLifecycleCapture").Global().Provide(
-		gioc.FactoryProvider(gioc.NewToken("ApplicationLifecycleCapture"), gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
-			gioc.Require(values, react.ApplicationLifecycleToken)
+		gioc.FactoryProvider("ApplicationLifecycleCapture", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
+			values.Require(react.ApplicationLifecycleToken)
 			lifecycle = gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values)
 			return lifecycle, nil
 		}), false),

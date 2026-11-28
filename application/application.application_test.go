@@ -37,12 +37,12 @@ func (fixture *processFixture) Run(ctx context.Context) error { return fixture.r
 // savedStore is a persistent settings store.
 type savedStore struct{ runtime.MemoryStore }
 
-var storeToken = gioc.NewToken("FixtureStore")
+var storeToken = "FixtureStore"
 
 func domainModule(served *bool, failure error, lifecycle *context.Context) *gioc.Module {
 	return gioc.NewModule("FixtureDomain").Global().Provide(
 		gioc.ValueProvider[runtime.Configuration](react.ConfigurationToken, &fixtureSettings{Value: 1}, true),
-		gioc.FactoryProvider(gioc.NewToken("FixtureService"), gioc.NewFactory(gioc.Inject(react.RuntimeServiceToken, react.ApplicationContextToken, react.RuntimeSettingsToken), gioc.Singleton, func(values gioc.Injections) (*processFixture, error) {
+		gioc.FactoryProvider("FixtureService", gioc.NewFactory(gioc.Inject(react.RuntimeServiceToken, react.ApplicationContextToken, react.RuntimeSettingsToken), gioc.Singleton, func(values gioc.Injections) (*processFixture, error) {
 			*lifecycle = gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
 			service := &processFixture{run: func(context.Context) error { *served = true; return failure }}
 			return service, gioc.MustResolve[*runtime.Service](react.RuntimeServiceToken, values).RegisterProcess(service)
@@ -82,7 +82,7 @@ func TestCreateRestoresSettingsFromTheConfiguredStore(t *testing.T) {
 	var settings *runtime.Settings
 	var services *runtime.Service
 	capture := gioc.NewModule("FixtureCapture").Provide(
-		gioc.FactoryProvider(gioc.NewToken("FixtureCapture"), gioc.NewFactory(gioc.Inject(react.RuntimeSettingsToken, react.RuntimeServiceToken), gioc.Singleton, func(values gioc.Injections) (struct{}, error) {
+		gioc.FactoryProvider("FixtureCapture", gioc.NewFactory(gioc.Inject(react.RuntimeSettingsToken, react.RuntimeServiceToken), gioc.Singleton, func(values gioc.Injections) (struct{}, error) {
 			settings = gioc.MustResolve[*runtime.Settings](react.RuntimeSettingsToken, values)
 			services = gioc.MustResolve[*runtime.Service](react.RuntimeServiceToken, values)
 			return struct{}{}, nil

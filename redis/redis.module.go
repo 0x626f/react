@@ -42,7 +42,7 @@ func ForFeature(features ...Feature) *gioc.Module {
 		providers = append(providers, feature.providers()...)
 	}
 
-	return gioc.NewModule(gioc.NewToken(moduleName.String())).
+	return gioc.NewModule(moduleName.String()).
 		Global().
 		Provide(providers...)
 }
@@ -61,7 +61,7 @@ func redisServiceProvider() gioc.IProvider {
 
 func invalidRedisFeatureProvider(feature Feature) gioc.IProvider {
 	return gioc.FactoryProvider(
-		gioc.NewToken("RedisFeature:invalid:"+feature.name),
+		"RedisFeature:invalid:"+feature.name,
 		gioc.NewFactory(
 			nil,
 			gioc.Singleton,

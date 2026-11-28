@@ -75,12 +75,17 @@ Everything crosses boundaries through **tokens** (`gioc.Token`, a string).
   (`reactredis.ServiceInjections`, `runtime.SettingsInjections`, …). Read it to
   know which tokens a module needs before you add it.
 - A module that other modules resolve by token must be `Global()` or be
-  imported by the module that needs it.
+  imported by the module that needs it, and the provider must be **exported**
+  (the last argument of `gioc.ValueProvider`/`gioc.FactoryProvider` is
+  `true`). Since gioc v0.4.0 a global module hides its non-exported providers
+  from other modules and doesn't pass on its imports. For the full gioc rules,
+  read `ai/skills/gioc-usage/SKILL.md` in the gioc module.
 - Resolve inside a factory with `gioc.MustResolve[T](token, values)` (or
   `gioc.Resolve` when a missing value is acceptable). Resolve from outside the
   graph with `gioc.Get[T](container, token)`.
-- Name the consumer's own tokens with `gioc.NewToken("Orders")` and keep them
-  in the consumer's `<module>.types.go`.
+- Name the consumer's own tokens as `gioc.Token` constants
+  (`const OrdersToken gioc.Token = "Orders"`) and keep them in the consumer's
+  `<module>.types.go`.
 
 ### Optional infrastructure resolves to nil
 
@@ -418,7 +423,8 @@ deployment before processing starts. Read `outbox/README.md` before using it.
 
 - [ ] Every symbol used exists in the pinned react version (`go doc`).
 - [ ] Every module's required tokens are provided (check its `…Injections`).
-- [ ] Modules resolved by token are `Global()` or imported where needed.
+- [ ] Modules resolved by token are `Global()` or imported where needed, and
+      their providers are exported.
 - [ ] Nil infrastructure is handled wherever it is resolved.
 - [ ] Config file paths resolve as intended (`Relative` is source-relative).
 - [ ] No credentials, keys or full config values in logs, errors or fixtures.

@@ -128,7 +128,7 @@ func Module[S comparable](config Config[S]) *gioc.Module {
 // (react.LeaseStoreToken is nil) it returns a nil Registry, which guards
 // nothing.
 func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error) {
-	gioc.Require(injections, RegistryInjections...)
+	injections.Require(RegistryInjections...)
 	id := gioc.MustResolve[*string](react.ApplicationIdToken, injections)
 	if id == nil || *id == "" {
 		return nil, nil

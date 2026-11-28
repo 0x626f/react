@@ -38,7 +38,7 @@ func LoggerModule() *gioc.Module {
 					Injects:    []gioc.Token{react.LoggerConfigToken},
 					ValueScope: gioc.Prototype,
 					Constructor: func(injections gioc.Injections) (react.ILogger, error) {
-						gioc.Require(injections, react.LoggerConfigToken)
+						injections.Require(react.LoggerConfigToken)
 						config := gioc.MustResolve[*LoggerConfig](react.LoggerConfigToken, injections)
 
 						return author.New(author.Config{

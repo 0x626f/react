@@ -18,7 +18,7 @@ var ErrConfig = errors.New("postgres: invalid configuration")
 
 // ConfigToken resolves the *Config; a nil config means the application runs
 // without PostgreSQL.
-var ConfigToken = gioc.NewToken("PostgresConfig")
+var ConfigToken = "PostgresConfig"
 
 // DefaultConnectTimeout bounds opening the pool and its first ping when
 // Config.ConnectTimeout is zero.

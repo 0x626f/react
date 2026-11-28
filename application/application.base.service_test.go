@@ -20,7 +20,7 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 		gioc.ValueProvider(react.ApplicationNameToken, "pricing", true),
 		gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true),
 	)
-	token := gioc.NewToken("BaseFixture")
+	token := "BaseFixture"
 	fixture := gioc.NewModule("BaseFixture").Provide(gioc.FactoryProvider(token, gioc.NewFactory(InjectFromBase(), gioc.Singleton, func(injections gioc.Injections) (*baseFixture, error) {
 		service := &baseFixture{}
 		service.Bootstrap(token, injections)

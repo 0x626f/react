@@ -19,9 +19,9 @@ import (
 
 var (
 	// SinkToken resolves the *Sink; nil without RabbitMQ.
-	SinkToken = gioc.NewToken("OutboxRmqSink")
+	SinkToken = "OutboxRmqSink"
 	// ConfigToken resolves the sink's *Config.
-	ConfigToken = gioc.NewToken("OutboxRmqSinkConfig")
+	ConfigToken = "OutboxRmqSinkConfig"
 	// ErrConfig rejects an invalid sink configuration.
 	ErrConfig = errors.New("outbox rmq: invalid configuration")
 )
@@ -78,7 +78,7 @@ func Module(config Config) *gioc.Module {
 
 // NewSink builds the sink; without RabbitMQ it returns a nil sink.
 func NewSink(injections gioc.Injections) (*Sink, error) {
-	gioc.Require(injections, SinkInjections...)
+	injections.Require(SinkInjections...)
 	service, _ := gioc.Resolve[*reactrmq.Service](react.RmqServiceToken, injections)
 	if service == nil {
 		return nil, nil

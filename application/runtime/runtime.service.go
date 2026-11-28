@@ -96,7 +96,7 @@ const FailureCode = "failed"
 // them, saves the settings and starts them again if they were running or
 // failed.
 func NewService(injections gioc.Injections) (*Service, error) {
-	gioc.Require(injections, ServiceInjections...)
+	injections.Require(ServiceInjections...)
 	services := &Service{
 		base:  gioc.MustResolve[context.Context](react.ApplicationContextToken, injections),
 		state: Stopped, phase: "idle",

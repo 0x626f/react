@@ -5,7 +5,7 @@ import (
 	"github.com/0x626f/react"
 )
 
-var StreamsServiceToken = gioc.NewToken("StreamsService")
+var StreamsServiceToken = "StreamsService"
 
 var StreamsServiceInjections = []gioc.Token{
 	ServiceToken,

@@ -46,7 +46,7 @@ var SettingsInjections = gioc.Inject(react.ApplicationContextToken, react.Config
 // from outside the document are bound. The result is the current
 // configuration and the document react.ManagedSettingsToken.
 func NewSettings(injections gioc.Injections) (*Settings, error) {
-	gioc.Require(injections, SettingsInjections...)
+	injections.Require(SettingsInjections...)
 	ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, injections)
 	seed := gioc.MustResolve[Configuration](react.ConfigurationToken, injections)
 	store, _ := gioc.Resolve[Store](react.RuntimeStoreToken, injections)

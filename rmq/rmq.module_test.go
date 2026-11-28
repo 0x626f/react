@@ -128,8 +128,8 @@ func TestProvideModuleConfig(t *testing.T) {
 	if provider.Token() != ModuleConfigToken {
 		t.Fatalf("provider token = %q, want %q", provider.Token(), ModuleConfigToken)
 	}
-	if provider.Exportable() {
-		t.Fatal("module config provider should not be exportable by default")
+	if !provider.Exportable() {
+		t.Fatal("module config provider should be exported so global modules expose it")
 	}
 	if provider.Scope() != gioc.Singleton {
 		t.Fatalf("provider scope = %v, want %v", provider.Scope(), gioc.Singleton)

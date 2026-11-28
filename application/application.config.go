@@ -62,7 +62,7 @@ func Register[T any](options ConfigOptions[T]) *gioc.Module {
 	for _, derivation := range options.Providers {
 		providers = append(providers, DeriveConfig(token, derivation.Token, derivation.Provider))
 	}
-	return gioc.NewModule(gioc.NewToken("Config[" + typeName[T]() + "]")).Global().Provide(providers...)
+	return gioc.NewModule("Config[" + typeName[T]() + "]").Global().Provide(providers...)
 }
 
 // DeriveConfig provides targetToken as provider's result for the value under
@@ -73,7 +73,7 @@ func DeriveConfig[T any, R any](originToken, targetToken gioc.Token, provider fu
 		gioc.Factory[R]{
 			Injects: []gioc.Token{originToken},
 			Constructor: func(injections gioc.Injections) (R, error) {
-				gioc.Require(injections, originToken)
+				injections.Require(originToken)
 				origin := gioc.MustResolve[T](originToken, injections)
 				return provider(origin)
 			},

@@ -24,7 +24,7 @@ func (config *pricingConfig) Validate() error {
 type portConfig struct{ Port int }
 
 func TestRegisterLoadsValidatesAndDerives(t *testing.T) {
-	portToken := gioc.NewToken("PricingPort")
+	portToken := "PricingPort"
 	module := Register(ConfigOptions[pricingConfig]{
 		Entries: []config.ConfigEntry{{FilePath: "testdata/application.yaml", Relative: true}},
 		Providers: []ConfigProvider[pricingConfig]{{Token: portToken, Provider: func(loaded *pricingConfig) (any, error) {
