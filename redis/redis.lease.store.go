@@ -12,23 +12,23 @@ import (
 
 // LeaseStore keeps leases as Redis hashes (applicationId, service,
 // applicationTag, since) that expire unless refreshed. It implements
-// lease.Store.
+// lease.ILeaseStore.
 type LeaseStore struct {
 	client goredis.Cmdable
 }
 
-var _ lease.Store = (*LeaseStore)(nil)
+var _ lease.ILeaseStore = (*LeaseStore)(nil)
 
 // LeaseStoreInjections are the dependencies of a LeaseStore: the Redis service
 // whose client it uses.
 var LeaseStoreInjections = gioc.Inject(ServiceToken)
 
-// Leases provides a LeaseStore as react.LeaseStoreToken, so lease.Module keeps
+// Leases provides a LeaseStore as react.LeaseStoreToken, so lease.Register keeps
 // its leases in Redis.
 var Leases = Feature{
 	name: "leases",
 	providers: func() []gioc.IProvider {
-		return []gioc.IProvider{gioc.FactoryProvider(react.LeaseStoreToken, gioc.NewFactory(LeaseStoreInjections, gioc.Singleton, func(injections gioc.Injections) (lease.Store, error) {
+		return []gioc.IProvider{gioc.FactoryProvider(react.LeaseStoreToken, gioc.NewFactory(LeaseStoreInjections, gioc.Singleton, func(injections gioc.Injections) (lease.ILeaseStore, error) {
 			store, err := NewLeaseStore(injections)
 			if store == nil {
 				return nil, err

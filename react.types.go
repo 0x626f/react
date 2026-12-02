@@ -1,7 +1,11 @@
 package react
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"fmt"
+	"strconv"
 	"time"
 
 	"github.com/0x626f/author"
@@ -32,7 +36,9 @@ type IHealthChecker interface {
 }
 
 // Duration is a time.Duration written as text ("30s", "1m30s") in JSON, YAML,
-// TOML and environment configuration.
+// TOML and environment configuration. JSON, and so every structured file that
+// application/config reads, also accepts an integer number of nanoseconds.
+// It always encodes as text.
 type Duration time.Duration
 
 // Value is the duration as a time.Duration.
@@ -40,6 +46,27 @@ func (duration Duration) Value() time.Duration { return time.Duration(duration) 
 
 func (duration Duration) MarshalText() ([]byte, error) {
 	return []byte(time.Duration(duration).String()), nil
+}
+
+// UnmarshalJSON decodes duration text or an integer number of nanoseconds.
+func (duration *Duration) UnmarshalJSON(data []byte) error {
+	data = bytes.TrimSpace(data)
+	if string(data) == "null" {
+		return nil
+	}
+	if len(data) > 0 && data[0] == '"' {
+		var text string
+		if err := json.Unmarshal(data, &text); err != nil {
+			return err
+		}
+		return duration.UnmarshalText([]byte(text))
+	}
+	nanoseconds, err := strconv.ParseInt(string(data), 10, 64)
+	if err != nil {
+		return fmt.Errorf("react: duration must be text or integer nanoseconds: %w", err)
+	}
+	*duration = Duration(nanoseconds)
+	return nil
 }
 
 func (duration *Duration) UnmarshalText(text []byte) error {

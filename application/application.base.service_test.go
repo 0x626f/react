@@ -17,7 +17,6 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 	logger := author.New(author.Config{Level: author.NONE})
 	values := gioc.NewModule("BaseServiceValues").Global().Provide(
 		gioc.ValueProvider[react.ILogger](react.LoggerToken, logger, true),
-		gioc.ValueProvider(react.ApplicationNameToken, "pricing", true),
 		gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true),
 	)
 	token := "BaseFixture"
@@ -27,7 +26,7 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 		return service, nil
 	}), true))
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, ContextModule(ContextConfig{EnableShutDownHooks: true}), observability.ServiceModule(), fixture); err != nil {
+	if err := container.AddModules(values, Register(NewOptions().WithName("pricing")), observability.ServiceModule(), fixture); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

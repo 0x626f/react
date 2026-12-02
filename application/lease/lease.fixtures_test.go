@@ -6,9 +6,9 @@ import (
 	"time"
 )
 
-// MemoryStore keeps leases in process memory: the store of a single instance,
-// or of tests. Leases expire by Now, which defaults to time.Now.
-type MemoryStore struct {
+// memoryStore keeps leases in process memory for tests. Leases expire by Now,
+// which defaults to time.Now.
+type memoryStore struct {
 	Now func() time.Time
 
 	mu     sync.Mutex
@@ -20,9 +20,9 @@ type memoryLease struct {
 	expires time.Time
 }
 
-var _ Store = (*MemoryStore)(nil)
+var _ ILeaseStore = (*memoryStore)(nil)
 
-func (store *MemoryStore) now() time.Time {
+func (store *memoryStore) now() time.Time {
 	if store.Now == nil {
 		return time.Now()
 	}
@@ -30,7 +30,7 @@ func (store *MemoryStore) now() time.Time {
 }
 
 // live returns the unexpired lease of key; the caller holds mu.
-func (store *MemoryStore) live(key string) (memoryLease, bool) {
+func (store *memoryStore) live(key string) (memoryLease, bool) {
 	lease, found := store.leases[key]
 	if found && !store.now().Before(lease.expires) {
 		delete(store.leases, key)
@@ -39,7 +39,7 @@ func (store *MemoryStore) live(key string) (memoryLease, bool) {
 	return lease, found
 }
 
-func (store *MemoryStore) Take(_ context.Context, key string, holder Holder, ttl time.Duration) (bool, error) {
+func (store *memoryStore) Take(_ context.Context, key string, holder Holder, ttl time.Duration) (bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.leases == nil {
@@ -57,14 +57,14 @@ func (store *MemoryStore) Take(_ context.Context, key string, holder Holder, ttl
 	return true, nil
 }
 
-func (store *MemoryStore) Holder(_ context.Context, key string) (Holder, bool, error) {
+func (store *memoryStore) Holder(_ context.Context, key string) (Holder, bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	current, found := store.live(key)
 	return current.holder, found, nil
 }
 
-func (store *MemoryStore) Drop(_ context.Context, key, applicationID string) (bool, error) {
+func (store *memoryStore) Drop(_ context.Context, key, applicationID string) (bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	current, found := store.live(key)
@@ -76,7 +76,7 @@ func (store *MemoryStore) Drop(_ context.Context, key, applicationID string) (bo
 }
 
 // Keys lists the unexpired lease keys.
-func (store *MemoryStore) Keys() []string {
+func (store *memoryStore) Keys() []string {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	keys := []string{}

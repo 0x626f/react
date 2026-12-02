@@ -1,106 +1,122 @@
-// Package config loads an application's configuration from the process
-// environment and from .env, .json, .yaml, .yml and .toml files.
-//
-// Loading runs in two passes. First every .env entry is loaded into the
-// process environment, in order, and the environment is decoded into the
-// configuration (fields tagged env:"NAME", with an optional default:"value").
-// Then every JSON, YAML and TOML entry is decoded over it, in order: a later
-// file overrides an earlier one, and files override the environment. A
-// missing .env file is skipped, as dotenv tools do; a missing JSON, YAML or
-// TOML file is an error.
 package config
 
 import (
 	"errors"
 	"fmt"
+	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
+	"sync"
 
 	"github.com/0x626f/gota/env"
-	"github.com/0x626f/gota/json"
-	"github.com/0x626f/gota/toml"
-	"github.com/0x626f/gota/yaml"
 )
 
-// ErrFormat rejects a file whose extension is not .env, .json, .yaml, .yml or .toml.
-var ErrFormat = errors.New("config: unsupported file format")
+// environmentMu keeps each dotenv update and environment decode together.
+var environmentMu sync.Mutex
 
-// ConfigEntry is one configuration file. A Relative path is resolved against
-// the directory of the source file that registers the configuration;
-// otherwise it is used as given (absolute, or relative to the working
-// directory).
-type ConfigEntry struct {
-	FilePath string
-	Relative bool
-}
-
-// Path is the entry's file path, with a Relative path joined to base.
-func (entry ConfigEntry) Path(base string) string {
-	if entry.Relative && !filepath.IsAbs(entry.FilePath) {
-		return filepath.Join(base, entry.FilePath)
-	}
-	return entry.FilePath
-}
-
-// Format is the entry's file format by extension: env, json, yaml or toml.
-func (entry ConfigEntry) Format() (string, error) {
-	switch extension := strings.ToLower(filepath.Ext(entry.FilePath)); {
-	case extension == ".env" || filepath.Base(entry.FilePath) == ".env":
-		return "env", nil
-	case extension == ".json":
-		return "json", nil
-	case extension == ".yaml" || extension == ".yml":
-		return "yaml", nil
-	case extension == ".toml":
-		return "toml", nil
-	default:
-		return "", fmt.Errorf("%w: %s", ErrFormat, entry.FilePath)
-	}
-}
-
-// Load builds a new T from the environment and entries; base resolves
-// Relative entries.
-func Load[T any](base string, entries ...ConfigEntry) (*T, error) {
+// Load builds a new T from the environment and resources. Relative resources
+// resolve against the directory of the running executable. Load does not
+// validate T. It returns nil and the error when loading fails.
+func Load[T any](resources ...Resource) (*T, error) {
 	target := new(T)
-	return target, Into(target, base, entries...)
+	if err := Into(target, resources...); err != nil {
+		return nil, err
+	}
+	return target, nil
 }
 
-// Into decodes the environment and entries into target, a pointer to a
-// struct; base resolves Relative entries.
-func Into(target any, base string, entries ...ConfigEntry) error {
-	files := make([]ConfigEntry, 0, len(entries))
-	for _, entry := range entries {
-		format, err := entry.Format()
+// Into overlays the environment and resources on target, a pointer to a
+// struct. Relative resources resolve against the directory of the running
+// executable. Into does not validate target.
+func Into(target any, resources ...Resource) error {
+	return load(target, false, resources)
+}
+
+// executable locates the running executable; tests replace it.
+var executable = os.Executable
+
+// load resolves the base directory of relative resources, then loads them.
+func load(target any, fileOnly bool, resources []Resource) error {
+	base := ""
+	if slices.ContainsFunc(resources, func(resource Resource) bool { return resource.Relative }) {
+		path, err := executable()
+		if err != nil {
+			return fmt.Errorf("config: locate executable: %w", err)
+		}
+		base = filepath.Dir(path)
+	}
+	return loadInto(target, base, fileOnly, resources)
+}
+
+func loadInto(target any, base string, fileOnly bool, sources []Resource) error {
+	files := make([]Resource, 0, len(sources))
+	environment := make(map[string]string)
+	for _, source := range sources {
+		format, err := source.Format()
 		if err != nil {
 			return err
 		}
 		if format != "env" {
-			files = append(files, entry)
+			files = append(files, source)
 			continue
 		}
-		path := entry.Path(base)
-		if _, err := os.Stat(path); errors.Is(err, os.ErrNotExist) {
+		if fileOnly {
 			continue
 		}
-		if err := env.Load(path); err != nil {
-			return fmt.Errorf("config: load %s: %w", path, err)
+		path := source.Path(base)
+		data, err := os.ReadFile(path)
+		if errors.Is(err, os.ErrNotExist) {
+			continue
+		}
+		if err != nil {
+			return fmt.Errorf("config: read %s: %w", path, err)
+		}
+		if err := env.Unmarshal(data, &environment); err != nil {
+			return fmt.Errorf("config: decode %s: %w", path, ErrDecode)
 		}
 	}
-	if err := env.Unmarshal(target); err != nil {
-		return fmt.Errorf("config: decode environment: %w", err)
+	if !fileOnly {
+		if err := loadEnvironment(target, environment); err != nil {
+			return err
+		}
 	}
-	for _, entry := range files {
-		if err := DecodeFile(entry.Path(base), target); err != nil {
+	for _, source := range files {
+		if err := DecodeFile(source.Path(base), target); err != nil {
 			return err
 		}
 	}
 	return nil
 }
 
-// DecodeFile decodes one JSON, YAML or TOML file into target by its extension.
+func loadEnvironment(target any, values map[string]string) error {
+	environmentMu.Lock()
+	defer environmentMu.Unlock()
+
+	names := slices.Sorted(maps.Keys(values))
+	for _, name := range names {
+		if strings.ContainsRune(name, 0) || strings.ContainsRune(values[name], 0) {
+			return fmt.Errorf("config: invalid dotenv variable %q: %w", name, ErrDecode)
+		}
+	}
+	for _, name := range names {
+		if err := env.SetEnv(name, values[name]); err != nil {
+			return fmt.Errorf("config: set environment variable %q: %w", name, ErrDecode)
+		}
+	}
+	if err := env.Unmarshal(target); err != nil {
+		return fmt.Errorf("config: decode environment: %w", ErrDecode)
+	}
+	return nil
+}
+
+// DecodeFile decodes one JSON, YAML or TOML file into target, a pointer to a
+// struct, under the policy of decodeDocument: fields are matched by their json
+// names; unknown fields and extra documents are rejected, and so are duplicate
+// keys in YAML and TOML. A duplicate key in JSON is not: the last value wins.
 func DecodeFile(path string, target any) error {
-	format, err := ConfigEntry{FilePath: path}.Format()
+	format, err := (Resource{FilePath: path}).Format()
 	if err != nil {
 		return err
 	}
@@ -108,18 +124,8 @@ func DecodeFile(path string, target any) error {
 	if err != nil {
 		return fmt.Errorf("config: read %s: %w", path, err)
 	}
-	switch format {
-	case "json":
-		err = json.Unmarshal(data, target)
-	case "yaml":
-		err = yaml.Unmarshal(data, target)
-	case "toml":
-		err = toml.Unmarshal(data, target)
-	default:
-		return fmt.Errorf("%w: %s", ErrFormat, path)
-	}
-	if err != nil {
-		return fmt.Errorf("config: decode %s: %w", path, err)
+	if err := decodeDocument(format, data, target); err != nil {
+		return fmt.Errorf("config: decode %s: %w: %w", path, ErrDecode, err)
 	}
 	return nil
 }

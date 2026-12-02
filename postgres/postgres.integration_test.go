@@ -28,7 +28,7 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
+		application.Register(application.NewOptions().WithName("test")),
 		postgresModule,
 	); err != nil {
 		t.Fatalf("add modules: %v", err)

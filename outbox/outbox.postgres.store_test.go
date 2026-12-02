@@ -53,10 +53,7 @@ func TestPostgresForFeatureProvidesPostgresStoreService(t *testing.T) {
 		),
 	)
 	outboxModule := outbox.ForFeature(outbox.Postgres).Import(dependencies)
-	applicationModule := application.ContextModule(application.ContextConfig{
-		Parent:              context.Background(),
-		EnableShutDownHooks: true,
-	})
+	applicationModule := application.Register(application.NewOptions().WithName("test"))
 	loggerModule := gioc.NewModule("OutboxPostgresStoreServiceTestLogger").Global().Provide(
 		observability.Logger(author.Config{Level: author.FATAL}),
 	)

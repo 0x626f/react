@@ -27,8 +27,8 @@
 - reusable base services (`application.BaseService`) for context, lifecycle, logger, observability and config injection
 - optional Redis, PostgreSQL, and RabbitMQ modules
 - a generic transactional outbox with PostgreSQL and Redis storage
-- an application shell (`application`) with managed settings, an ordered
-  services lifecycle and resource leases
+- an application shell (`application`) with a dependency-aware service runtime
+  that updates service configuration dynamically, and resource leases
 - a configurable AES-256-GCM cipher service (`cipher`)
 
 ## Installation
@@ -77,11 +77,10 @@ func main() {
         ),
     )
 
-    appModule := application.ContextModule(application.ContextConfig{
-        Parent:              context.Background(),
-        Interruptions:       []os.Signal{os.Interrupt, syscall.SIGTERM},
-        EnableShutDownHooks: true,
-    })
+    appModule := application.Register(application.NewOptions().
+        WithName("example").
+        WithContext(context.Background()).
+        WithInterruptionSignals(os.Interrupt, syscall.SIGTERM))
 
     if err := container.AddModules(configModule, appModule, observability.LoggerModule()); err != nil {
         panic(err)
@@ -100,44 +99,11 @@ func main() {
 
 ## Config Module
 
-`application.Register[T](options)` provides a typed configuration as the global
-module `Config[<T>]`. It loads `.env`, `.json`, `.yaml`/`.yml` and `.toml`
-entries (package `application/config`): the `.env` files are loaded into the
-process environment and decoded first, then the JSON, YAML and TOML files are
-decoded over it in order, so files override the environment. A missing `.env`
-is skipped; a missing config file fails the container. A `Relative` entry is
-resolved against the directory of the file that calls `Register`. A `*T` with
-`Validate() error` is validated. Providers derive module configs from it.
-
-```go
-package main
-
-import (
-    "github.com/0x626f/react/application"
-    "github.com/0x626f/react/application/config"
-    reactredis "github.com/0x626f/react/redis"
-)
-
-type AppConfig struct {
-    Redis *reactredis.Config `yaml:"redis"`
-}
-
-var ConfigModule = application.Register(application.ConfigOptions[AppConfig]{
-    // Token defaults to react.ApplicationConfigToken.
-    Entries: []config.ConfigEntry{
-        {FilePath: ".env", Relative: true},
-        {FilePath: "config.yaml", Relative: true},
-    },
-    Providers: []application.ConfigProvider[AppConfig]{
-        {
-            Token: reactredis.ConfigToken,
-            Provider: func(config *AppConfig) (any, error) {
-                return config.Redis, nil
-            },
-        },
-    },
-})
-```
+`config.Register(config.NewOptions[T]().WithSources(…))` loads and validates a typed
+process config (`T` implements `config.IConfig`). `WithProviders` projects
+values for the GIOC graph. The
+[configuration guide](application/config/README.md) covers source precedence,
+provider registration, application validation, and upgrading call sites.
 
 ## Redis Example
 
@@ -173,7 +139,7 @@ func cacheValue(service *reactredis.Service) error {
 
 func modules() []*gioc.Module {
     return []*gioc.Module{
-        application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}),
+        application.Register(application.NewOptions().WithName("cache")),
         observability.LoggerModule(),
         reactredis.Module(), // or reactredis.ForFeature(reactredis.Streams, reactredis.Leases)
     }
@@ -405,8 +371,7 @@ func NewQuotes(injections gioc.Injections) (*Quotes, error) {
 application identity and lifetime (`ApplicationNameToken`, `ApplicationIdToken`,
 `ApplicationTagToken`, `ApplicationContextToken`, `ApplicationLifecycleToken`),
 logging (`LoggerToken`, `LoggerConfigToken`, `ObservabilityServiceToken`) and
-the runtime (`RuntimeServiceToken`, `RuntimeSettingsToken`,
-`ConfigurationToken`, `ManagedSettingsToken`). `react.types.go` holds the shared
+the runtime tokens live in `application/runtime` (`runtime.ConfigurationServiceToken`, `runtime.ConfigurationStoreToken`). `react.types.go` holds the shared
 contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.ILifecycle`.
 
@@ -462,73 +427,11 @@ their type.
 
 ## Application Shell
 
-`application.ContextModule` provides the application's lifetime context
-(`react.ApplicationContextToken`) and its `*application.Lifecycle`
-(`react.ApplicationLifecycleToken`, a `react.ILifecycle`), which owns the shutdown hooks
-(`AddPreShutdownHook` before `AddHook`) and derives service contexts.
-
-`application` also composes a whole process from one gioc graph, built once.
-The shell (`application.Module`) imports `ContextModule` and provides the
-runtime's two parts:
-
-- `*runtime.Settings` (`react.RuntimeSettingsToken`) owns the managed
-  configuration. It restores the domain's typed `runtime.Configuration` once
-  (seed under `react.ConfigurationToken`, saved document in the `runtime.Store`,
-  overrides from the application file) and manages every change: a merge patch
-  (`Update`) is bound, validated and preflighted, the affected dynamic services
-  stop, the document is saved and the services start again. `Current` /
-  `CurrentOf` return the configuration in effect; `Manage`, `Register` and
-  `UpdateDocument` handle further documents and services that follow a part
-  of one.
-- `*runtime.Service` (`react.RuntimeServiceToken`) owns the lifecycle. Process
-  services register with `RegisterProcess` and `Run` starts them; the domain's
-  components (`runtime.Add`, `Go`, `Every`, `OnStart`, `Hook`) start in
-  registration order, stop in reverse and restart when the settings they
-  follow change. `Status` reports their state.
-
-The domain module (Global) provides the configuration seed, and its
-components register with the Service while they are constructed.
-
-```go
-var DomainModule = gioc.NewModule("Domain").Global().Provide(
-    gioc.ValueProvider[runtime.Configuration](react.ConfigurationToken, &Settings{}, true),
-    // components: runtime.Add(service, component) in their constructors
-)
-
-process, err := application.Create(application.Module(application.Options{
-    Name:       "pricing",
-    ID:         instanceID, // react.ApplicationIdToken
-    StoreToken: SettingsStoreToken, // any runtime.Store; memory without it
-    Imports:    []*gioc.Module{config, observability.Module(observability.Config{}), infrastructure},
-}), DomainModule)
-if err != nil {
-    log.Fatal(err)
-}
-err = process.Run() // runs process services until the context ends
-```
-
-Infrastructure is behind interfaces:
-
-- `runtime.Store` persists the managed settings document
-  (`react.RuntimeStoreToken`, through `Options.StoreToken`).
-- `lease.Registry[S]` guards resources of any comparable type against
-  duplicate deployments over the `lease.Store` under `react.LeaseStoreToken`:
-  `lease.MemoryStore` for one instance, `redis.ForFeature(redis.Leases)` for
-  instances sharing Redis. The holder is the application instance (name, ID,
-  tag); without an instance ID the registry is nil and guards nothing.
-
-```go
-modules := []*gioc.Module{
-    reactredis.ForFeature(reactredis.Leases), // react.LeaseStoreToken
-    lease.Module(lease.Config[Platform]{
-        Key: func(p Platform) (string, error) { return "app:lease:pricing:" + p.Name, nil },
-    }), // react.LeaseRegistryToken
-}
-
-leases := gioc.MustResolve[*lease.Registry[Platform]](react.LeaseRegistryToken, values)
-held, err := leases.Hold(ctx, platform) // held ends when the lease is lost
-go leases.Run(ctx, onLost)
-```
+`application.Register`, `Setup`, and `Run` compose and run one GIOC graph.
+The [application guide](application/README.md) shows process startup and
+shutdown. Its [runtime guide](application/runtime/README.md) covers services
+with dependencies and dynamic configuration updates. The [lease guide](application/lease/README.md)
+shows how to register a store and coordinate ownership of resources.
 
 ## Cipher
 
@@ -589,21 +492,32 @@ POSTGRES_TEST_URL='postgres://postgres:postgres@localhost/react?sslmode=disable'
 github.com/0x626f/react
 ├── application/
 │   ├── config/
-│   │   └── config.loader.go  # ErrFormat, ConfigEntry, Load, Into, …
+│   │   ├── config.decode.go  # decoding policy for JSON, YAML and TOML
+│   │   ├── config.loader.go  # Load, Into, DecodeFile
+│   │   ├── config.module.go  # Register
+│   │   ├── config.options.go  # Options, NewOptions and its With methods
+│   │   └── config.types.go  # IConfig, Projection, Provider, Resource, Source, ErrProvider, ErrDuplicate, ErrType, ErrFormat, ErrDecode
 │   ├── lease/
-│   │   ├── lease.memory.go  # MemoryStore
-│   │   └── lease.registry.go  # ErrUnavailable, Holder, Store, ConflictError, …
+│   │   ├── lease.module.go  # Register
+│   │   ├── lease.options.go  # Options, NewOptions and its With methods
+│   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry
+│   │   └── lease.types.go  # defaults, ErrOptions, ErrUnavailable, Holder, ILeaseStore, ConflictError
 │   ├── runtime/
-│   │   ├── runtime.document.go  # Merge, Same, Specified, MemoryStore
-│   │   ├── runtime.service.go  # Config, ServiceInjections, Component, Observer, …
-│   │   ├── runtime.settings.go  # Settings, SettingsInjections, NewSettings, CurrentOf
-│   │   ├── runtime.types.go  # ErrConfiguration, ErrState, ErrUnknown, State, …
-│   │   └── runtime.updates.go  # managed settings updates and key locks
-│   ├── application.application.go  # Application, Create
+│   │   ├── runtime.module.go  # Register
+│   │   ├── runtime.options.go  # Options
+│   │   ├── runtime.service.go  # ConfigurationService
+│   │   ├── runtime.tokens.go  # ConfigurationServiceToken, ConfigurationStoreToken, ProvideConfigurationStore
+│   │   └── runtime.types.go  # IDynamicService, IConfigurationStore, DynamicServiceStatus, errors
 │   ├── application.base.service.go  # BaseServiceInjections, BaseService, BaseConfigurableService, InjectFromBase
-│   ├── application.config.go  # ConfigOptions, ConfigProvider, Register, DeriveConfig
-│   ├── application.lifecycle.go  # ShutDownHook, ContextConfig, ContextModule, ContextProvider, …
-│   └── application.module.go  # ErrBootstrap, Options, Module, Satisfy
+│   ├── application.lifecycle.go  # Lifecycle
+│   ├── application.module.go  # Register
+│   ├── application.options.go  # Options, NewOptions and its With methods
+│   ├── application.setup.go  # Setup, Process.Run
+│   ├── application.types.go  # ErrBootstrap, ErrRan, ShutDownHook, Process
+│   └── application.validation.go  # Satisfy
+├── internal/
+│   └── nilvalue/
+│       └── nilvalue.check.go  # Is
 ├── cipher/
 │   ├── cipher.module.go  # CipherServiceToken, ServiceToken, Module, ResolveCipherService, …
 │   ├── cipher.service.go  # CipherService, ServiceInjections, NewCipherService

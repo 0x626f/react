@@ -137,7 +137,7 @@ func TestForFeatureRejectsNilStore(t *testing.T) {
 		}), true)
 	})
 	featureModule := ForFeature(feature)
-	applicationModule := application.ContextModule(application.ContextConfig{Parent: context.Background()})
+	applicationModule := application.Register(application.NewOptions().WithName("test"))
 	container := gioc.NewContainer()
 	if err := container.AddModules(applicationModule, testLoggerModule(), featureModule); err != nil {
 		t.Fatal(err)
@@ -174,9 +174,7 @@ func testLoggerModule() *gioc.Module {
 
 func runOutboxContainer(t testing.TB, featureModule *gioc.Module) (*gioc.Container, react.ILifecycle) {
 	t.Helper()
-	applicationModule := application.ContextModule(application.ContextConfig{
-		Parent: context.Background(), EnableShutDownHooks: true,
-	})
+	applicationModule := application.Register(application.NewOptions().WithName("test"))
 	container := gioc.NewContainer()
 	if err := container.AddModules(applicationModule, testLoggerModule(), featureModule); err != nil {
 		t.Fatal(err)

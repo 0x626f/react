@@ -22,6 +22,9 @@ type settings struct {
 	Tags    []string       `json:"tags" yaml:"tags" toml:"tags"`
 }
 
+// Validate accepts every settings value.
+func (*settings) Validate() error { return nil }
+
 func clearEnvironment(t *testing.T) {
 	t.Helper()
 	for _, name := range []string{"CONFIG_TEST_NAME", "CONFIG_TEST_PORT", "CONFIG_TEST_TIMEOUT"} {
@@ -32,11 +35,10 @@ func clearEnvironment(t *testing.T) {
 
 func TestLoadLayersTheEnvironmentAndFilesInOrder(t *testing.T) {
 	clearEnvironment(t)
-	loaded, err := Load[settings]("testdata",
-		ConfigEntry{FilePath: "override.toml", Relative: true},
-		ConfigEntry{FilePath: "base.env", Relative: true},
-		ConfigEntry{FilePath: "override.json", Relative: true},
-		ConfigEntry{FilePath: "override.yaml", Relative: true},
+	loaded, err := loadBase[settings]("testdata", Resource{FilePath: "override.toml", Relative: true},
+		Resource{FilePath: "base.env", Relative: true},
+		Resource{FilePath: "override.json", Relative: true},
+		Resource{FilePath: "override.yaml", Relative: true},
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -49,28 +51,162 @@ func TestLoadLayersTheEnvironmentAndFilesInOrder(t *testing.T) {
 
 func TestLoadSkipsAMissingEnvFileButNotAMissingConfigFile(t *testing.T) {
 	clearEnvironment(t)
-	if _, err := Load[settings]("testdata", ConfigEntry{FilePath: "absent.env", Relative: true}); err != nil {
+	if _, err := loadBase[settings]("testdata", Resource{FilePath: "absent.env", Relative: true}); err != nil {
 		t.Fatalf("missing .env: %v", err)
 	}
-	if _, err := Load[settings]("testdata", ConfigEntry{FilePath: "absent.yaml", Relative: true}); !errors.Is(err, os.ErrNotExist) {
+	if _, err := loadBase[settings]("testdata", Resource{FilePath: "absent.yaml", Relative: true}); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("missing yaml: %v", err)
 	}
-	if _, err := Load[settings]("testdata", ConfigEntry{FilePath: "settings.ini", Relative: true}); !errors.Is(err, ErrFormat) {
+	if _, err := loadBase[settings]("testdata", Resource{FilePath: "settings.ini", Relative: true}); !errors.Is(err, ErrFormat) {
 		t.Fatalf("ini: %v", err)
 	}
 }
 
-func TestEntryPathAndFormat(t *testing.T) {
+func TestResourcePathAndFormat(t *testing.T) {
 	absolute := filepath.Join(t.TempDir(), "app.yml")
-	if (ConfigEntry{FilePath: absolute, Relative: true}).Path("base") != absolute {
+	if (Resource{FilePath: absolute, Relative: true}).Path("base") != absolute {
 		t.Fatal("an absolute path was joined")
 	}
-	if (ConfigEntry{FilePath: "app.yml"}).Path("base") != "app.yml" || (ConfigEntry{FilePath: "app.yml", Relative: true}).Path("base") != filepath.Join("base", "app.yml") {
+	if (Resource{FilePath: "app.yml"}).Path("base") != "app.yml" || (Resource{FilePath: "app.yml", Relative: true}).Path("base") != filepath.Join("base", "app.yml") {
 		t.Fatal("relative resolution")
 	}
 	for path, want := range map[string]string{".env": "env", "local.env": "env", "app.JSON": "json", "app.yml": "yaml", "app.yaml": "yaml", "app.toml": "toml"} {
-		if got, err := (ConfigEntry{FilePath: path}).Format(); err != nil || got != want {
+		if got, err := (Resource{FilePath: path}).Format(); err != nil || got != want {
 			t.Errorf("%s: %s %v", path, got, err)
 		}
+	}
+}
+
+func TestLoadUsesEnvironmentWithNoSources(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_NAME", "from-process")
+	t.Setenv("CONFIG_TEST_TIMEOUT", "250ms")
+	loaded, err := Load[settings]()
+	if err != nil || loaded.Name != "from-process" || loaded.Timeout.Value() != 250*time.Millisecond {
+		t.Fatalf("config = %+v, %v; want inherited name and duration", loaded, err)
+	}
+}
+
+func TestDotenvSetsProcessEnvironmentBeforeDecoding(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_NAME", "process")
+	t.Setenv("CONFIG_TEST_PORT", "5000")
+	base := t.TempDir()
+	writeSource(t, base, "defaults.env", "CONFIG_TEST_NAME=defaults\nCONFIG_TEST_PORT=7000")
+	writeSource(t, base, "override.env", "export CONFIG_TEST_NAME=\"local name\"")
+	writeSource(t, base, "override.json", `{"port":0}`)
+
+	loaded, err := loadBase[settings](base, Resource{FilePath: "defaults.env", Relative: true},
+		Resource{FilePath: "override.json", Relative: true},
+		Resource{FilePath: "override.env", Relative: true},
+	)
+	if err != nil || loaded.Name != "local name" || loaded.Port != 0 {
+		t.Fatalf("config = %+v, %v; want dotenv name and explicit zero", loaded, err)
+	}
+	if name, port := os.Getenv("CONFIG_TEST_NAME"), os.Getenv("CONFIG_TEST_PORT"); name != "local name" || port != "7000" {
+		t.Fatalf("process environment = %q, %q; want dotenv values", name, port)
+	}
+}
+
+func TestLoadDecodesNestedEnvironmentFieldsAndStructuredNullClearsThem(t *testing.T) {
+	type appConfig struct {
+		Redis *struct {
+			Port int `env:"CONFIG_TEST_PORT" json:"port" yaml:"port"`
+		} `json:"redis" yaml:"redis"`
+	}
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_PORT", "6379")
+	explicit, err := Load[appConfig]()
+	if err != nil || explicit.Redis == nil || explicit.Redis.Port != 6379 {
+		t.Fatalf("explicit config = %+v, %v; want Redis with port 6379", explicit, err)
+	}
+
+	base := t.TempDir()
+	writeSource(t, base, "app.yaml", "redis: null")
+	removed, err := loadBase[appConfig](base, Resource{FilePath: "app.yaml", Relative: true})
+	if err != nil || removed.Redis != nil {
+		t.Fatalf("overlaid config = %+v, %v; want nil Redis", removed, err)
+	}
+}
+
+func TestLoadOverlaysLaterFilesUsingGota(t *testing.T) {
+	clearEnvironment(t)
+	base := t.TempDir()
+	writeSource(t, base, "defaults.yaml", "port: 1234")
+	writeSource(t, base, "app.json", `{"port":0,"timeout":"250ms"}`)
+	defaults := Resource{FilePath: "defaults.yaml", Relative: true}
+	app := Resource{FilePath: "app.json", Relative: true}
+
+	loaded, err := loadBase[settings](base, defaults, app)
+	if err != nil || loaded.Port != 0 || loaded.Timeout.Value() != 250*time.Millisecond {
+		t.Fatalf("config = %+v, %v; want final port and duration", loaded, err)
+	}
+}
+
+func TestStructuredFilesAcceptIntegerNanosecondsAndDurationText(t *testing.T) {
+	base := t.TempDir()
+	writeSource(t, base, "integer.json", `{"timeout":1500000000}`)
+	writeSource(t, base, "integer.yaml", "timeout: 2000000000")
+	writeSource(t, base, "integer.toml", "timeout = 250000000")
+	writeSource(t, base, "text.yaml", "timeout: 1m30s")
+	for file, want := range map[string]time.Duration{
+		"integer.json": 1500 * time.Millisecond,
+		"integer.yaml": 2 * time.Second,
+		"integer.toml": 250 * time.Millisecond,
+		"text.yaml":    90 * time.Second,
+	} {
+		loaded := &settings{}
+		if err := DecodeFile(filepath.Join(base, file), loaded); err != nil || loaded.Timeout.Value() != want {
+			t.Errorf("%s timeout = %v, %v; want %v", file, loaded.Timeout.Value(), err, want)
+		}
+	}
+	writeSource(t, base, "fraction.json", `{"timeout":1.5}`)
+	if err := DecodeFile(filepath.Join(base, "fraction.json"), &settings{}); !errors.Is(err, ErrDecode) {
+		t.Fatalf("fractional duration error = %v; want %v", err, ErrDecode)
+	}
+}
+
+func loadBase[T any](base string, resources ...Resource) (*T, error) {
+	target := new(T)
+	return target, loadInto(target, base, false, resources)
+}
+
+func TestLoadResolvesRelativeResourcesAgainstTheExecutableDirectory(t *testing.T) {
+	clearEnvironment(t)
+	directory := t.TempDir()
+	writeSource(t, directory, "app.yaml", "name: beside-the-binary\nport: 4000")
+	t.Chdir(t.TempDir())
+	previous := executable
+	executable = func() (string, error) { return filepath.Join(directory, "service"), nil }
+	t.Cleanup(func() { executable = previous })
+
+	loaded, err := Load[settings](Source("app.yaml", true))
+	if err != nil || loaded.Name != "beside-the-binary" || loaded.Port != 4000 {
+		t.Fatalf("config = %+v, %v; want the file beside the executable", loaded, err)
+	}
+	if _, err := Load[settings](Source("app.yaml", false)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("unmarked path error = %v; want a working-directory miss", err)
+	}
+}
+
+func TestLoadReportsAnExecutableThatCannotBeLocated(t *testing.T) {
+	clearEnvironment(t)
+	want := errors.New("no executable")
+	previous := executable
+	executable = func() (string, error) { return "", want }
+	t.Cleanup(func() { executable = previous })
+
+	if _, err := Load[settings](Source("app.yaml", true)); !errors.Is(err, want) {
+		t.Fatalf("error = %v; want %v", err, want)
+	}
+	if _, err := Load[settings](Source("app.yaml", false)); errors.Is(err, want) {
+		t.Fatal("an unmarked path located the executable")
+	}
+}
+
+func writeSource(t *testing.T, base, name, contents string) {
+	t.Helper()
+	if err := os.WriteFile(filepath.Join(base, name), []byte(contents), 0600); err != nil {
+		t.Fatal(err)
 	}
 }

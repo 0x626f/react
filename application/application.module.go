@@ -1,98 +1,82 @@
-// Package application composes a process from gioc modules: an application
-// shell (the lifetime context and Lifecycle, the runtime Settings and the
-// runtime Service) and the domain modules that register with it. The graph is
-// built once; Run starts the registered process services.
-//
-// Infrastructure stays behind interfaces: the settings store is any
-// runtime.Store resolved by Options.StoreToken (memory without one), and
-// leases use a lease.Store.
 package application
 
 import (
-	"errors"
+	"context"
+	"fmt"
 	"os"
+	"os/signal"
+	"slices"
+	"sync"
 	"syscall"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
-	"github.com/0x626f/react/application/runtime"
 )
 
-var (
-	// ErrBootstrap rejects an invalid application configuration.
-	ErrBootstrap = errors.New("application: invalid configuration")
-)
-
-// Options configure the application shell.
-type Options struct {
-	// Name names the application and the service its status reports
-	// (ApplicationNameToken).
-	Name string
-	// ID identifies this instance (ApplicationIdToken); Tag names its
-	// deployment (ApplicationTagToken). Either is nil when empty.
-	ID, Tag string
-	// InterruptionSignals end the application; os.Interrupt and SIGTERM when
-	// empty.
-	InterruptionSignals []os.Signal
-	// StoreToken, when set, resolves the runtime.Store that persists the
-	// managed settings, for example a database repository. A nil store, or no
-	// token, keeps the settings in memory.
-	StoreToken gioc.Token
-	// ErrorCodes maps a service failure to the status ErrorCode.
-	ErrorCodes func(error) string
-	// Imports are imported by the shell, for example logging and
-	// infrastructure modules that every domain module resolves by token.
-	Imports []*gioc.Module
-}
-
-// Module builds the global application shell: the lifetime context and
-// Lifecycle with shutdown hooks (ContextModule), the runtime Settings
-// (react.RuntimeSettingsToken) restored from the domain's
-// react.ConfigurationToken, and the runtime Service (react.RuntimeServiceToken)
-// that follows them. The domain module is Global, provides
-// react.ConfigurationToken and registers its components and processes.
-func Module(options Options) *gioc.Module {
-	signals := options.InterruptionSignals
+// Register builds the global application module: the lifetime context
+// (react.ApplicationContextToken) and Lifecycle with its shutdown hooks
+// (react.ApplicationLifecycleToken), the name, and the instance ID and tag when
+// set. An unset ID or tag provides no token, so a module that injects it fails
+// composition naming it. A missing name fails composition. Nil options are the
+// defaults of NewOptions. Dynamic services come from runtime.Register.
+func Register(options *Options) *gioc.Module {
+	if options == nil {
+		options = NewOptions()
+	}
+	signals := slices.Clone(options.signals)
 	if len(signals) == 0 {
 		signals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 	}
-	imports := append([]*gioc.Module{
-		ContextModule(ContextConfig{Interruptions: signals, EnableShutDownHooks: true}),
-	}, options.Imports...)
-	store := gioc.IProvider(gioc.ValueProvider[runtime.Store](react.RuntimeStoreToken, &runtime.MemoryStore{}, true))
-	if options.StoreToken != "" {
-		store = gioc.FactoryProvider(react.RuntimeStoreToken, gioc.NewFactory(gioc.Inject(options.StoreToken), gioc.Singleton, func(values gioc.Injections) (runtime.Store, error) {
-			configured, _ := gioc.Resolve[runtime.Store](options.StoreToken, values)
-			return configured, nil
-		}), true)
+	module := gioc.NewModule("Application[" + options.name + "]").Global().
+		Import(contextModule(options.parent, signals, !options.noShutdownHooks))
+	if options.name == "" {
+		return module.Provide(gioc.FactoryProvider(react.ApplicationNameToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (string, error) {
+			return "", fmt.Errorf("%w: the application name is required", ErrBootstrap)
+		}), true))
 	}
-	return gioc.NewModule("Application["+options.Name+"]").Global().
-		Import(imports...).
-		Provide(
-			gioc.ValueProvider(react.ApplicationNameToken, options.Name, true),
-			gioc.ValueProvider(react.ApplicationIdToken, optional(options.ID), true),
-			gioc.ValueProvider(react.ApplicationTagToken, optional(options.Tag), true),
-			store,
-			gioc.ValueProvider(react.RuntimeConfigToken, &runtime.Config{ErrorCodes: options.ErrorCodes}, true),
-			gioc.FactoryProvider(react.RuntimeSettingsToken, gioc.NewFactory(runtime.SettingsInjections, gioc.Singleton, runtime.NewSettings), true),
-			gioc.FactoryProvider(react.RuntimeServiceToken, gioc.NewFactory(runtime.ServiceInjections, gioc.Singleton, runtime.NewService), true),
-		)
+	module.Provide(gioc.ValueProvider(react.ApplicationNameToken, options.name, true))
+	if options.id != nil {
+		module.Provide(gioc.ValueProvider(react.ApplicationIdToken, options.id, true))
+	}
+	if options.tag != nil {
+		module.Provide(gioc.ValueProvider(react.ApplicationTagToken, options.tag, true))
+	}
+	return module
 }
 
-// optional is value's pointer, or nil when it is empty.
-func optional(value string) *string {
-	if value == "" {
-		return nil
+// contextModule provides the application's lifetime context and its Lifecycle.
+// The signal handler is installed when the container builds the Lifecycle, so
+// a module that is never built registers nothing.
+func contextModule(parent context.Context, interruptions []os.Signal, shutdownHooks bool) *gioc.Module {
+	if parent == nil {
+		parent = context.Background()
 	}
-	return &value
+	return gioc.NewModule("ApplicationContext").Global().Provide(
+		gioc.FactoryProvider(react.ApplicationLifecycleToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (*Lifecycle, error) {
+			ctx, cancel, stop := interruptible(parent, interruptions)
+			return newLifecycle(ctx, cancel, stop, shutdownHooks), nil
+		}), true),
+		gioc.FactoryProvider(react.ApplicationContextToken, gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (context.Context, error) {
+			return gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values).ctx, nil
+		}), true),
+	)
 }
 
-// Satisfy runs validation units in order and returns the first error unchanged.
-func Satisfy(units ...func() error) error {
-	for _, unit := range units {
-		if err := unit(); err != nil {
-			return err
+// interruptible derives a context from parent that ends on the first of
+// signals. Default handling returns right after that signal, so a second one
+// ends the process even while shutdown hooks hang. stop restores it early.
+func interruptible(parent context.Context, signals []os.Signal) (context.Context, context.CancelFunc, func()) {
+	ctx, cancel := context.WithCancel(parent)
+	received := make(chan os.Signal, 1)
+	signal.Notify(received, signals...)
+	stop := sync.OnceFunc(func() { signal.Stop(received) })
+	go func() {
+		defer stop()
+		select {
+		case <-received:
+			cancel()
+		case <-ctx.Done():
 		}
-	}
-	return nil
+	}()
+	return ctx, cancel, stop
 }

@@ -2,104 +2,109 @@ package application
 
 import (
 	"context"
-	"os"
-	"os/signal"
+	"errors"
+	"fmt"
+	"slices"
+	"sync"
 
-	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 )
-
-// ShutDownHook runs when the application shuts down.
-type ShutDownHook = func()
-
-// ContextConfig configures the application's lifetime context.
-type ContextConfig struct {
-	// Parent is the context the application's context derives from;
-	// context.Background() when nil.
-	Parent context.Context
-	// Interruptions are signals that end the application's context.
-	Interruptions []os.Signal
-	// EnableShutDownHooks runs the registered hooks on Shutdown.
-	EnableShutDownHooks bool
-}
-
-// ContextModule provides the application's lifetime context (react.ApplicationContextToken) and
-// its Lifecycle (react.ApplicationLifecycleToken) to the whole application.
-func ContextModule(config ContextConfig) *gioc.Module {
-	module := gioc.NewModule("ApplicationContext").Global()
-
-	if config.Parent == nil {
-		config.Parent = context.Background()
-	}
-
-	var ctx context.Context
-	var cancel context.CancelFunc
-
-	if len(config.Interruptions) > 0 {
-		ctx, cancel = signal.NotifyContext(config.Parent, config.Interruptions...)
-	} else {
-		ctx, cancel = context.WithCancel(config.Parent)
-	}
-
-	lifecycle := &Lifecycle{
-		ctx:                  ctx,
-		cancel:               cancel,
-		shutdownHooksEnabled: config.EnableShutDownHooks,
-	}
-
-	return module.
-		Provide(
-			gioc.ValueProvider(react.ApplicationLifecycleToken, lifecycle, true),
-			gioc.ValueProvider(react.ApplicationContextToken, ctx, true),
-		)
-}
-
-// ContextProvider provides ctx as the application's lifetime context.
-func ContextProvider(ctx context.Context) gioc.IProvider {
-	return gioc.ValueProvider(react.ApplicationContextToken, ctx, true)
-}
 
 // Lifecycle owns the application's lifetime context and its shutdown hooks.
 // It is the react.ILifecycle that react.ApplicationLifecycleToken resolves.
 type Lifecycle struct {
-	ctx    context.Context
-	cancel context.CancelFunc
-
+	ctx                  context.Context
 	shutdownHooksEnabled bool
-	preShutdownHooks     []ShutDownHook
-	shutdownHooks        []ShutDownHook
+	// shutdown runs the hooks once; every call returns the first call's result
+	// after it finishes.
+	shutdown func() error
+
+	// mu guards the hook lists and started.
+	mu               sync.Mutex
+	started          bool
+	preShutdownHooks []ShutDownHook
+	shutdownHooks    []ShutDownHook
 }
 
 var _ react.ILifecycle = (*Lifecycle)(nil)
+
+// newLifecycle returns the lifecycle of ctx. Shutdown calls stopSignals to
+// restore default signal handling, runs the hooks when hooksEnabled, then
+// calls cancel.
+func newLifecycle(ctx context.Context, cancel context.CancelFunc, stopSignals func(), hooksEnabled bool) *Lifecycle {
+	lifecycle := &Lifecycle{ctx: ctx, shutdownHooksEnabled: hooksEnabled}
+	lifecycle.shutdown = sync.OnceValue(func() error {
+		defer cancel()
+		stopSignals()
+		lifecycle.mu.Lock()
+		lifecycle.started = true
+		hooks := slices.Concat(lifecycle.preShutdownHooks, lifecycle.shutdownHooks)
+		lifecycle.mu.Unlock()
+		if !hooksEnabled {
+			return nil
+		}
+		failures := make([]error, 0, len(hooks))
+		for _, hook := range hooks {
+			failures = append(failures, run(hook))
+		}
+		return errors.Join(failures...)
+	})
+	return lifecycle
+}
 
 // Await blocks until the application's context ends.
 func (lifecycle *Lifecycle) Await() {
 	<-lifecycle.ctx.Done()
 }
 
-// Shutdown runs the pre-shutdown hooks, then the shutdown hooks (when
-// enabled), and ends the application's context.
+// Shutdown restores default signal handling, runs the pre-shutdown hooks, then
+// the shutdown hooks (when enabled), and ends the application's context. Only
+// the first call does so; a concurrent or later call waits for it to finish.
+// Every hook runs even if another panics, and the context always ends; the
+// hooks' panics are then joined into one error, which every call panics with.
+// A hook must not call Shutdown.
 func (lifecycle *Lifecycle) Shutdown() {
-	if lifecycle.shutdownHooksEnabled {
-		for _, hook := range lifecycle.preShutdownHooks {
-			hook()
-		}
-		for _, hook := range lifecycle.shutdownHooks {
-			hook()
-		}
+	if err := lifecycle.shutdown(); err != nil {
+		panic(err)
 	}
-	lifecycle.cancel()
 }
 
-// AddHook registers resource close work that runs on Shutdown.
+// run calls hook and reports a panic as an error.
+func run(hook ShutDownHook) (err error) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			err = fmt.Errorf("application: shutdown hook panicked: %v", recovered)
+		}
+	}()
+	hook()
+	return nil
+}
+
+// AddHook registers resource close work that runs on Shutdown. After Shutdown
+// has started the hook runs at once, so a late resource is still closed.
 func (lifecycle *Lifecycle) AddHook(hook ShutDownHook) {
-	lifecycle.shutdownHooks = append(lifecycle.shutdownHooks, hook)
+	lifecycle.add(&lifecycle.shutdownHooks, hook)
 }
 
 // AddPreShutdownHook registers work that must finish before ordinary resource
-// close hooks. Hooks within each tier retain registration order.
+// close hooks. Hooks within each tier retain registration order. After Shutdown
+// has started the hook runs at once.
 func (lifecycle *Lifecycle) AddPreShutdownHook(hook ShutDownHook) {
-	lifecycle.preShutdownHooks = append(lifecycle.preShutdownHooks, hook)
+	lifecycle.add(&lifecycle.preShutdownHooks, hook)
+}
+
+// add appends hook to tier, or runs it when Shutdown has started and hooks are
+// enabled.
+func (lifecycle *Lifecycle) add(tier *[]ShutDownHook, hook ShutDownHook) {
+	lifecycle.mu.Lock()
+	late := lifecycle.started
+	if !late {
+		*tier = append(*tier, hook)
+	}
+	lifecycle.mu.Unlock()
+	if late && lifecycle.shutdownHooksEnabled {
+		hook()
+	}
 }
 
 // DeriveContext returns a context that ends with the application's context.

@@ -31,3 +31,31 @@ func TestFieldErrorMatchesItsSentinel(t *testing.T) {
 		t.Fatalf("field error %v", err)
 	}
 }
+
+func TestDurationEncodesAsTextAndDecodesTextOrIntegerNanoseconds(t *testing.T) {
+	encoded, err := json.Marshal(Duration(90 * time.Second))
+	if err != nil || string(encoded) != `"1m30s"` {
+		t.Fatalf("encoded = %s, %v; want \"1m30s\"", encoded, err)
+	}
+	tests := []struct {
+		input string
+		want  time.Duration
+		fails bool
+	}{
+		{input: `"1m30s"`, want: 90 * time.Second},
+		{input: `""`, want: 0},
+		{input: `1500000000`, want: 1500 * time.Millisecond},
+		{input: `0`, want: 0},
+		{input: `null`, want: 0},
+		{input: `1.5`, fails: true},
+		{input: `true`, fails: true},
+		{input: `"soon"`, fails: true},
+	}
+	for _, test := range tests {
+		var decoded Duration
+		err := json.Unmarshal([]byte(test.input), &decoded)
+		if test.fails != (err != nil) || (!test.fails && decoded.Value() != test.want) {
+			t.Errorf("decode %s = %v, %v; want %v, failure %t", test.input, decoded.Value(), err, test.want, test.fails)
+		}
+	}
+}

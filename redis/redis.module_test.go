@@ -16,12 +16,11 @@ func build(t *testing.T, config *Config, logger react.ILogger, modules ...*gioc.
 	values := gioc.NewModule("RedisTestConfig").Global().Provide(
 		ProvideConfig(config),
 		gioc.ValueProvider(react.LoggerToken, logger, true),
-		gioc.ValueProvider(react.ApplicationNameToken, "pricing", true),
 		gioc.ValueProvider(react.ApplicationIdToken, &id, true),
 		gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
 	)
 	container := gioc.NewContainer()
-	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
+	lifetime := application.Register(application.NewOptions().WithName("pricing"))
 	if err := container.AddModules(append([]*gioc.Module{values, lifetime, observability.ServiceModule()}, modules...)...); err != nil {
 		t.Fatal(err)
 	}
@@ -30,7 +29,7 @@ func build(t *testing.T, config *Config, logger react.ILogger, modules ...*gioc.
 
 func TestWithoutConfigTheApplicationRunsWithoutRedis(t *testing.T) {
 	key := func(name string) (string, error) { return "app:lease:" + name, nil }
-	container, err := build(t, nil, &recordingLogger{}, ForFeature(Leases), lease.Module(lease.Config[string]{Key: key}))
+	container, err := build(t, nil, &recordingLogger{}, ForFeature(Leases), lease.Register(lease.NewOptions[string]().WithKey(key)))
 	if err != nil {
 		t.Fatal(err)
 	}

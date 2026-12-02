@@ -59,8 +59,9 @@ for:
   `manager.go` when a role can be named. Helpers are named by what they do:
   `<module>.quantity.go`, `<module>.parse.go`, `<module>.encoding.go`,
   `<module>.validation.go`.
-- **Conventional exceptions**: `main.go`, `doc.go`, `generate.go`,
-  `migrations.go`, and a small package's established `types.go` or `config.go`.
+- **Conventional exceptions**: `main.go`, `generate.go`, `migrations.go`, and a
+  small package's established `types.go` or `config.go`. Do not add `doc.go`:
+  a package is documented by its `README.md`.
 - In repositories that use a DI container, wiring lives in `<module>.module.go`.
   Never add `<module>.providers.go` or `<module>.resolvers.go`.
 
@@ -284,9 +285,13 @@ violation, the same as a misplaced import.
   a DI container, constructors take the container's injections and export their
   injection list.
 - **Interfaces** are defined at a real consumer or adapter boundary, not to mock
-  one implementation. Name them by role (`Publisher`, `Source`, `CoreClient`), or
-  keep a package's established convention (for example an `I` prefix). Add a
-  compile-time assertion (`var _ Port = (*Adapter)(nil)`) when conformance matters.
+  one implementation. Every exported interface name starts with `I` followed by
+  the role (`IPublisher`, `ISource`, `ICoreClient`, `IStore`); never `Publisher`
+  for an interface. Unexported interfaces keep a plain lower-case role name
+  (`transitional`). Renaming a shipped interface keeps the old name as a
+  deprecated alias (`// Deprecated: use IStore.` plus `//go:fix inline`) next
+  to the renamed declaration, never in a separate `*.deprecated.go` file. Add a compile-time assertion
+  (`var _ IPort = (*Adapter)(nil)`) when conformance matters.
 - Reuse shared domain types instead of creating stringly duplicates.
 - Clone mutable slices, maps and byte slices at ownership boundaries. Return an
   empty non-nil collection for a successful empty result when practical.

@@ -7,17 +7,19 @@ import "github.com/0x626f/gioc"
 const (
 	// ApplicationNameToken resolves the application's name (string).
 	ApplicationNameToken gioc.Token = "ApplicationName"
-	// ApplicationIdToken resolves the application instance ID (*string, nil
-	// when not configured).
+	// ApplicationIdToken resolves the application instance ID (*string). It is
+	// provided only when application.Options.WithId sets it, or a
+	// configuration projection provides it.
 	ApplicationIdToken gioc.Token = "ApplicationId"
-	// ApplicationTagToken resolves the application's deployment tag (*string,
-	// nil when not configured).
+	// ApplicationTagToken resolves the application's deployment tag (*string).
+	// It is provided only when application.Options.WithTag sets it, or a
+	// configuration projection provides it.
 	ApplicationTagToken gioc.Token = "ApplicationTag"
 	// ApplicationContextToken resolves the application's lifetime
 	// context.Context.
 	ApplicationContextToken gioc.Token = "ApplicationContext"
 	// ApplicationConfigToken resolves the application's loaded configuration
-	// (*T of application.Register[T]) unless Register names another token.
+	// (the T of application/config.Register[T]) unless WithToken names another token.
 	ApplicationConfigToken gioc.Token = "ApplicationConfig"
 	// ApplicationLifecycleToken resolves the application's lifecycle
 	// (ILifecycle; *application.Lifecycle).
@@ -35,34 +37,12 @@ const (
 	ObservabilityServiceToken gioc.Token = "ObservabilityService"
 )
 
-// Runtime lifecycle and managed settings, provided by the application shell
-// (react/application and react/application/runtime).
-const (
-	// RuntimeServiceToken resolves the application's lifecycle,
-	// *runtime.Service: process services and the domain's components.
-	RuntimeServiceToken gioc.Token = "RuntimeService"
-	// RuntimeSettingsToken resolves the application's managed settings,
-	// *runtime.Settings.
-	RuntimeSettingsToken gioc.Token = "RuntimeSettings"
-	// ConfigurationToken is provided by the domain: its initial
-	// runtime.Configuration, which RuntimeSettings restores.
-	ConfigurationToken gioc.Token = "DomainConfiguration"
-	// ManagedSettingsToken names the domain configuration's document in
-	// runtime.Settings, for services that register with it.
-	ManagedSettingsToken gioc.Token = "ApplicationManagedSettings"
-	// RuntimeStoreToken resolves the runtime.Store that persists the managed
-	// settings; a nil store keeps them in memory.
-	RuntimeStoreToken gioc.Token = "RuntimeStore"
-	// RuntimeConfigToken resolves the *runtime.Config of the lifecycle.
-	RuntimeConfigToken gioc.Token = "RuntimeConfig"
-)
-
 // Resource leases, provided by react/application/lease; react/redis provides a
 // Redis-backed store.
 const (
-	// LeaseStoreToken resolves the lease.Store the registry keeps leases in.
+	// LeaseStoreToken resolves the lease.ILeaseStore the registry keeps leases in.
 	LeaseStoreToken gioc.Token = "LeaseStore"
-	// LeaseConfigToken resolves the registry's *lease.Config[S].
+	// LeaseConfigToken resolves the registry's *lease.Options[S].
 	LeaseConfigToken gioc.Token = "LeaseConfig"
 	// LeaseRegistryToken resolves the *lease.Registry[S]; nil without an
 	// application instance ID, which guards nothing.

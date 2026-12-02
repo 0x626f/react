@@ -560,9 +560,7 @@ func newTestServiceWithConfig(t testing.TB, store IStore, sink ISink, config Con
 	feature := DefineStoreFeature("test", func(token gioc.Token) gioc.IProvider {
 		return gioc.ValueProvider(token, IStore(store), true)
 	})
-	applicationModule := application.ContextModule(application.ContextConfig{
-		Parent: context.Background(), EnableShutDownHooks: true,
-	})
+	applicationModule := application.Register(application.NewOptions().WithName("test"))
 	loggerModule := gioc.NewModule("OutboxServiceTestLogger").Global().Provide(
 		observability.Logger(author.Config{Level: author.FATAL}),
 	)

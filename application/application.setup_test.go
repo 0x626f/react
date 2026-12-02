@@ -1,0 +1,191 @@
+package application
+
+import (
+	"context"
+	"errors"
+	"os"
+	"syscall"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
+	"github.com/0x626f/react/application/config"
+	"github.com/0x626f/react/application/runtime"
+)
+
+type fixtureConfig struct{ Value int }
+
+func (value *fixtureConfig) Validate() error { return nil }
+
+// fixtureService is a dynamic service that records its lifecycle.
+type fixtureService struct {
+	started, stopped int
+	value            int
+}
+
+func (service *fixtureService) Start(context.Context) error { service.started++; return nil }
+func (service *fixtureService) Stop(context.Context) error  { service.stopped++; return nil }
+func (service *fixtureService) Update(_ context.Context, value config.IConfig) (bool, error) {
+	service.value = value.(*fixtureConfig).Value
+	return true, nil
+}
+
+// fixtureStore keeps nothing: the tests only need a store to compose.
+type fixtureStore struct{}
+
+func (*fixtureStore) Load(context.Context, gioc.Token) (config.IConfig, error) { return nil, nil }
+func (*fixtureStore) Save(context.Context, gioc.Token, config.IConfig) error   { return nil }
+
+// domainModule registers and starts a service in its constructor, as a domain does.
+func domainModule(service *fixtureService, lifecycle *context.Context) *gioc.Module {
+	return gioc.NewModule("FixtureDomain").Global().Import(Register(NewOptions().WithName("fixture")), runtime.Register(nil)).Provide(
+		runtime.ProvideConfigurationStore(&fixtureStore{}),
+		gioc.FactoryProvider("FixtureService", gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken), gioc.Singleton, func(values gioc.Injections) (*fixtureService, error) {
+			*lifecycle = gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
+			services := gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+			if err := services.Register("FixtureService", service, &fixtureConfig{Value: 1}); err != nil {
+				return nil, err
+			}
+			return service, services.Start("FixtureService", *lifecycle)
+		}), false),
+	)
+}
+
+func TestSetupBuildsTheDomainAndRunWaitsForShutdown(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := &fixtureService{}
+		var lifecycle context.Context
+		process, err := Setup(domainModule(service, &lifecycle))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if service.started != 1 {
+			t.Fatalf("started %d times during construction, want 1", service.started)
+		}
+		done := make(chan error, 1)
+		go func() { done <- process.Run() }()
+		select {
+		case <-done:
+			t.Fatal("Run returned before the application ended")
+		case <-time.After(time.Minute):
+		}
+		process.shutdown()
+		select {
+		case err := <-done:
+			if err != nil {
+				t.Fatal(err)
+			}
+		case <-time.After(3 * time.Second):
+			t.Fatal("Run did not return after shutdown")
+		}
+		if lifecycle.Err() == nil {
+			t.Fatal("the application context stayed open")
+		}
+		if err := process.Run(); err == nil {
+			t.Fatal("a process ran twice")
+		}
+	})
+}
+
+func TestSetupRejectsAMissingOrIncompleteRoot(t *testing.T) {
+	if _, err := Setup(nil); !errors.Is(err, ErrBootstrap) {
+		t.Fatalf("nil root = %v", err)
+	}
+	bare := gioc.NewModule("Bare").Global().Provide(gioc.ValueProvider("Bare", 1, true))
+	if _, err := Setup(bare); !errors.Is(err, ErrBootstrap) {
+		t.Fatalf("root without Register = %v", err)
+	}
+}
+
+func TestSetupReportsAFailedConstruction(t *testing.T) {
+	failure := errors.New("construction failed")
+	root := gioc.NewModule("Failing").Global().Import(Register(NewOptions().WithName("fixture"))).Provide(
+		gioc.FactoryProvider("Failing", gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (int, error) { return 0, failure }), true),
+	)
+	if _, err := Setup(root); !errors.Is(err, failure) {
+		t.Fatalf("setup = %v", err)
+	}
+}
+
+func resolve[T any](t *testing.T, token gioc.Token, modules ...*gioc.Module) (T, error) {
+	t.Helper()
+	root := gioc.NewModule("Root").Import(modules...)
+	container := gioc.NewContainer()
+	var zero T
+	if err := container.AddModules(root); err != nil {
+		return zero, err
+	}
+	if err := container.Run(); err != nil {
+		return zero, err
+	}
+	return gioc.Get[T](container, token, root)
+}
+
+func TestRegisterProvidesIdentityOnlyWhenSet(t *testing.T) {
+	name, err := resolve[string](t, react.ApplicationNameToken, Register(NewOptions().WithName("orders")))
+	if err != nil || name != "orders" {
+		t.Fatalf("name = %q, %v", name, err)
+	}
+	if _, err := resolve[*string](t, react.ApplicationIdToken, Register(NewOptions().WithName("orders"))); err == nil {
+		t.Fatal("an unset id was provided")
+	}
+	if _, err := resolve[*string](t, react.ApplicationTagToken, Register(NewOptions().WithName("orders"))); err == nil {
+		t.Fatal("an unset tag was provided")
+	}
+	options := NewOptions().WithName("orders").WithId("instance-1").WithTag("prod")
+	if id, err := resolve[*string](t, react.ApplicationIdToken, Register(options)); err != nil || *id != "instance-1" {
+		t.Fatalf("id = %v, %v", id, err)
+	}
+	if tag, err := resolve[*string](t, react.ApplicationTagToken, Register(options)); err != nil || *tag != "prod" {
+		t.Fatalf("tag = %v, %v", tag, err)
+	}
+}
+
+func TestRegisterFailsWithoutAName(t *testing.T) {
+	if _, err := resolve[string](t, react.ApplicationNameToken, Register(nil)); !errors.Is(err, ErrBootstrap) {
+		t.Fatalf("name = %v", err)
+	}
+}
+
+func TestRegisterDerivesTheContextFromTheParentAndHonorsTheHooksSwitch(t *testing.T) {
+	parent, cancel := context.WithCancel(t.Context())
+	module := Register(NewOptions().WithName("orders").WithContext(parent).WithShutdownHooks(false))
+	ctx, err := resolve[context.Context](t, react.ApplicationContextToken, module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the context did not follow its parent")
+	}
+	lifecycle, err := resolve[react.ILifecycle](t, react.ApplicationLifecycleToken, Register(NewOptions().WithName("orders").WithShutdownHooks(false)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ran := false
+	lifecycle.AddHook(func() { ran = true })
+	lifecycle.Shutdown()
+	if ran {
+		t.Fatal("a hook ran with hooks disabled")
+	}
+}
+
+func TestRegisterEndsTheContextOnTheConfiguredSignal(t *testing.T) {
+	module := Register(NewOptions().WithName("orders").WithInterruptionSignals(syscall.SIGUSR1))
+	ctx, err := resolve[context.Context](t, react.ApplicationContextToken, module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := syscall.Kill(os.Getpid(), syscall.SIGUSR1); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-ctx.Done():
+	case <-time.After(3 * time.Second):
+		t.Fatal("the configured signal did not end the context")
+	}
+}

@@ -2,6 +2,7 @@ package application
 
 import (
 	"context"
+	"slices"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -31,6 +32,9 @@ type BaseService struct {
 	Observability *observability.Service
 }
 
+// Bootstrap resolves the service's collaborators from injections and derives
+// its context from the application's. It runs once, while the container
+// builds the service.
 func (service *BaseService) Bootstrap(_ gioc.Token, injections gioc.Injections) {
 	injections.Require(BaseServiceInjections...)
 
@@ -53,6 +57,8 @@ type BaseConfigurableService[T any] struct {
 	Config T
 }
 
+// Bootstrap bootstraps the embedded BaseService, then resolves the service's
+// configuration under the config token.
 func (service *BaseConfigurableService[T]) Bootstrap(impl gioc.Token, config gioc.Token, injections gioc.Injections) {
 	service.BaseService.Bootstrap(impl, injections)
 	service.Config = gioc.MustResolve[T](config, injections)
@@ -60,5 +66,5 @@ func (service *BaseConfigurableService[T]) Bootstrap(impl gioc.Token, config gio
 
 // InjectFromBase appends BaseServiceInjections to tokens.
 func InjectFromBase(tokens ...gioc.Token) []gioc.Token {
-	return append(tokens, BaseServiceInjections...)
+	return slices.Concat(tokens, BaseServiceInjections)
 }

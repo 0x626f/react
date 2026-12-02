@@ -22,8 +22,8 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		gioc.NewModule("ReactIntegrationIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "pricing", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
-		application.ContextModule(application.ContextConfig{Parent: context.Background(), EnableShutDownHooks: true}),
+		gioc.NewModule("ReactIntegrationIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
+		application.Register(application.NewOptions().WithName("pricing")),
 		observability.Module(),
 	); err != nil {
 		t.Fatalf("add modules: %v", err)

@@ -23,10 +23,7 @@ func TestRmqIntegrationPublishConsume(t *testing.T) {
 	rawURL := requireRmqIntegrationURL(t)
 
 	config := moduleConfigFromURL(t, rawURL)
-	appModule := application.ContextModule(application.ContextConfig{
-		Parent:              context.Background(),
-		EnableShutDownHooks: true,
-	})
+	appModule := application.Register(application.NewOptions().WithName("test"))
 	configModule := gioc.NewModule("RmqTestConfig").Global().
 		Provide(
 			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
@@ -34,7 +31,7 @@ func TestRmqIntegrationPublishConsume(t *testing.T) {
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
@@ -106,10 +103,7 @@ func TestRmqIntegrationManualAck(t *testing.T) {
 	rawURL := requireRmqIntegrationURL(t)
 
 	config := moduleConfigFromURL(t, rawURL)
-	appModule := application.ContextModule(application.ContextConfig{
-		Parent:              context.Background(),
-		EnableShutDownHooks: true,
-	})
+	appModule := application.Register(application.NewOptions().WithName("test"))
 	configModule := gioc.NewModule("RmqManualAckTestConfig").Global().
 		Provide(
 			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
@@ -117,7 +111,7 @@ func TestRmqIntegrationManualAck(t *testing.T) {
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
@@ -201,10 +195,7 @@ func TestRmqIntegrationReconnectProducerAndConsumer(t *testing.T) {
 	config.RetryCount = 20
 	config.RetryDelay = react.Duration(100 * time.Millisecond)
 
-	appModule := application.ContextModule(application.ContextConfig{
-		Parent:              context.Background(),
-		EnableShutDownHooks: true,
-	})
+	appModule := application.Register(application.NewOptions().WithName("test"))
 	configModule := gioc.NewModule("RmqReconnectTestConfig").Global().
 		Provide(
 			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
@@ -212,7 +203,7 @@ func TestRmqIntegrationReconnectProducerAndConsumer(t *testing.T) {
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
@@ -302,10 +293,7 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 	config.RetryCount = 20
 	config.RetryDelay = react.Duration(100 * time.Millisecond)
 
-	appModule := application.ContextModule(application.ContextConfig{
-		Parent:              context.Background(),
-		EnableShutDownHooks: true,
-	})
+	appModule := application.Register(application.NewOptions().WithName("test"))
 	configModule := gioc.NewModule("RmqRepeatedCloseTestConfig").Global().
 		Provide(
 			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
@@ -313,7 +301,7 @@ func TestRmqIntegrationRepeatedConnectionClose(t *testing.T) {
 		)
 
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
+	if err := container.AddModules(configModule, appModule, observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), testRmqModule()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {
@@ -583,7 +571,7 @@ func TestRmqIntegrationConfirmedPublishDeadLettersAndProbe(t *testing.T) {
 			ProvideModuleConfig(config),
 		)
 	container := gioc.NewContainer()
-	if err := container.AddModules(configModule, application.ContextModule(application.ContextConfig{EnableShutDownHooks: true}), observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationNameToken, "test", true), gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Module()); err != nil {
+	if err := container.AddModules(configModule, application.Register(application.NewOptions().WithName("test")), observability.Module(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Module()); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
 	if err := container.Run(); err != nil {

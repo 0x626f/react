@@ -23,13 +23,12 @@ func leaseInstance(t *testing.T, url, id string, tag *string) *lease.Registry[st
 	identity := gioc.NewModule("LeaseInstance").Global().Provide(
 		ProvideConfig(&Config{URL: url}),
 		gioc.ValueProvider[react.ILogger](react.LoggerToken, author.New(author.Config{Level: author.NONE}), true),
-		gioc.ValueProvider(react.ApplicationNameToken, "token-ramp", true),
 		gioc.ValueProvider(react.ApplicationIdToken, &id, true),
 		gioc.ValueProvider(react.ApplicationTagToken, tag, true),
 	)
 	container := gioc.NewContainer()
-	lifetime := application.ContextModule(application.ContextConfig{EnableShutDownHooks: true})
-	if err := container.AddModules(identity, lifetime, observability.ServiceModule(), ForFeature(Leases), lease.Module(lease.Config[string]{Key: key})); err != nil {
+	lifetime := application.Register(application.NewOptions().WithName("token-ramp"))
+	if err := container.AddModules(identity, lifetime, observability.ServiceModule(), ForFeature(Leases), lease.Register(lease.NewOptions[string]().WithKey(key))); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

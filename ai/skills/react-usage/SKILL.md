@@ -64,15 +64,14 @@ Everything crosses boundaries through **tokens** (`gioc.Token`, a string).
   `ApplicationNameToken`, `ApplicationIdToken`, `ApplicationTagToken`,
   `ApplicationContextToken`, `ApplicationLifecycleToken`,
   `ApplicationConfigToken`, `LoggerToken`, `LoggerConfigToken`,
-  `ObservabilityServiceToken`, `RuntimeServiceToken`, `RuntimeSettingsToken`,
-  `ConfigurationToken`, `RuntimeStoreToken`, `LeaseStoreToken`,
+  `ObservabilityServiceToken`, `LeaseStoreToken`,
   `LeaseRegistryToken`, `PostgresDataSourceToken`, `PostgresPoolToken`,
   `RedisServiceToken`, `RmqServiceToken`.
 - Package tokens live in their package (`reactpostgres.ConfigToken`,
   `reactredis.ConfigToken`, `reactredis.StreamsServiceToken`,
   `reactrmq.ModuleConfigToken`, `reactrmq.ProducerServiceToken`, …).
 - Each react constructor exports its injection list
-  (`reactredis.ServiceInjections`, `runtime.SettingsInjections`, …). Read it to
+  (`reactredis.ServiceInjections`, `lease.RegistryInjections`, …). Read it to
   know which tokens a module needs before you add it.
 - A module that other modules resolve by token must be `Global()` or be
   imported by the module that needs it, and the provider must be **exported**
@@ -100,26 +99,26 @@ method on a resolved infrastructure value before checking it.
 
 ### a. Full application shell (preferred for services)
 
-`application.Create(application.Module(options), domainModules...)` builds the
-shell and the domain once; `Run` starts the registered process services and
-blocks until the context ends (`os.Interrupt` and `SIGTERM` by default).
+`application.Setup(root)` builds one root module once; `Run` blocks until the
+context ends (`os.Interrupt` and `SIGTERM` by default), then runs the shutdown
+hooks. It starts nothing: services start themselves from their constructors
+(section 6). The root module imports `application.Register` and the domain:
 
 ```go
-process, err := application.Create(
-	application.Module(application.Options{
-		Name:       "orders",
-		ID:         instanceID,         // react.ApplicationIdToken; enables leases
-		StoreToken: SettingsStoreToken, // any runtime.Store; memory without it
-		Imports: []*gioc.Module{
-			ConfigModule,                 // application.Register, section 5
-			observability.Module(),       // logger + per-consumer observability services
-			reactpostgres.ForRepositories( // section 7
-				reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository),
-			),
-		},
-	}),
+var Root = gioc.NewModule("Orders").Global().Import(
+	application.Register(application.NewOptions().
+		WithName("orders").
+		WithId(instanceID). // react.ApplicationIdToken; only provided when set
+		WithTag("prod")),   // react.ApplicationTagToken; the lease registry needs both
+	ConfigModule,           // config.Register, section 5
+	observability.Module(), // logger + per-consumer observability services
+	reactpostgres.ForRepositories( // section 7
+		reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository),
+	),
 	DomainModule,
 )
+
+process, err := application.Setup(Root)
 if err != nil {
 	log.Fatal(err)
 }
@@ -128,34 +127,42 @@ if err = process.Run(); err != nil {
 }
 ```
 
-The domain module is `Global()`, provides `react.ConfigurationToken` (a
-`runtime.Configuration`, section 6) and registers its components and process
-services from their constructors:
+An unset ID or tag is not provided, so a module that injects
+`react.ApplicationIdToken` (the lease registry, `observability.Module()`) fails
+composition naming it: call `WithId`, or project the ID from the configuration.
+
+The domain module is `Global()`, imports `runtime.Register` and registers its
+services from their constructors (section 6):
 
 ```go
-var DomainModule = gioc.NewModule("Orders").Global().Provide(
-	gioc.ValueProvider[runtime.Configuration](react.ConfigurationToken, &Settings{}, true),
-	gioc.FactoryProvider(OrdersServerToken, gioc.NewFactory(
-		gioc.Inject(react.RuntimeServiceToken),
-		gioc.Singleton,
-		func(values gioc.Injections) (*OrdersServer, error) {
-			server := &OrdersServer{}
-			services := gioc.MustResolve[*runtime.Service](react.RuntimeServiceToken, values)
-			return server, services.RegisterProcess(server) // server.Run(ctx) serves
-		},
-	), true),
-)
+var DomainModule = gioc.NewModule("Orders").Global().
+	Import(runtime.Register(nil)).
+	Provide(
+		runtime.ProvideConfigurationStore(OrdersSettingsStore), // required by runtime.Register
+		gioc.FactoryProvider(OrdersWorkerToken, gioc.NewFactory(
+			gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken),
+			gioc.Singleton,
+			func(values gioc.Injections) (*OrdersWorker, error) {
+				services := gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+				ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
+				worker := &OrdersWorker{settings: &Settings{BatchSize: 100}}
+				if err := services.Register(OrdersWorkerToken, worker, worker.settings); err != nil {
+					return nil, err
+				}
+				return worker, services.Start(OrdersWorkerToken, ctx)
+			},
+		), true),
+	)
 ```
 
-- `Create` fails when the shell or the domain is missing. A failed
-  construction still runs the shutdown hooks.
-- `RegisterProcess` must run during construction: after `Run` it is
-  `runtime.ErrStarted`.
+- `Setup` fails with `application.ErrBootstrap` when the root is missing or
+  does not import `Register`. A failed construction still runs the shutdown
+  hooks.
 - `Run` may be called once.
 
 ### b. Bare container (tools, tests, small workers)
 
-Add `application.ContextModule` and the modules you need, then wait on the
+Add `application.Register` and the modules you need, then wait on the
 lifecycle:
 
 ```go
@@ -164,10 +171,9 @@ err := container.AddModules(
 	gioc.NewModule("Config").Global().Provide(
 		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.INFO}, true),
 	),
-	application.ContextModule(application.ContextConfig{
-		Interruptions:       []os.Signal{os.Interrupt, syscall.SIGTERM},
-		EnableShutDownHooks: true,
-	}),
+	application.Register(application.NewOptions().
+		WithName("worker").
+		WithInterruptionSignals(os.Interrupt, syscall.SIGTERM)),
 	observability.LoggerModule(),
 )
 if err == nil {
@@ -187,122 +193,121 @@ Without `EnableShutDownHooks`, infrastructure is not closed on shutdown.
 
 ## 5. Configuration
 
-`application.Register[T](application.ConfigOptions[T]{…})` returns a global
-`Config[<T>]` module that loads `.env`, `.json`, `.yaml`/`.yml` and `.toml`
-files in order and provides `*T` under `react.ApplicationConfigToken` (or
-`Token`). `Providers` derive each module's own config from it:
+`config.Register(config.NewOptions[T]()…)` from
+`github.com/0x626f/react/application/config` returns a global `Config[<T>]`
+module. `T` implements `config.IConfig` (`Validate() error`) and is a struct or
+a pointer to one; use `Register[*AppConfig]` when `Validate` has a pointer
+receiver. The module provides a single `T` under `react.ApplicationConfigToken`
+(or `WithToken`). It validates the merged value once, before any token is
+published, and then runs the projections added with `WithProviders`. An empty,
+duplicate or root-colliding projection token fails composition.
 
 ```go
 type AppConfig struct {
-	Log      *observability.LoggerConfig `yaml:"log"`
-	Postgres *reactpostgres.Config       `yaml:"postgres"`
-	Redis    *reactredis.Config          `yaml:"redis"`
+	Log      *observability.LoggerConfig `json:"log"`
+	Postgres *reactpostgres.Config       `json:"postgres"`
+	Redis    *reactredis.Config          `json:"redis"`
 }
 
-func (config *AppConfig) Validate() error { … } // called automatically
+func (config *AppConfig) Validate() error { … } // config.IConfig; called once
 
-var ConfigModule = application.Register(application.ConfigOptions[AppConfig]{
-	Entries: []config.ConfigEntry{
-		{FilePath: ".env", Relative: true},
-		{FilePath: "config.yaml", Relative: true},
-	},
-	Providers: []application.ConfigProvider[AppConfig]{
-		{Token: react.LoggerConfigToken, Provider: func(config *AppConfig) (any, error) { return config.Log, nil }},
-		{Token: reactpostgres.ConfigToken, Provider: func(config *AppConfig) (any, error) { return config.Postgres, nil }},
-		{Token: reactredis.ConfigToken, Provider: func(config *AppConfig) (any, error) { return config.Redis, nil }},
-	},
-})
+var ConfigModule = config.Register(config.NewOptions[*AppConfig]().
+	WithSources(
+		config.Source(".env", true),
+		config.Source("config.yaml", true),
+	).
+	WithProviders(
+		config.Provider(react.LoggerConfigToken, func(config *AppConfig) (any, error) { return config.Log, nil }),
+		config.Provider(reactpostgres.ConfigToken, func(config *AppConfig) (any, error) { return config.Postgres, nil }),
+		config.Provider(reactredis.ConfigToken, func(config *AppConfig) (any, error) { return config.Redis, nil }),
+	))
 ```
 
-- `.env` files load into the process environment first; JSON/YAML/TOML files
-  then decode over it, so **files override the environment**. A missing `.env`
-  is skipped; a missing config file fails the container.
-- `Relative: true` resolves against the directory of the **source file that
-  calls `Register`**, not the working directory. Use it for files shipped
-  beside the code; use absolute or working-directory paths for deployment
-  files.
-- Infrastructure configs carry `env` tags (`POSTGRES_URL`, `POSTGRES_HOST`, …,
-  `REDIS_URL`, …, `RMQ_URL`, …; see `go doc` of each `Config`), lower-camel
-  JSON/YAML/TOML keys, and durations as text (`react.Duration`: `"30s"`).
-  Each takes either a `url` or the server fields, and its `Validate()` returns
-  a `*react.FieldError` that matches the package sentinel (`errors.Is(err,
-  reactpostgres.ErrConfig)`).
-- For a fixed value, provide the config directly instead:
-  `reactpostgres.ProvideConfig(&reactpostgres.Config{…})`,
-  `reactredis.ProvideConfig(…)`, `reactrmq.ProvideModuleConfig(…)`.
-- **Loading never leaves a nested config pointer nil**: environment decoding
-  allocates every pointer field, so `config.Postgres` is non-nil even when
-  nothing configures it, and the module then fails validation. To make
-  infrastructure optional, return a typed nil (`(*reactpostgres.Config)(nil)`)
-  from the provider when it isn't configured:
+- Listed dotenv files set process environment variables. Gota maps the resulting
+  environment to fields tagged `env`. JSON, YAML and TOML files then overlay the
+  configuration in source order; each is normalized to JSON and matched to
+  fields by `json` tag, and an unknown field, a duplicate key or a second
+  document fails the load. Missing dotenv files are skipped. `FileOnly`
+  uses just the structured files.
+- `config.Source(path, true)` resolves a relative path against the directory of
+  the running executable (not the Go file, and not `go run`'s temporary
+  directory). Unmarked relative paths use the working directory and absolute
+  paths are used as given. `Load` and `Into` take no base directory.
+- Infrastructure configs carry `env` tags (`POSTGRES_URL`, `REDIS_URL`,
+  `RMQ_URL` and others), lower-camel file keys and durations as strings
+  or integer nanoseconds (`react.Duration`). They take a URL or server fields. Their validators return
+  a `*react.FieldError` that matches the package sentinel through `errors.Is`.
+- Gota allocates nested struct pointers during environment decoding. For an
+  optional connection, check the connection settings in its provider and
+  return a typed nil when it is disabled. For fixed values, use
+  `reactpostgres.ProvideConfig`, `reactredis.ProvideConfig` or
+  `reactrmq.ProvideModuleConfig`.
+- Keep configuration values out of logs. URLs and passwords may carry
+  credentials.
 
-  ```go
-  {Token: reactpostgres.ConfigToken, Provider: func(config *AppConfig) (any, error) {
-  	if config.Postgres.URL == "" && config.Postgres.Host == "" {
-  		return (*reactpostgres.Config)(nil), nil // PostgreSQL disabled (section 3)
-  	}
-  	return config.Postgres, nil
-  }},
-  ```
-- Never log a config value: `URL` and password fields carry credentials, and
-  `rmq.ModuleConfig.URI()` includes them.
+## 6. Dynamic services and configuration (`application/runtime`)
 
-## 6. Domain settings and components (`application/runtime`)
-
-Managed settings are the editable, persisted part of the domain's
-configuration. The type provided under `react.ConfigurationToken` implements
-`runtime.Configuration`:
+`runtime.Register(runtime.NewOptions()...)` provides one
+`*runtime.ConfigurationService` (`runtime.ConfigurationServiceToken`; the runtime
+tokens live in `application/runtime`, not in `react`). A service
+that follows editable configuration implements `runtime.IDynamicService` and
+its configuration implements `config.IConfig`:
 
 ```go
 type Settings struct {
 	BatchSize int `json:"batchSize"`
 }
 
-func (settings *Settings) ServiceConfiguration() any { return settings }
-func (settings *Settings) ApplyServiceConfiguration(raw json.RawMessage) error {
-	decoder := json.NewDecoder(bytes.NewReader(raw))
-	decoder.DisallowUnknownFields() // the contract rejects unknown fields
-	return decoder.Decode(settings)
-}
-func (settings *Settings) ValidateUpdate() error {
+func (settings *Settings) Validate() error {
 	if settings.BatchSize <= 0 {
-		return fmt.Errorf("orders settings: batchSize must be positive: %w", runtime.ErrConfiguration)
+		return errors.New("orders settings: batchSize must be positive")
 	}
 	return nil
 }
-func (settings *Settings) With(raw json.RawMessage) (runtime.Configuration, error) {
-	candidate := *settings // keep dependencies, never mutate the receiver
-	return &candidate, candidate.ApplyServiceConfiguration(raw)
+
+func (worker *OrdersWorker) Start(ctx context.Context) error { return nil }
+func (worker *OrdersWorker) Stop(ctx context.Context) error  { return nil }
+
+// Update runs while the worker is stopped: true and nil when the new
+// configuration is in effect, otherwise false and the reason.
+func (worker *OrdersWorker) Update(ctx context.Context, value config.IConfig) (bool, error) {
+	settings, ok := value.(*Settings)
+	if !ok {
+		return false, errors.New("orders: unexpected configuration type")
+	}
+	worker.settings = settings
+	return true, nil
 }
 ```
 
-- Read the settings with `runtime.CurrentOf[*Settings](settings)` when a
-  component starts, never cache them across restarts.
-- Change them with `settings.Update(ctx, mergePatch)`: the patch is validated,
-  affected services stop, the document is saved and services start again. A
-  rejected change is never saved.
-- Persist them with any `runtime.Store` provided under `Options.StoreToken`
-  (for example a PostgreSQL repository). Implement `runtime.Initializer` when
-  the store may be empty before its first save. Without a store they live in
-  memory and reset on restart.
-- Optional interfaces add behavior: `ConfigurationPreflight`, `FileSettings`,
-  `SettingsSelector`, `ConfigurationBinder`, `ConfigurationRestorer`. Check
-  `go doc` before implementing one.
+In its constructor the service resolves its injections, registers itself with
+its initial configuration and the tokens of the services it depends on, and
+starts:
 
-`*runtime.Service` (`react.RuntimeServiceToken`) runs the domain's work. Register
-during construction; components start in registration order and stop in
-reverse, so register a component after the components it depends on:
-
-- `runtime.Add(services, component)`: a `runtime.Component[C]` (`Start`, `Stop`,
-  `Update(*C)`).
-- `services.Go(run)`: work from Start until Stop; an error fails the services.
-- `services.Every(interval, run)`: periodic work; its failures are its own.
-- `services.OnStart(start)`, `services.Hook(start, stop)`: preparation and
-  start/stop pairs.
-- `services.RegisterProcess(process)`: a `runtime.ProcessService` (`Run(ctx)`)
-  started by `Application.Run`, for example an HTTP server.
-- `services.Status()` reports `Stopped`/`Running`/`Failed` for health
-  endpoints; map errors to public codes with `Options.ErrorCodes`.
+- `services.Register(key, service, initial, dependencies...)`: `key` and the
+  dependencies are `gioc.Token`s. A dependency cycle fails with
+  `runtime.ErrCycle`. When the store holds a configuration for `key`, it is
+  applied through `Update` and replaces `initial`.
+- `services.Start(key, ctx)`: starts the dependencies that are not running,
+  dependencies first, then the service. `services.Stop(key, ctx)` stops the
+  running dependents first. Neither is automatic: `Process.Run` starts nothing.
+- `services.Update(key, value)`: validates `value`, stops the running
+  dependents (reverse dependency order) and the service, calls its `Update`,
+  saves with the store and starts them again. It returns `true, nil` when the
+  service was updated and saved, `true, err` when it was updated but the save
+  or a restart failed, and `false, err` otherwise (the services it stopped
+  start again). Updates, starts and stops run one at a time.
+- `services.Status(key)`: `runtime.Running`, `Stopped`, `Updating` or `Failed`,
+  for health endpoints. It never waits.
+- Configurations live in a `runtime.IConfigurationStore` (`Load(ctx, key)`,
+  `Save(ctx, key, value)`) that the parent module provides with
+  `runtime.ProvideConfigurationStore(store)`. There is no built-in store: composition fails
+  without one. `Load` returns `nil, nil` when nothing is stored.
+- `WithServiceStartDuration`, `WithServiceStopDuration` and
+  `WithServiceUpdateDuration` bound each call; zero leaves the parent context's
+  deadline. The runtime maps no errors to codes.
+- A service's `Start`, `Stop` and `Update` must not call the
+  `ConfigurationService`: the calls are serialized and would wait for themselves.
 
 ## 7. Services and repositories
 
@@ -384,11 +389,12 @@ deployment before processing starts. Read `outbox/README.md` before using it.
 
 ### Leases, cipher, observability
 
-- `lease.Module(lease.Config[S]{Key: …})` gives a `*lease.Registry[S]`
-  (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
-  (`reactredis.ForFeature(reactredis.Leases)` across instances,
-  `lease.MemoryStore` for one). Without `Options.ID` the registry is nil and
-  guards nothing.
+- `lease.Register(lease.NewOptions[S]().WithKey(…))` gives a
+  `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
+  (`reactredis.ForFeature(reactredis.Leases)`; there is no built-in store).
+  Without `WithId` and `WithTag` composition fails naming the missing
+  token; with a nil store the registry is nil and guards nothing. `Release`,
+  `Retain` and `Close` return store failures.
 - `cipher.Module()` resolves a new, unconfigured `*cipher.CipherService` per
   consumer: call `SetAlgorithm(ctx, cipher.AES256GCM)` and `SetKey(ctx, key)`
   (32 bytes) before `Encrypt`/`Decrypt`. Keys come from a secret source, never
@@ -414,7 +420,9 @@ deployment before processing starts. Read `outbox/README.md` before using it.
 - Unit tests build a small graph with `gioc.ValueProvider` fakes under react's
   tokens, or construct components directly. Leave infrastructure configs nil
   so nothing dials a network.
-- `runtime.MemoryStore` and `lease.MemoryStore` replace persistent stores.
+- Provide small map-backed fakes: a `lease.ILeaseStore` under
+  `react.LeaseStoreToken` and a `runtime.IConfigurationStore` through
+  `runtime.ProvideConfigurationStore`.
 - Integration tests against real PostgreSQL, Redis or RabbitMQ are gated by an
   environment variable (for example `<PROJECT>_POSTGRES_TEST_URL`) and skip,
   naming it, when it is absent.
@@ -426,7 +434,7 @@ deployment before processing starts. Read `outbox/README.md` before using it.
 - [ ] Modules resolved by token are `Global()` or imported where needed, and
       their providers are exported.
 - [ ] Nil infrastructure is handled wherever it is resolved.
-- [ ] Config file paths resolve as intended (`Relative` is source-relative).
+- [ ] Config file paths resolve as intended (`Source(path, true)` is executable-relative).
 - [ ] No credentials, keys or full config values in logs, errors or fixtures.
 - [ ] Shutdown hooks are enabled; resources aren't closed twice.
 - [ ] `go build ./...`, `go vet ./...` and `go test ./...` pass.
