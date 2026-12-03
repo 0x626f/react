@@ -16,7 +16,7 @@ func TestServiceProbesAndLogsAFailedConnection(t *testing.T) {
 	server := miniredis.RunT(t)
 	host, port, _ := strings.Cut(server.Addr(), ":")
 	number, _ := strconv.Atoi(port)
-	container, err := build(t, &Config{Host: host, Port: uint16(number)}, &recordingLogger{}, Module())
+	container, err := build(t, &Config{Host: host, Port: uint16(number)}, &recordingLogger{}, Register(nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -31,7 +31,7 @@ func TestServiceProbesAndLogsAFailedConnection(t *testing.T) {
 	}
 
 	logger := &recordingLogger{}
-	if _, err = build(t, &Config{Host: "127.0.0.1", Port: 1, Password: "top-secret", ConnectTimeout: react.Duration(time.Second)}, logger, Module()); err == nil {
+	if _, err = build(t, &Config{Host: "127.0.0.1", Port: 1, Password: "top-secret", ConnectTimeout: react.Duration(time.Second)}, logger, Register(nil)); err == nil {
 		t.Fatal("an unreachable server was accepted")
 	}
 	logged := logger.logged()

@@ -19,7 +19,7 @@ func Setup(root *gioc.Module) (*Process, error) {
 		return nil, fmt.Errorf("%w: the root module is required", ErrBootstrap)
 	}
 	capture, shutdown := captureLifecycle()
-	module := gioc.NewModule("ApplicationProcess").Import(capture, root)
+	module := gioc.NewModule("ApplicationProcessModule").Import(capture, root)
 	container := gioc.NewContainer()
 	fail := func(err error) (*Process, error) {
 		return nil, errors.Join(err, shutdown())
@@ -62,7 +62,7 @@ func (process *Process) Shutdown() error {
 // returned shutdown reports the hooks' panics as an error.
 func captureLifecycle() (*gioc.Module, func() error) {
 	var lifecycle *Lifecycle
-	module := gioc.NewModule("ApplicationLifecycleCapture").Global().Provide(
+	module := gioc.NewModule("ApplicationLifecycleCaptureModule").Global().Provide(
 		gioc.FactoryProvider("ApplicationLifecycleCapture", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
 			values.Require(react.ApplicationLifecycleToken)
 			lifecycle = gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values)

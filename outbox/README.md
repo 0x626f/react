@@ -21,7 +21,7 @@ outbox/
 ├── outbox.delivery.go          delivery of one record, settlement, backoff
 ├── outbox.digest.go            Digest over RFC 8785 canonical JSON
 ├── outbox.message.id.go        JoinMessageId, DeriveMessageId
-├── outbox.module.go            ModuleToken, Register
+├── outbox.module.go            Register
 ├── outbox.run.go               Start, Stop, claim and purge loops, owners
 ├── outbox.service.go           Service: Append, Replay, Update
 ├── outbox.tokens.go            tokens and Provide* helpers
@@ -42,7 +42,7 @@ under its own token and resolved against its interface:
 
 ```go
 func DocumentsModule() *gioc.Module {
-	return gioc.NewModule("Documents").Import(
+	return gioc.NewModule("DocumentsModule").Import(
 		ConfigurationModule(), StorageModule(), DeliveryModule(),
 		outbox.Register[DocumentTx](),
 	)
@@ -50,7 +50,7 @@ func DocumentsModule() *gioc.Module {
 
 func StorageModule() *gioc.Module {
 	// Global: gioc does not show a module's own providers to the modules it imports.
-	return gioc.NewModule("DocumentStorage").Global().Provide(
+	return gioc.NewModule("DocumentStorageModule").Global().Provide(
 		outbox.ProvideStore[DocumentTx](NewOutboxStore()),
 	)
 }
@@ -428,7 +428,7 @@ const DocumentsConfigToken gioc.Token = "DocumentsConfig"
 
 // ConfigurationModule projects the initial configs under the packages' tokens.
 func ConfigurationModule() *gioc.Module {
-	return config.Register(config.NewOptions[*DocumentsConfig]().
+	return config.Register(config.Options[*DocumentsConfig]().
 		WithToken(DocumentsConfigToken).
 		WithSources(config.Source("documents.yaml", true)).
 		WithProviders(
@@ -440,7 +440,7 @@ func ConfigurationModule() *gioc.Module {
 // StorageModule is global, so the registrations see its providers.
 func StorageModule() *gioc.Module {
 	injections := gioc.Inject(react.PostgresPoolToken)
-	return gioc.NewModule("DocumentStorage").Global().Provide(
+	return gioc.NewModule("DocumentStorageModule").Global().Provide(
 		gioc.FactoryProvider(outbox.StoreToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (outbox.IStore[DocumentTx], error) {
 			values.Require(injections...)
 			return NewOutboxStore(gioc.MustResolve[*pgxpool.Pool](react.PostgresPoolToken, values)), nil
@@ -454,14 +454,14 @@ func StorageModule() *gioc.Module {
 
 // DeliveryModule provides the sink, which injects the producer it publishes through.
 func DeliveryModule() *gioc.Module {
-	return gioc.NewModule("DocumentDelivery").Global().Provide(
+	return gioc.NewModule("DocumentDeliveryModule").Global().Provide(
 		gioc.FactoryProvider(outbox.SinkToken, gioc.NewFactory(gioc.Inject(ReportProducerToken), gioc.Singleton, NewDocumentSink), true),
 	)
 }
 
 // DocumentsModule imports each registration once.
 func DocumentsModule(broker *gioc.Module) *gioc.Module {
-	return gioc.NewModule("Documents").Import(
+	return gioc.NewModule("DocumentsModule").Import(
 		ConfigurationModule(), StorageModule(), DeliveryModule(), broker,
 		outbox.Register[DocumentTx](),
 		inbox.Register[DocumentTx](),

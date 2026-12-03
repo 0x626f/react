@@ -399,9 +399,6 @@ func TestRegisterFailsCompositionWhenAnEndpointCannotStart(t *testing.T) {
 func TestRegisterAcceptsOnlyOneRegistrationPerContainer(t *testing.T) {
 	first := offline(Options().WithProducers(Producer("A", nil, newReportProducer)))
 	second := offline(Options().WithProducers(Producer("B", nil, newReportProducer)))
-	if first.Token() != ModuleToken {
-		t.Fatalf("module token = %q, want %q", first.Token(), ModuleToken)
-	}
 	if _, _, err := compose(t, fakeBroker(t, &fakeChannel{}), first, second); !errors.Is(err, gioc.ErrDuplicateModule) {
 		t.Fatalf("two registrations composed: %v", err)
 	}

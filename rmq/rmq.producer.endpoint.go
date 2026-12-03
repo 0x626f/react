@@ -7,7 +7,7 @@ import (
 	"strconv"
 	"sync"
 
-	"github.com/0x626f/react/internal/nilvalue"
+	"github.com/0x626f/react"
 )
 
 // producerEndpoint declares the topology of one producer, or of the producers
@@ -48,7 +48,7 @@ func (endpoint *producerEndpoint) startLocked(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if slices.ContainsFunc(providers, func(producer IProducer) bool { return nilvalue.Is(producer) }) {
+	if slices.ContainsFunc(providers, func(producer IProducer) bool { return react.IsNil(producer) }) {
 		return fmt.Errorf("%w: nil producer", ErrEndpoint)
 	}
 	owners := make([]string, len(providers))

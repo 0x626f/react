@@ -3,7 +3,6 @@ package rmq
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"net"
 	neturl "net/url"
 	"strconv"
@@ -13,10 +12,6 @@ import (
 	"github.com/0x626f/react"
 	"github.com/rabbitmq/amqp091-go"
 )
-
-// ErrConfig rejects an invalid RabbitMQ configuration; the error is a
-// *react.FieldError naming the field.
-var ErrConfig = errors.New("rmq: invalid configuration")
 
 // ModuleConfigToken resolves the *ModuleConfig; a nil config means the
 // application runs without RabbitMQ.

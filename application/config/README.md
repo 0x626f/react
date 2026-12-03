@@ -2,7 +2,7 @@
 
 Package `github.com/0x626f/react/application/config` loads typed startup
 configuration and exposes it to GIOC. `T` implements `IConfig`
-(`Validate() error`) and is a struct or a pointer to one. `Register(NewOptions[T]()…)`
+(`Validate() error`) and is a struct or a pointer to one. `Register(Options[T]()…)`
 creates a global config module. During composition, it decodes one `T`,
 validates the merged value once, and only then makes it available under
 `react.ApplicationConfigToken` or the `WithToken` token. Projections added with
@@ -86,7 +86,7 @@ func (config *ProcessConfig) Validate() error {
 }
 
 func processConfig() *gioc.Module {
-	return config.Register(config.NewOptions[*ProcessConfig]().
+	return config.Register(config.Options[*ProcessConfig]().
 		WithSources(
 			config.Source(".env", true),
 			config.Source("reports.yaml", true),
@@ -157,7 +157,7 @@ func loadReports() (*ProcessConfig, error) {
 ## Upgrade configuration wiring
 
 Replace `application.Register` and `application.ConfigOptions` with
-`config.Register` and the `config.NewOptions[T]()` builder. Make `T` implement
+`config.Register` and the `config.Options[T]()` builder. Make `T` implement
 `IConfig` and register the pointer type when `Validate` has a pointer receiver
 (`Register[*AppConfig]`); projection functions then take that `T`. Move
 `Entries` into `WithSources(config.Source(path, relative)…)` and projections

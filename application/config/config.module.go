@@ -15,12 +15,12 @@ import (
 // validates it once and only then provides it, and every projection, under its
 // token. An unsupported T, an empty, duplicate or root-colliding projection
 // token, or a validation error fails composition. Nil options register the
-// defaults of NewOptions.
+// defaults of Options.
 //
 // The module provides T itself: Register[*AppConfig] provides an *AppConfig.
-func Register[T IConfig](options *Options[T]) *gioc.Module {
+func Register[T IConfig](options *RegisterOptions[T]) *gioc.Module {
 	if options == nil {
-		options = NewOptions[T]()
+		options = Options[T]()
 	}
 	token := cmp.Or(options.token, react.ApplicationConfigToken)
 	resources := slices.Clone(options.resources)
@@ -30,7 +30,7 @@ func Register[T IConfig](options *Options[T]) *gioc.Module {
 	if kind.Kind() == reflect.Pointer {
 		structKind = kind.Elem()
 	}
-	module := gioc.NewModule("Config[" + cmp.Or(structKind.Name(), kind.String()) + ":" + string(token) + "]").Global()
+	module := gioc.NewModule("ConfigModule[" + cmp.Or(structKind.Name(), kind.String()) + ":" + string(token) + "]").Global()
 
 	setup := checkType(kind, structKind)
 	projections := make([]Projection[T], 0, len(options.projections))

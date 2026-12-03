@@ -101,7 +101,9 @@ func TestConsumerRetriesAtOnceThroughACountedCopy(t *testing.T) {
 func TestConsumerDrainsAndPublishesAfterTheApplicationContextEnds(t *testing.T) {
 	signal, raise := context.WithCancel(context.Background())
 	defer raise()
-	service := integrationBroker(t, func(options *application.Options) *application.Options { return options.WithContext(signal) })
+	service := integrationBroker(t, func(options *application.RegisterOptions) *application.RegisterOptions {
+		return options.WithContext(signal)
+	})
 	queue, reports := uniqueName("react-drain"), uniqueName("react-drain-reports")
 	deleteLater(t, service, []string{queue, reports}, nil)
 	if err := service.Declare(t.Context(), "reports", Topology{Queues: Queues(NewQueue(reports).SetDurable(true))}); err != nil {
@@ -148,7 +150,7 @@ func TestConsumerDrainsAndPublishesAfterTheApplicationContextEnds(t *testing.T) 
 func TestServiceEndsWithTheApplicationWhenShutdownHooksAreDisabled(t *testing.T) {
 	signal, raise := context.WithCancel(context.Background())
 	defer raise()
-	service := integrationBroker(t, func(options *application.Options) *application.Options {
+	service := integrationBroker(t, func(options *application.RegisterOptions) *application.RegisterOptions {
 		return options.WithContext(signal).WithShutdownHooks(false)
 	})
 	if err := service.Ctx.Err(); err != nil {

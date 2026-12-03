@@ -13,23 +13,3 @@ var StreamsServiceInjections = []gioc.Token{
 	react.ApplicationLifecycleToken,
 	react.LoggerToken,
 }
-
-// Streams enables the lifecycle-owned Redis Streams worker hub.
-var Streams = Feature{
-	name: "streams",
-	providers: func() []gioc.IProvider {
-		return []gioc.IProvider{streamsServiceProvider()}
-	},
-}
-
-func streamsServiceProvider() gioc.IProvider {
-	return gioc.FactoryProvider(
-		StreamsServiceToken,
-		gioc.NewFactory(
-			StreamsServiceInjections,
-			gioc.Singleton,
-			NewStreamsService,
-		),
-		true,
-	)
-}

@@ -6,6 +6,8 @@ package postgres
 
 import (
 	"context"
+	"errors"
+	"fmt"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
@@ -55,13 +57,17 @@ func NewDataSource(injections gioc.Injections) (*pgxext.DataSource, error) {
 	return dataSource, nil
 }
 
-// Module provides the data source and its pool. Each call builds a new module.
-func Module() *gioc.Module {
-	return ForRepositories()
-}
-
-// ForRepositories provides the data source, its pool and the repositories.
-func ForRepositories(repositories ...RepositoryConstructor) *gioc.Module {
+// Register builds a global module that provides the data source
+// (DataSourceToken), its pool (PoolToken) and the repositories of the options.
+// Each call builds a new module. Composition fails with ErrInvalid for a
+// repository built without a token or constructor and for a token registered
+// twice. Nil options are the defaults of Options().
+func Register(options *RegisterOptions) *gioc.Module {
+	if options == nil {
+		options = Options()
+	}
+	var failure error
+	tokens := map[gioc.Token]struct{}{}
 	providers := []gioc.IProvider{
 		gioc.FactoryProvider(DataSourceToken, gioc.NewFactory(DataSourceInjections, gioc.Singleton, NewDataSource), true),
 		gioc.FactoryProvider(PoolToken, gioc.NewFactory(gioc.Inject(DataSourceToken), gioc.Singleton, func(injections gioc.Injections) (*pgxpool.Pool, error) {
@@ -71,27 +77,50 @@ func ForRepositories(repositories ...RepositoryConstructor) *gioc.Module {
 			return nil, nil
 		}), true),
 	}
-	for _, repository := range repositories {
+	for _, repository := range options.repositories {
+		if repository.provider == nil {
+			failure = errors.Join(failure, fmt.Errorf("%w: a repository needs a token and a constructor", ErrInvalid))
+			continue
+		}
+		if _, seen := tokens[repository.token]; seen {
+			failure = errors.Join(failure, fmt.Errorf("%w: repository token %q is registered twice", ErrInvalid, repository.token))
+			continue
+		}
+		tokens[repository.token] = struct{}{}
 		providers = append(providers, repository.provider)
 	}
-	return gioc.NewModule("PostgresModule").Global().Provide(providers...)
+	module := gioc.NewModule("PostgresModule").Global()
+	if failure != nil {
+		return module.Provide(gioc.FactoryProvider(gioc.Token("PostgresRegistration"), gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (any, error) {
+			return nil, failure
+		}), false))
+	}
+	return module.Provide(providers...)
 }
 
-// RepositoryConstructor declares a repository provided with the module.
+// RepositoryConstructor declares a repository provided with the module. Create
+// it with Repository or WithRepository.
 type RepositoryConstructor struct {
-	Token    gioc.Token
+	token    gioc.Token
 	provider gioc.IProvider
 }
 
 // WithRepository declares a repository built once (singleton) by factory from
-// the given injections, for example DataSourceToken and the logger.
+// the given injections, for example DataSourceToken and the logger. A missing
+// token or factory fails Register.
 func WithRepository[T any](token gioc.Token, factory func(gioc.Injections) (T, error), injections ...gioc.Token) RepositoryConstructor {
-	return RepositoryConstructor{Token: token, provider: gioc.FactoryProvider(token, gioc.NewFactory(injections, gioc.Singleton, factory), true)}
+	if token == "" || factory == nil {
+		return RepositoryConstructor{token: token}
+	}
+	return RepositoryConstructor{token: token, provider: gioc.FactoryProvider(token, gioc.NewFactory(injections, gioc.Singleton, factory), true)}
 }
 
 // Repository declares a repository built over the data source. Without
-// PostgreSQL it resolves nil.
+// PostgreSQL it resolves nil. A missing token or constructor fails Register.
 func Repository[T any](token gioc.Token, constructor func(*pgxext.DataSource) *T) RepositoryConstructor {
+	if constructor == nil {
+		return RepositoryConstructor{token: token}
+	}
 	return WithRepository(token, func(injections gioc.Injections) (*T, error) {
 		dataSource, _ := gioc.Resolve[*pgxext.DataSource](DataSourceToken, injections)
 		if dataSource == nil {

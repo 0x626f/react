@@ -18,16 +18,16 @@ import (
 // (react.ApplicationLifecycleToken), the name, and the instance ID and tag when
 // set. An unset ID or tag provides no token, so a module that injects it fails
 // composition naming it. A missing name fails composition. Nil options are the
-// defaults of NewOptions. Dynamic services come from runtime.Register.
-func Register(options *Options) *gioc.Module {
+// defaults of Options. Dynamic services come from runtime.Register.
+func Register(options *RegisterOptions) *gioc.Module {
 	if options == nil {
-		options = NewOptions()
+		options = Options()
 	}
 	signals := slices.Clone(options.signals)
 	if len(signals) == 0 {
 		signals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 	}
-	module := gioc.NewModule("Application[" + options.name + "]").Global().
+	module := gioc.NewModule("ApplicationModule[" + options.name + "]").Global().
 		Import(contextModule(options.parent, signals, !options.noShutdownHooks))
 	if options.name == "" {
 		return module.Provide(gioc.FactoryProvider(react.ApplicationNameToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (string, error) {
@@ -56,7 +56,7 @@ func contextModule(parent context.Context, interruptions []os.Signal, shutdownHo
 	if parent == nil {
 		parent = context.Background()
 	}
-	return gioc.NewModule("ApplicationContext").Global().Provide(
+	return gioc.NewModule("ApplicationContextModule").Global().Provide(
 		gioc.FactoryProvider(react.ApplicationLifecycleToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (*Lifecycle, error) {
 			ctx, cancel, stop := interruptible(parent, interruptions)
 			return newLifecycle(ctx, cancel, stop, shutdownHooks), nil

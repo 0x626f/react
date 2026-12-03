@@ -60,12 +60,12 @@ func TestRegisterLoadsValidatesAndDerives(t *testing.T) {
 	t.Cleanup(func() { executable = previous })
 
 	portToken := "PricingPort"
-	module := Register(NewOptions[*pricingConfig]().
+	module := Register(Options[*pricingConfig]().
 		WithSources(Source("application.yaml", true)).
 		WithProviders(Provider(portToken, func(loaded *pricingConfig) (any, error) {
 			return &portConfig{Port: loaded.Port}, nil
 		})))
-	if module.Token() != "Config[pricingConfig:ApplicationConfig]" {
+	if module.Token() != "ConfigModule[pricingConfig:ApplicationConfig]" {
 		t.Fatalf("module %q", module.Token())
 	}
 	container, err := run(t, module)
@@ -85,7 +85,7 @@ func TestRegisterLoadsValidatesAndDerives(t *testing.T) {
 func TestRegisterProvidesAValueTypeAndValidatesIt(t *testing.T) {
 	directory := t.TempDir()
 	writeSource(t, directory, "value.yaml", "port: 7001")
-	container, err := run(t, Register(NewOptions[valueConfig]().WithSources(Source(filepath.Join(directory, "value.yaml"), false))))
+	container, err := run(t, Register(Options[valueConfig]().WithSources(Source(filepath.Join(directory, "value.yaml"), false))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -93,16 +93,16 @@ func TestRegisterProvidesAValueTypeAndValidatesIt(t *testing.T) {
 	if err != nil || loaded.Port != 7001 {
 		t.Fatalf("loaded %+v: %v", loaded, err)
 	}
-	if _, err := run(t, Register(NewOptions[valueConfig]().WithFileOnly(true))); err == nil {
+	if _, err := run(t, Register(Options[valueConfig]().WithFileOnly(true))); err == nil {
 		t.Fatal("an invalid value configuration was accepted")
 	}
 }
 
 func TestRegisterRejectsATypeThatIsNotAStruct(t *testing.T) {
-	if _, err := run(t, Register(NewOptions[intConfig]())); !errors.Is(err, ErrType) {
+	if _, err := run(t, Register(Options[intConfig]())); !errors.Is(err, ErrType) {
 		t.Fatalf("int error = %v; want %v", err, ErrType)
 	}
-	if _, err := run(t, Register(NewOptions[*intConfig]())); !errors.Is(err, ErrType) {
+	if _, err := run(t, Register(Options[*intConfig]())); !errors.Is(err, ErrType) {
 		t.Fatalf("pointer to int error = %v; want %v", err, ErrType)
 	}
 }
@@ -112,7 +112,7 @@ type intConfig int
 func (intConfig) Validate() error { return nil }
 
 func TestRegisterFailsTheContainerOnAnInvalidConfig(t *testing.T) {
-	module := Register(NewOptions[*pricingConfig]().
+	module := Register(Options[*pricingConfig]().
 		WithToken("Pricing").
 		WithProviders(Provider("MustNotRun", func(*pricingConfig) (any, error) {
 			t.Fatal("projection ran before successful validation")
@@ -130,19 +130,19 @@ func TestRegisterEnvironmentOnlyAndFileOnly(t *testing.T) {
 	writeSource(t, base, "app.yaml", "name: file\nport: 9000")
 	tests := []struct {
 		name     string
-		options  *Options[*settings]
+		options  *RegisterOptions[*settings]
 		fileOnly bool
 		label    string
 		port     int
 	}{
 		{
 			name:    "dotenv overlays environment",
-			options: NewOptions[*settings]().WithSources(Source(filepath.Join(base, "app.env"), false)),
+			options: Options[*settings]().WithSources(Source(filepath.Join(base, "app.env"), false)),
 			label:   "environment", port: 7000,
 		},
 		{
 			name: "file only ignores env sources",
-			options: NewOptions[*settings]().WithFileOnly(true).WithSources(
+			options: Options[*settings]().WithFileOnly(true).WithSources(
 				Source(filepath.Join(base, "app.env"), false),
 				Source(filepath.Join(base, "app.yaml"), false),
 			),
@@ -173,7 +173,7 @@ func TestRegisterPreservesTypedNilProjectionsAndUsesOneValidatedRoot(t *testing.
 	const rootToken = "App"
 	calls := 0
 	var projected *optionalConfig
-	module := Register(NewOptions[*optionalConfig]().
+	module := Register(Options[*optionalConfig]().
 		WithToken(rootToken).
 		WithFileOnly(true).
 		WithProviders(Provider(derivedToken, func(config *optionalConfig) (any, error) {
@@ -224,7 +224,7 @@ func TestRegisterRejectsInvalidProvidersNamingTheToken(t *testing.T) {
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			options := NewOptions[*pricingConfig]().
+			options := Options[*pricingConfig]().
 				WithSources(Source(filepath.Join(t.TempDir(), "missing.yaml"), false)).
 				WithProviders(test.providers...)
 			_, err := run(t, Register(options))
@@ -242,7 +242,7 @@ func TestRegisterResolvesUnmarkedPathsFromTheWorkingDirectory(t *testing.T) {
 	base := t.TempDir()
 	writeSource(t, base, "pricing.yaml", "name: pricing\nport: 9000")
 	t.Chdir(base)
-	container, err := run(t, Register(NewOptions[*pricingConfig]().WithSources(Source("pricing.yaml", false))))
+	container, err := run(t, Register(Options[*pricingConfig]().WithSources(Source("pricing.yaml", false))))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -254,7 +254,7 @@ func TestRegisterResolvesUnmarkedPathsFromTheWorkingDirectory(t *testing.T) {
 
 func TestRegisterPropagatesProjectionErrors(t *testing.T) {
 	want := errors.New("projection failed")
-	module := Register(NewOptions[*settings]().
+	module := Register(Options[*settings]().
 		WithFileOnly(true).
 		WithProviders(Provider("Projection", func(*settings) (any, error) { return nil, want })))
 	if _, err := run(t, module); !errors.Is(err, want) {
@@ -263,7 +263,7 @@ func TestRegisterPropagatesProjectionErrors(t *testing.T) {
 }
 
 func TestRegisterCopiesTheSpecWhenItIsCalled(t *testing.T) {
-	options := NewOptions[*settings]().WithFileOnly(true).WithToken("First")
+	options := Options[*settings]().WithFileOnly(true).WithToken("First")
 	module := Register(options)
 	options.WithToken("Second").WithProviders(Provider("Late", func(*settings) (any, error) { return nil, nil }))
 	container, err := run(t, module)
@@ -290,7 +290,7 @@ func TestRegisterWithoutASpecUsesTheDefaults(t *testing.T) {
 }
 
 func TestTwoConfigurationsOfOneTypeComposeUnderDifferentTokens(t *testing.T) {
-	both := gioc.NewModule("Both").Import(Register(NewOptions[*optionalConfig]().WithToken("Primary")), Register(NewOptions[*optionalConfig]().WithToken("Replica")))
+	both := gioc.NewModule("Both").Import(Register(Options[*optionalConfig]().WithToken("Primary")), Register(Options[*optionalConfig]().WithToken("Replica")))
 	if _, err := run(t, both); err != nil {
 		t.Fatal(err)
 	}

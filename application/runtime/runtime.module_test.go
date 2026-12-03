@@ -27,7 +27,7 @@ func storage(store IConfigurationStore) *gioc.Module {
 
 func TestRegisterProvidesTheConfigurationService(t *testing.T) {
 	store := &mapStore{}
-	container, root, err := compose(t, storage(store), Register(NewOptions().
+	container, root, err := compose(t, storage(store), Register(Options().
 		WithServiceStartDuration(time.Second).
 		WithServiceStopDuration(2*time.Second).
 		WithServiceUpdateDuration(3*time.Second)))
@@ -49,7 +49,7 @@ func TestRegisterProvidesTheConfigurationService(t *testing.T) {
 func TestRegisterUsesTheNamedToken(t *testing.T) {
 	store := &mapStore{}
 	_ = store.Save(t.Context(), "A", &testConfig{Value: 4})
-	container, root, err := compose(t, storage(store), Register(NewOptions().WithToken("Custom")))
+	container, root, err := compose(t, storage(store), Register(Options().WithToken("Custom")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,14 +73,14 @@ func TestRegisterRequiresAStore(t *testing.T) {
 }
 
 func TestRegisterRejectsNegativeDurations(t *testing.T) {
-	_, _, err := compose(t, storage(&mapStore{}), Register(NewOptions().WithServiceStopDuration(-time.Second)))
+	_, _, err := compose(t, storage(&mapStore{}), Register(Options().WithServiceStopDuration(-time.Second)))
 	if !errors.Is(err, ErrInvalid) {
 		t.Fatalf("composition = %v", err)
 	}
 }
 
 func TestTwoServicesCanBeRegisteredUnderDifferentTokens(t *testing.T) {
-	container, root, err := compose(t, storage(&mapStore{}), Register(NewOptions().WithToken("Primary")), Register(NewOptions().WithToken("Replica")))
+	container, root, err := compose(t, storage(&mapStore{}), Register(Options().WithToken("Primary")), Register(Options().WithToken("Replica")))
 	if err != nil {
 		t.Fatal(err)
 	}

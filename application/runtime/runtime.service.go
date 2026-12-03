@@ -9,8 +9,8 @@ import (
 	"time"
 
 	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/config"
-	"github.com/0x626f/react/internal/nilvalue"
 )
 
 // ConfigurationService manages services that follow editable configuration.
@@ -51,7 +51,7 @@ type entry struct {
 // before Register returns, and that configuration replaces initial. The
 // service is registered stopped; call Start to run it.
 func (service *ConfigurationService) Register(key gioc.Token, dynamic IDynamicService, initial config.IConfig, dependencies ...gioc.Token) error {
-	if key == "" || nilvalue.Is(dynamic) || nilvalue.Is(initial) || slices.Contains(dependencies, "") {
+	if key == "" || react.IsNil(dynamic) || react.IsNil(initial) || slices.Contains(dependencies, "") {
 		return fmt.Errorf("%w: key, service and configuration are required", ErrInvalid)
 	}
 	if err := initial.Validate(); err != nil {
@@ -76,7 +76,7 @@ func (service *ConfigurationService) Register(key gioc.Token, dynamic IDynamicSe
 	if err != nil {
 		return fmt.Errorf("runtime: load %s: %w", key, err)
 	}
-	if !nilvalue.Is(stored) {
+	if !react.IsNil(stored) {
 		if err = stored.Validate(); err != nil {
 			return fmt.Errorf("runtime: stored configuration of %s: %w", key, err)
 		}
@@ -104,7 +104,7 @@ func (service *ConfigurationService) Register(key gioc.Token, dynamic IDynamicSe
 // stopped start again, except the dependents of a service that failed to stop:
 // they stay stopped, because what they depend on is not running.
 func (service *ConfigurationService) Update(key gioc.Token, value config.IConfig) (bool, error) {
-	if nilvalue.Is(value) {
+	if react.IsNil(value) {
 		return false, fmt.Errorf("%w: configuration is required", ErrInvalid)
 	}
 	if err := value.Validate(); err != nil {

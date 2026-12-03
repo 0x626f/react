@@ -9,16 +9,6 @@ import (
 	"github.com/rabbitmq/amqp091-go"
 )
 
-var (
-	// ErrUnroutable reports a confirmed publication the broker could not route
-	// to any queue; it was returned, not delivered.
-	ErrUnroutable = errors.New("rmq: publication was not routed to a queue")
-	// ErrNacked reports a confirmed publication the broker refused.
-	ErrNacked = errors.New("rmq: publication was not confirmed by the broker")
-	// ErrConfirmUnsupported reports a channel without publisher confirms.
-	ErrConfirmUnsupported = errors.New("rmq: channel does not support publisher confirms")
-)
-
 // confirmingChannel is the part of *amqp091.Channel confirmed publishing uses.
 type confirmingChannel interface {
 	IChannel

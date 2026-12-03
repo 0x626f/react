@@ -19,7 +19,7 @@ func container(t *testing.T, config *Config, logger react.ILogger, modules ...*g
 		gioc.ValueProvider(react.LoggerToken, logger, true),
 	)
 	built := gioc.NewContainer()
-	if err := built.AddModules(append([]*gioc.Module{values, application.Register(application.NewOptions().WithName("test"))}, modules...)...); err != nil {
+	if err := built.AddModules(append([]*gioc.Module{values, application.Register(application.Options().WithName("test"))}, modules...)...); err != nil {
 		t.Fatal(err)
 	}
 	if err := built.Run(); err != nil {
@@ -31,7 +31,7 @@ func container(t *testing.T, config *Config, logger react.ILogger, modules ...*g
 func TestWithoutConfigTheApplicationRunsWithoutPostgres(t *testing.T) {
 	type repository struct{}
 	token := "PostgresTestRepository"
-	built := container(t, nil, &recordingLogger{}, ForRepositories(Repository(token, func(*pgxext.DataSource) *repository { return &repository{} })))
+	built := container(t, nil, &recordingLogger{}, Register(Options().WithRepositories(Repository(token, func(*pgxext.DataSource) *repository { return &repository{} }))))
 	dataSource, err := gioc.Get[*pgxext.DataSource](built, DataSourceToken)
 	if err != nil || dataSource != nil {
 		t.Fatalf("data source %v: %v", dataSource, err)
@@ -43,8 +43,8 @@ func TestWithoutConfigTheApplicationRunsWithoutPostgres(t *testing.T) {
 	if value, err := gioc.Get[*repository](built, token); err != nil || value != nil {
 		t.Fatalf("repository %v: %v", value, err)
 	}
-	if Module() == Module() {
-		t.Fatal("Module returned a shared module")
+	if Register(nil) == Register(nil) {
+		t.Fatal("Register returned a shared module")
 	}
 }
 
@@ -53,7 +53,7 @@ func TestAFailedConnectionIsLoggedWithoutCredentials(t *testing.T) {
 	config := &Config{Host: "127.0.0.1", Port: 1, Database: "app", User: "app", Password: "top-secret", SSLMode: "disable", ConnectTimeout: react.Duration(time.Second)}
 	values := gioc.NewModule("PostgresTestConfig").Global().Provide(ProvideConfig(config), gioc.ValueProvider[react.ILogger](react.LoggerToken, logger, true))
 	built := gioc.NewContainer()
-	if err := built.AddModules(values, application.Register(application.NewOptions().WithName("test")), Module()); err != nil {
+	if err := built.AddModules(values, application.Register(application.Options().WithName("test")), Register(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if err := built.Run(); err == nil {

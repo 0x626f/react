@@ -6,7 +6,6 @@ package observability
 
 import (
 	"context"
-	"errors"
 	"strconv"
 	"sync"
 	"time"
@@ -14,16 +13,6 @@ import (
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
-)
-
-var (
-	// ErrNoLogger reports a Service whose logger was never set.
-	ErrNoLogger = errors.New("observability: logger is not set")
-	// ErrLoggerSet rejects setting the logger of a Service a second time.
-	ErrLoggerSet = errors.New("observability: logger is already set")
-	// ErrUnsupportedLogger rejects a logger that cannot write JSON records:
-	// the service writes through an *author.Logger only.
-	ErrUnsupportedLogger = errors.New("observability: logger must be an *author.Logger")
 )
 
 // JsonLogRecord is one JSON record of the service's logger.

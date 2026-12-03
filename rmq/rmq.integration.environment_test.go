@@ -29,10 +29,10 @@ func requireRmqIntegrationURL(t testing.TB) string {
 // integrationBroker builds a *Service against RMQ_TEST_URL. configure adjusts
 // the application options, for example WithContext(parent) so that
 // cancelling parent acts as a signal.
-func integrationBroker(t *testing.T, configure ...func(*application.Options) *application.Options) *Service {
+func integrationBroker(t *testing.T, configure ...func(*application.RegisterOptions) *application.RegisterOptions) *Service {
 	t.Helper()
 	config := moduleConfigFromURL(t, requireRmqIntegrationURL(t))
-	options := application.NewOptions().WithName("test")
+	options := application.Options().WithName("test")
 	for _, apply := range configure {
 		options = apply(options)
 	}

@@ -32,7 +32,8 @@ Use **lowercase, dot-qualified** filenames that state what the file is responsib
 for:
 
 ```text
-<module>.types.go                 interfaces, enums, constants, sentinel errors, shared contracts
+<module>.types.go                 interfaces, enums, constants, shared contracts
+<module>.errors.go                sentinel errors (every exported ErrXxx of the package)
 <module>.config.go                configuration types, defaults, validation
 <module>.<noun>.go                a domain noun and its methods (block, receipt, order, wallet …)
 <module>.entity.go                canonical persisted entities (services with storage)
@@ -288,8 +289,9 @@ violation, the same as a misplaced import.
 
 ## 5. Types and public APIs
 
-- Put package-wide interfaces, enums, config contracts, criteria, sentinel errors,
-  event envelopes and constants in `<module>.types.go` when the package has one.
+- Put package-wide interfaces, enums, config contracts, criteria, event envelopes
+  and constants in `<module>.types.go` when the package has one. Sentinel errors
+  never go there: they live in `<module>.errors.go` (section 6).
 - **`context.Context` comes first** for anything that blocks, does I/O, waits or
   crosses a boundary. Pass the caller's context through. Don't add parallel `Foo`
   and `FooContext` methods.
@@ -331,6 +333,13 @@ violation, the same as a misplaced import.
 
 - Stable errors are `ErrName` values with a lowercase, package-prefixed message and
   no terminal punctuation: `errors.New("wallet: not found")`.
+- **Every package-level sentinel error is declared in `<module>.errors.go`**, not in
+  `types.go`, `config.go`, a service or a transport file. Group them in one `var`
+  block, each with a doc comment saying when it is returned. Error *types*
+  (`TerminalError`, `ConflictError`) stay beside the code that owns them.
+  Unexported sentinels used by one file may stay in that file. A package with a
+  qualified prefix uses it (`evm.errors.go`). Moving a sentinel between files of
+  one package changes no public name, so do it without a deprecation.
 - Wrap with context and `%w`: `fmt.Errorf("wallet repository: create wallet:
   %w", err)`. Use `%v` only to deliberately hide a nested identity.
 - Validate and normalize external input **once, near the boundary**, before any

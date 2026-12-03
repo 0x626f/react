@@ -191,10 +191,10 @@ func newStreamsIntegrationService(
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		application.Register(application.NewOptions().WithName("test")),
+		application.Register(application.Options().WithName("test")),
 		observability.Module(),
 		gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
-		ForFeature(Streams),
+		Register(Options().WithStreams(true)),
 	); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}

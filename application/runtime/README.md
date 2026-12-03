@@ -24,13 +24,13 @@ provides it under `runtime.ConfigurationStoreToken`. The runtime has no built-in
 store; composition fails when it is missing or nil.
 
 ```go
-runtime.Register(runtime.NewOptions().
+runtime.Register(runtime.Options().
 	WithServiceStartDuration(10 * time.Second). // optional: zero means no deadline
 	WithServiceStopDuration(10 * time.Second).
 	WithServiceUpdateDuration(5 * time.Second))
 ```
 
-`runtime.Register(nil)` registers the defaults of `runtime.NewOptions()`: the service is provided as
+`runtime.Register(nil)` registers the defaults of `runtime.Options()`: the service is provided as
 `runtime.ConfigurationServiceToken`, the store comes from
 `runtime.ConfigurationStoreToken`, and no call has a deadline. A zero duration leaves the parent context as it is, so
 the caller decides; the runtime maps no errors to codes. The parent context is

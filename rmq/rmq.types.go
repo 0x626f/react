@@ -2,7 +2,6 @@ package rmq
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"maps"
 	"math"
@@ -266,26 +265,6 @@ func MultiBind(bindings ...[]*Binding) (result []*Binding) {
 	}
 	return
 }
-
-var (
-	// ErrTopology rejects an invalid topology: an unnamed resource, a route to
-	// a resource the topology does not declare, or a descriptor declared twice
-	// with different properties.
-	ErrTopology = errors.New("rmq: invalid topology")
-	// ErrTopologyConflict reports a resource that two owners declared with
-	// different properties. The error names both owners.
-	ErrTopologyConflict = errors.New("rmq: topology conflict")
-	// ErrTopologyNotReady reports a publication to a registered exchange while
-	// the registry is not applied on the current connection. It is retryable.
-	ErrTopologyNotReady = errors.New("rmq: topology is not ready")
-	// ErrPolicy rejects an invalid ConsumerPolicy.
-	ErrPolicy = errors.New("rmq: invalid consumer policy")
-	// ErrEndpoint rejects an invalid endpoint registration or an endpoint that
-	// cannot start, such as two consumers of one queue in a source.
-	ErrEndpoint = errors.New("rmq: invalid endpoint")
-	// ErrPublication rejects a publication without a Routing.
-	ErrPublication = errors.New("rmq: invalid publication")
-)
 
 const (
 	// RetryCountHeader carries the number of retries a message has had. The

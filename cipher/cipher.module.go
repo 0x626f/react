@@ -9,7 +9,7 @@ var (
 
 // Module exposes a new configurable CipherService for every resolution.
 func Module() *gioc.Module {
-	return gioc.NewModule("Cipher").
+	return gioc.NewModule("CipherModule").
 		Provide(
 			cipherServiceProvider(),
 		)

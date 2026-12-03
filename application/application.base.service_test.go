@@ -26,7 +26,7 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 		return service, nil
 	}), true))
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, Register(NewOptions().WithName("pricing")), observability.ServiceModule(), fixture); err != nil {
+	if err := container.AddModules(values, Register(Options().WithName("pricing")), observability.ServiceModule(), fixture); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

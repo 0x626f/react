@@ -11,7 +11,6 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
-	"github.com/0x626f/react/internal/nilvalue"
 )
 
 // Registry holds this instance's leases. A nil Registry guards nothing: every
@@ -50,19 +49,19 @@ type hold[S comparable] struct {
 }
 
 // RegistryInjections are the dependencies of a Registry: its ILeaseStore and
-// Options, and the application's name, instance ID and tag. Every one is
+// RegisterOptions, and the application's name, instance ID and tag. Every one is
 // required: an application that sets no ID or tag, so provides neither token,
 // fails composition naming the missing one.
 var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
 
 // NewRegistry builds the registry of this application instance. Invalid
-// Options fail with ErrOptions, and a store that is not an ILeaseStore fails,
+// RegisterOptions fail with ErrOptions, and a store that is not an ILeaseStore fails,
 // before anything else is checked. An empty instance ID or a nil store
 // (react.LeaseStoreToken resolves nil) then gives a nil Registry, which guards
 // nothing.
 func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error) {
 	injections.Require(RegistryInjections...)
-	configured := gioc.MustResolve[*Options[S]](react.LeaseConfigToken, injections)
+	configured := gioc.MustResolve[*RegisterOptions[S]](react.LeaseConfigToken, injections)
 	service := gioc.MustResolve[string](react.ApplicationNameToken, injections)
 	options, err := configured.resolved()
 	if err == nil && service == "" {
@@ -76,7 +75,7 @@ func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error)
 		return nil, err
 	}
 	var store ILeaseStore
-	if !nilvalue.Is(stored) {
+	if !react.IsNil(stored) {
 		var ok bool
 		if store, ok = stored.(ILeaseStore); !ok {
 			return nil, fmt.Errorf("%w: %s provides %T, not an ILeaseStore", ErrOptions, react.LeaseStoreToken, stored)

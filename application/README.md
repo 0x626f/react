@@ -30,8 +30,8 @@ import (
 )
 
 func root(imports ...*gioc.Module) *gioc.Module {
-	return gioc.NewModule("Reports").Global().
-		Import(application.Register(application.NewOptions().WithName("reports"))).
+	return gioc.NewModule("ReportsModule").Global().
+		Import(application.Register(application.Options().WithName("reports"))).
 		Import(imports...).
 		Import(runtime.Register(nil)).
 		Provide(workerProvider) // newWorker registers and starts the service
@@ -52,7 +52,7 @@ to the module that imports `runtime.Register`: the runtime keeps service
 configuration in that `runtime.IConfigurationStore` and has no built-in store.
 
 By default, `os.Interrupt` and `SIGTERM` cancel the application context.
-`NewOptions().WithInterruptionSignals(...)` can select other signals. After the
+`Options().WithInterruptionSignals(...)` can select other signals. After the
 first signal, default handling returns, so a second one ends the process even
 while shutdown hooks hang. `Run` blocks until
 the context ends, then runs the shutdown hooks. Stop services before that, for
@@ -84,7 +84,7 @@ import (
 )
 
 func runCommand(ctx context.Context, execute func(context.Context, react.ILifecycle) error) error {
-	module := application.Register(application.NewOptions().
+	module := application.Register(application.Options().
 		WithName("reports-command").
 		WithContext(ctx))
 	container := gioc.NewContainer()

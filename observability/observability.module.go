@@ -8,7 +8,7 @@ import (
 // Module provides the application logger (LoggerModule, configured by
 // react.LoggerConfigToken) and the observability services (ServiceModule).
 func Module() *gioc.Module {
-	return gioc.NewModule("Observability").Global().Import(LoggerModule(), ServiceModule())
+	return gioc.NewModule("ObservabilityModule").Global().Import(LoggerModule(), ServiceModule())
 }
 
 // ServiceModule provides a new *Service, without a logger, for every
@@ -16,7 +16,7 @@ func Module() *gioc.Module {
 // react.ApplicationNameToken, react.ApplicationIdToken and
 // react.ApplicationTagToken (the application shell does).
 func ServiceModule() *gioc.Module {
-	return gioc.NewModule("ObservabilityService").Global().Provide(
+	return gioc.NewModule("ObservabilityServiceModule").Global().Provide(
 		gioc.FactoryProvider(react.ObservabilityServiceToken, gioc.NewFactory(ServiceInjections, gioc.Prototype, NewService), true),
 	)
 }

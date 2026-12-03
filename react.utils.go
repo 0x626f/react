@@ -1,11 +1,10 @@
-// Package nilvalue tells nil interface values from nil pointers inside them.
-package nilvalue
+package react
 
 import "reflect"
 
-// Is reports whether value is nil or holds a nil pointer, map, slice, function
+// IsNil reports whether value is nil or holds a nil pointer, map, slice, function
 // or channel.
-func Is(value any) bool {
+func IsNil(value any) bool {
 	if value == nil {
 		return true
 	}

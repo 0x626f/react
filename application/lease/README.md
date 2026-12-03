@@ -34,15 +34,15 @@ import (
 )
 
 func leaseRoot(instanceID string, leaseStore *gioc.Module) *gioc.Module {
-	registry := lease.Register(lease.NewOptions[string]().
+	registry := lease.Register(lease.Options[string]().
 		WithKey(func(partition string) (string, error) {
 			if partition == "" {
 				return "", errors.New("reports: partition is required")
 			}
 			return "reports:lease:" + partition, nil
 		}))
-	return gioc.NewModule("Reports").Global().Import(
-		application.Register(application.NewOptions().WithName("reports").WithId(instanceID).WithTag("prod")),
+	return gioc.NewModule("ReportsModule").Global().Import(
+		application.Register(application.Options().WithName("reports").WithId(instanceID).WithTag("prod")),
 		leaseStore, // your module: provides react.LeaseStoreToken
 		registry,
 	)
@@ -52,7 +52,7 @@ func leaseRoot(instanceID string, leaseStore *gioc.Module) *gioc.Module {
 Build the returned root with `application.Setup`. Resolve the registry by
 declaring `react.LeaseRegistryToken` in the consumer's injection list.
 
-Options: `WithKey` is required; `WithTTL`, `WithRefresh` and `WithCallTimeout`
+The options: `WithKey` is required; `WithTTL`, `WithRefresh` and `WithCallTimeout`
 default to `DefaultTTL`, `DefaultRefresh` and `DefaultCallTimeout`, and
 `WithClock` defaults to `time.Now`. The refresh interval must be shorter than the
 TTL, and durations must not be negative. Invalid options fail composition with

@@ -28,7 +28,7 @@ func Logger(config author.Config) gioc.IProvider {
 // LoggerModule provides the application logger (react.LoggerToken) at the
 // level of the *LoggerConfig resolved by react.LoggerConfigToken.
 func LoggerModule() *gioc.Module {
-	module := gioc.NewModule("Logger").Global()
+	module := gioc.NewModule("LoggerModule").Global()
 
 	return module.
 		Provide(

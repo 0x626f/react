@@ -82,7 +82,7 @@ func compose(parts fixtureParts) (*fixture, error) {
 	built := &fixture{store: store}
 	logger := author.New(author.Config{Level: author.FATAL})
 	root := gioc.NewModule("InboxTest").Global().
-		Import(application.Register(application.NewOptions().WithName("inbox-test")), runtime.Register(nil)).
+		Import(application.Register(application.Options().WithName("inbox-test")), runtime.Register(nil)).
 		Provide(
 			runtime.ProvideConfigurationStore(&fakeConfigurationStore{}),
 			gioc.ValueProvider(react.LoggerToken, react.ILogger(logger), true),

@@ -13,7 +13,6 @@ import (
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/config"
 	"github.com/0x626f/react/application/runtime"
-	"github.com/0x626f/react/internal/nilvalue"
 )
 
 // Service makes a consumer's handling of a message happen at most once
@@ -48,7 +47,7 @@ type inboxRun struct {
 func newInboxService[Tx any](values gioc.Injections) (*Service[Tx], error) {
 	values.Require(ServiceInjections...)
 	store, err := gioc.Resolve[IStore[Tx]](StoreToken, values)
-	if err != nil || nilvalue.Is(store) {
+	if err != nil || react.IsNil(store) {
 		return nil, fmt.Errorf("%w: no IStore under %s", ErrInvalid, StoreToken)
 	}
 	initial, err := gioc.Resolve[*Config](ConfigToken, values)
@@ -63,7 +62,7 @@ func newInboxService[Tx any](values gioc.Injections) (*Service[Tx], error) {
 		return nil, fmt.Errorf("%w: no runtime service under %s", ErrInvalid, runtime.ConfigurationServiceToken)
 	}
 	logger, err := gioc.Resolve[react.ILogger](react.LoggerToken, values)
-	if err != nil || nilvalue.Is(logger) {
+	if err != nil || react.IsNil(logger) {
 		return nil, fmt.Errorf("%w: no logger under %s", ErrInvalid, react.LoggerToken)
 	}
 	service := &Service[Tx]{

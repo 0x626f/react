@@ -2,11 +2,7 @@ package inbox
 
 import "github.com/0x626f/gioc"
 
-// ModuleToken is the token of the module Register builds. A container holds
-// one registration: gioc rejects a second module with this token.
-const ModuleToken = gioc.Token("Inbox")
-
-// Register builds the global module ModuleToken. It provides the
+// Register builds the global module. It provides the
 // *Service[Tx] under ServiceToken, exported. It takes no options:
 // the consumer provides the IStore[Tx] and the initial *Config under
 // their tokens, from global modules, and the application registers
@@ -21,7 +17,7 @@ const ModuleToken = gioc.Token("Inbox")
 // dynamic service that depends on ServiceToken, so it stops before the
 // inbox and starts after it.
 func Register[Tx any]() *gioc.Module {
-	return gioc.NewModule(ModuleToken).Global().Provide(
+	return gioc.NewModule("InboxModule").Global().Provide(
 		gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, newInboxService[Tx]), true),
 	)
 }

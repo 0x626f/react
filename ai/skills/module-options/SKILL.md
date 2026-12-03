@@ -118,7 +118,7 @@ module := rmq.Register(rmq.Options().WithConsumers(...)).Import(settingsModule)
   otherwise need a different shape for every property.
 - Register (or the providers it builds) validates and fails **composition**:
   return a module whose one provider returns an error wrapping the package's
-  sentinel (`ErrInvalid`, `ErrEndpoint`, `ErrBootstrap`), as `application`
+  sentinel (`ErrInvalid`, `ErrEndpoint`, `ErrBootstrap`, declared in `<module>.errors.go`), as `application`
   does for a missing name. Collect every problem with `errors.Join`.
 - Never panic, never log and continue, never fall back silently for a value the
   caller set. A negative duration, an empty token, a nil constructor or a
@@ -128,10 +128,19 @@ module := rmq.Register(rmq.Options().WithConsumers(...)).Import(settingsModule)
 
 ## 5. Module identity
 
-- The module token is a constant or derived from an option (`"Runtime[" +
-  token + "]"`). When the package allows one registration per container, export
-  the token constant (`rmq.ModuleToken`) and say that a second registration is
-  rejected as a duplicate module.
+- **A module's name is `<Subject>Module`** (`ApplicationModule`, `RedisModule`,
+  `RmqConnectionModule`, `OrdersModule`), the subject in PascalCase. A name
+  derived from an option keeps the suffix before the bracket
+  (`"RuntimeModule[" + token + "]"`). Never a bare subject (`"Runtime"`) or another
+  suffix. This covers every `gioc.NewModule` call, including private helper
+  modules, examples and tests' fixtures that are meant as examples.
+- The module name is a string literal (or built from an option:
+  `"RuntimeModule[" + token + "]"`) written in the `gioc.NewModule` call inside
+  Register. **Never keep it in a variable or constant, and never export it** as
+  a `ModuleToken` or any other token: a module name identifies the module to
+  gioc, it is not a value other code injects, and a shared name becomes public
+  API. When the package allows one registration per container, say in the
+  Register doc that a second registration is rejected as a duplicate module.
 - Token constants for provided values live in `<module>.tokens.go` or
   `<module>.types.go`, exported, following the existing `…Token` names.
 - Providers that other modules inject are exported (`exportable` true);
@@ -179,6 +188,7 @@ chain, never a struct literal.
 
 ## 9. Checklist
 
+- [ ] The module is named `<Subject>Module`, and its name is a literal in the `gioc.NewModule` call, never a variable or an export.
 - [ ] One exported function returns the module: `Register(*RegisterOptions)`.
 - [ ] `RegisterOptions` has private fields; `Options()` and `With…` return `*RegisterOptions`.
 - [ ] The zero value is the documented default; defaults are listed on `Options()`.

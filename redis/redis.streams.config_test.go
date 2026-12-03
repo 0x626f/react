@@ -59,10 +59,7 @@ func TestStreamsConsumerConfigUsesServiceDefaults(t *testing.T) {
 	}
 }
 
-func TestStreamsFeatureDeclaresDedicatedDependencies(t *testing.T) {
-	if Streams.Name() != "streams" {
-		t.Fatalf("feature name = %q, want streams", Streams.Name())
-	}
+func TestStreamsServiceDeclaresDedicatedDependencies(t *testing.T) {
 	for _, token := range []gioc.Token{
 		ServiceToken,
 		StreamsConfigToken,

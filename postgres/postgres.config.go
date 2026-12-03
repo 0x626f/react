@@ -1,7 +1,6 @@
 package postgres
 
 import (
-	"errors"
 	"net"
 	"net/url"
 	"strconv"
@@ -11,10 +10,6 @@ import (
 	"github.com/0x626f/pgxext"
 	"github.com/0x626f/react"
 )
-
-// ErrConfig rejects an invalid PostgreSQL configuration; the error is a
-// *react.FieldError naming the field.
-var ErrConfig = errors.New("postgres: invalid configuration")
 
 // ConfigToken resolves the *Config; a nil config means the application runs
 // without PostgreSQL.

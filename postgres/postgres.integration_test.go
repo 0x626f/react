@@ -16,11 +16,11 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	rawURL := requirePostgresIntegrationURL(t)
 	type integrationRepository struct{ dataSource *pgxext.DataSource }
 	repositoryToken := "PostgresIntegrationRepository"
-	postgresModule := ForRepositories(
+	postgresModule := Register(Options().WithRepositories(
 		Repository(repositoryToken, func(dataSource *pgxext.DataSource) *integrationRepository {
 			return &integrationRepository{dataSource: dataSource}
 		}),
-	)
+	))
 	configModule := gioc.NewModule("PostgresIntegrationConfig").Global().Provide(
 		ProvideConfig(&Config{URL: rawURL, MaxConnections: 2}),
 		gioc.ValueProvider[react.ILogger](react.LoggerToken, &recordingLogger{}, true),
@@ -28,7 +28,7 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		application.Register(application.NewOptions().WithName("test")),
+		application.Register(application.Options().WithName("test")),
 		postgresModule,
 	); err != nil {
 		t.Fatalf("add modules: %v", err)

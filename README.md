@@ -69,7 +69,7 @@ import (
 func main() {
     container := gioc.NewContainer()
 
-    configModule := gioc.NewModule("Config").Global().Provide(
+    configModule := gioc.NewModule("ConfigModule").Global().Provide(
         gioc.ValueProvider(
             react.LoggerConfigToken,
             &observability.LoggerConfig{Level: author.INFO},
@@ -77,7 +77,7 @@ func main() {
         ),
     )
 
-    appModule := application.Register(application.NewOptions().
+    appModule := application.Register(application.Options().
         WithName("example").
         WithContext(context.Background()).
         WithInterruptionSignals(os.Interrupt, syscall.SIGTERM))
@@ -99,7 +99,7 @@ func main() {
 
 ## Config Module
 
-`config.Register(config.NewOptions[T]().WithSources(…))` loads and validates a typed
+`config.Register(config.Options[T]().WithSources(…))` loads and validates a typed
 process config (`T` implements `config.IConfig`). `WithProviders` projects
 values for the GIOC graph. The
 [configuration guide](application/config/README.md) covers source precedence,
@@ -139,9 +139,9 @@ func cacheValue(service *reactredis.Service) error {
 
 func modules() []*gioc.Module {
     return []*gioc.Module{
-        application.Register(application.NewOptions().WithName("cache")),
+        application.Register(application.Options().WithName("cache")),
         observability.LoggerModule(),
-        reactredis.Module(), // or reactredis.ForFeature(reactredis.Streams)
+        reactredis.Register(nil), // or reactredis.Register(reactredis.Options().WithStreams(true))
     }
 }
 ```
@@ -160,19 +160,19 @@ Redis.
 ### Redis Streams Feature
 
 Redis Streams is opt-in. Provide both configurations and select the feature;
-`StreamsServiceToken` is not registered by the base `redis.Module()`.
+`StreamsServiceToken` is not registered unless `Options().WithStreams(true)` is set.
 
 ```go
 streamsConfig := reactredis.DefaultStreamsConfig()
 streamsConfig.WorkerCount = 8
 streamsConfig.ChannelSize = 128
 
-configModule := gioc.NewModule("RedisConfig").Global().Provide(
+configModule := gioc.NewModule("RedisConfigModule").Global().Provide(
     reactredis.ProvideConfig(&reactredis.Config{URL: "redis://localhost:6379/0"}),
     reactredis.ProvideStreamsConfig(&streamsConfig),
 )
 
-redisModule := reactredis.ForFeature(reactredis.Streams)
+redisModule := reactredis.Register(reactredis.Options().WithStreams(true))
 ```
 
 Publish JSON values and consume them through a bounded manual-acknowledgement
@@ -311,7 +311,7 @@ the application runs without RabbitMQ, and an endpoint cannot be composed.
 
 See the [RabbitMQ guide](rmq/README.md) for the full reference.
 
-`rmq.Register(rmq.Options()...)` builds `RmqModule` (`rmq.ModuleToken`), a
+`rmq.Register(rmq.Options()...)` builds `RmqModule`, a
 non-global module of consumers and producers and the package's only entry
 point; a container holds one, and it brings the shared connection. Import `runtime.Register` too: each endpoint registers with the `runtime.ConfigurationService` when GIOC
 constructs it, depends on the tokens of its injection list and starts at once,
@@ -363,7 +363,7 @@ broker := rmq.Register(rmq.Options().
 - `Service.Consume(ctx, queue, policy)` is the subscription underneath: a stream
   that survives reconnects; on stop, intake ends before the channel closes.
 - **Breaking:** `rmq.Module()` is removed: `rmq.Register` is the only entry point and
-  brings the shared connection; `Options.Name` and `Options.Imports` are gone (call `Import` on the result),
+  brings the shared connection; `RegisterOptions.Name` and `RegisterOptions.Imports` are gone (call `Import` on the result),
   options are built with `rmq.Options()` and `With…` methods, and the module is
   always `RmqModule`, one per container. The legacy `ConsumerService`, `ProducerService`,
   `ConsumerConfig`, `IncomeMessage` and their tokens are removed; use endpoints.
@@ -377,6 +377,13 @@ broker := rmq.Register(rmq.Options().
   or `]`.
   `outbox/rmq` is removed: deliver outbox records from an `ISink` that
   calls one of your producers.
+- **Breaking:** every gioc module is named `<Subject>Module` (for example `Outbox` is now `OutboxModule`, `Runtime[token]` is `RuntimeModule[token]`). The exported `outbox.ModuleToken`, `inbox.ModuleToken` and `rmq.ModuleToken` are removed: a module name is not a token.
+- **Breaking:** the options of `application`, `application/runtime`, `application/config`
+  and `application/lease` follow the same shape as `rmq`: the type is `RegisterOptions` (was
+  `Options`) and the builder is `Options()` (was `NewOptions()`). `redis.ForFeature`,
+  `redis.Module` and `redis.Streams` are replaced by `redis.Register(redis.Options().WithStreams(true))`;
+  `postgres.ForRepositories` and `postgres.Module` by
+  `postgres.Register(postgres.Options().WithRepositories(…))`. `nilvalue.Is` is now `react.IsNil`.
 
 ## PostgreSQL Example
 
@@ -399,11 +406,11 @@ func NewUsersRepository(ds *pgxext.DataSource) *UsersRepository {
     return &UsersRepository{ds: ds}
 }
 
-var PostgresModule = reactpostgres.ForRepositories(
+var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithRepositories(
     reactpostgres.Repository(UsersRepositoryToken, NewUsersRepository),
     // or with any injections:
     // reactpostgres.WithRepository(token, NewOrders, reactpostgres.DataSourceToken, react.LoggerToken),
-)
+))
 ```
 
 Provide `reactpostgres.ConfigToken` with a `*postgres.Config` (and `react.LoggerToken`)
@@ -548,7 +555,7 @@ services the runtime manages. React ships contracts and services only. The consu
 and [inbox/README.md](inbox/README.md).
 
 ```go
-module := gioc.NewModule("Documents").Import(
+module := gioc.NewModule("DocumentsModule").Import(
     outbox.Register[DocumentTx](),
     inbox.Register[DocumentTx](),
 ).Provide(
@@ -573,92 +580,103 @@ github.com/0x626f/react
 ├── application/
 │   ├── config/
 │   │   ├── config.decode.go  # decoding policy for JSON, YAML and TOML
+│   │   ├── config.errors.go  # ErrProvider, ErrDuplicate, ErrType, ErrFormat, ErrDecode
 │   │   ├── config.loader.go  # Load, Into, DecodeFile
 │   │   ├── config.module.go  # Register
-│   │   ├── config.options.go  # Options, NewOptions and its With methods
-│   │   └── config.types.go  # IConfig, Projection, Provider, Resource, Source, ErrProvider, ErrDuplicate, ErrType, ErrFormat, ErrDecode
+│   │   ├── config.options.go  # RegisterOptions, Options and its With methods
+│   │   └── config.types.go  # IConfig, Projection, Provider, Resource, Source
 │   ├── lease/
+│   │   ├── lease.errors.go  # ErrOptions, ErrUnavailable
 │   │   ├── lease.module.go  # Register
-│   │   ├── lease.options.go  # Options, NewOptions and its With methods
+│   │   ├── lease.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry
-│   │   └── lease.types.go  # defaults, ErrOptions, ErrUnavailable, Holder, ILeaseStore, ConflictError
+│   │   └── lease.types.go  # defaults, Holder, ILeaseStore, ConflictError
 │   ├── runtime/
+│   │   ├── runtime.errors.go  # ErrInvalid, ErrCycle, ErrUnknown, ErrRejected
 │   │   ├── runtime.module.go  # Register
-│   │   ├── runtime.options.go  # Options
+│   │   ├── runtime.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── runtime.service.go  # ConfigurationService
 │   │   ├── runtime.tokens.go  # ConfigurationServiceToken, ConfigurationStoreToken, ProvideConfigurationStore
-│   │   └── runtime.types.go  # IDynamicService, IConfigurationStore, DynamicServiceStatus, errors
+│   │   └── runtime.types.go  # IDynamicService, IConfigurationStore, DynamicServiceStatus
 │   ├── application.base.service.go  # BaseServiceInjections, BaseService, BaseConfigurableService, InjectFromBase
 │   ├── application.lifecycle.go  # Lifecycle
+│   ├── application.errors.go  # ErrBootstrap, ErrRan
 │   ├── application.identity.go  # GeneratedIdPrefix, GeneratedTagPrefix, the generated instance ID and tag
 │   ├── application.module.go  # Register
-│   ├── application.options.go  # Options, NewOptions and its With methods
+│   ├── application.options.go  # RegisterOptions, Options and its With methods
 │   ├── application.setup.go  # Setup, Process.Run
-│   ├── application.types.go  # ErrBootstrap, ErrRan, ShutDownHook, Process
+│   ├── application.types.go  # ShutDownHook, Process
 │   └── application.validation.go  # Satisfy
-├── internal/
-│   └── nilvalue/
-│       └── nilvalue.check.go  # Is
 ├── cipher/
+│   ├── cipher.errors.go  # ErrNilService, ErrAlgorithmRequired, …
 │   ├── cipher.module.go  # CipherServiceToken, ServiceToken, Module, ResolveCipherService, …
 │   ├── cipher.service.go  # CipherService, ServiceInjections, NewCipherService
-│   └── cipher.types.go  # Algorithm, ErrNilService, ErrAlgorithmRequired
+│   └── cipher.types.go  # Algorithm
 ├── observability/
 │   ├── observability.context.go  # ContextKey, ContextKeys, WithValue, Value, …
+│   ├── observability.errors.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger
 │   ├── observability.logger.module.go  # LoggerConfig, Logger, LoggerModule
 │   ├── observability.module.go  # Module, ServiceModule, ResolveService
 │   ├── observability.objects.go  # Attributes JSON rendering
-│   └── observability.service.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger, JsonLogRecord, …
+│   └── observability.service.go  # JsonLogRecord, …
 ├── inbox/
 │   ├── README.md  # Inbox guide
 │   ├── inbox.config.go  # Config
-│   ├── inbox.module.go  # ModuleToken, Register
+│   ├── inbox.errors.go  # ErrInvalid, ErrExpired
+│   ├── inbox.module.go  # Register
 │   ├── inbox.service.go  # Service: Accept, Start, Stop, Update
 │   ├── inbox.tokens.go  # ServiceToken, StoreToken, ConfigToken, Provide* helpers
-│   └── inbox.types.go  # MessageId, Receipt, IStore, ErrInvalid, ErrExpired
+│   └── inbox.types.go  # MessageId, Receipt, IStore
 ├── outbox/
 │   ├── README.md  # Outbox guide
 │   ├── outbox.attributes.go  # Attributes methods
 │   ├── outbox.config.go  # Config, Retry
 │   ├── outbox.delivery.go  # delivery of one record, settlement, backoff
 │   ├── outbox.digest.go  # Digest, RFC 8785 canonical JSON
+│   ├── outbox.errors.go  # ErrInvalid, ErrInvalidMessageId, ErrConflict, ErrLeaseLost, ErrNotFound
 │   ├── outbox.message.id.go  # JoinMessageId, DeriveMessageId
-│   ├── outbox.module.go  # ModuleToken, Register
+│   ├── outbox.module.go  # Register
 │   ├── outbox.run.go  # claim and purge loops, Start, Stop, owners
 │   ├── outbox.service.go  # Service: Append, Replay, Update
 │   ├── outbox.tokens.go  # ServiceToken, StoreToken, SinkToken, ConfigToken, Provide* helpers
-│   └── outbox.types.go  # MessageId, records, IStore, ISink, errors
+│   └── outbox.types.go  # MessageId, records, IStore, ISink
 ├── postgres/
-│   ├── postgres.config.go  # ErrConfig, ConfigToken, ProvideConfig, Config
-│   └── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, …
+│   ├── postgres.config.go  # ConfigToken, ProvideConfig, Config
+│   ├── postgres.errors.go  # ErrConfig, ErrInvalid
+│   ├── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, Register, Repository, WithRepository
+│   └── postgres.options.go  # RegisterOptions, Options and its With methods
 ├── redis/
-│   ├── redis.config.go  # ErrConfig, ConfigToken, ProvideConfig, Config
-│   ├── redis.module.go  # ServiceToken, Feature, ForFeature, Module
+│   ├── redis.config.go  # ConfigToken, ProvideConfig, Config
+│   ├── redis.errors.go  # ErrConfig, ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost
+│   ├── redis.module.go  # ServiceToken, Register
+│   ├── redis.options.go  # RegisterOptions, Options and its With methods
 │   ├── redis.service.go  # ServiceInjections, Service, NewService
 │   ├── redis.streams.config.go  # StreamsConfigToken, StreamsConfig, DefaultStreamsConfig, ProvideStreamsConfig
-│   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections, Streams
+│   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections
 │   ├── redis.streams.service.go  # StreamsService, NewStreamsService
-│   └── redis.streams.types.go  # IStreamsService, StreamsStart, StreamsConsumerConfig, StreamsMessage, Err*
+│   └── redis.streams.types.go  # IStreamsService, StreamsStart, StreamsConsumerConfig, StreamsMessage
 ├── rmq/
 │   ├── README.md  # RabbitMQ guide
-│   ├── rmq.config.go  # ErrConfig, ProvideModuleConfig, ModuleConfig, Dial, …
+│   ├── rmq.config.go  # ProvideModuleConfig, ModuleConfig, Dial, …
 │   ├── rmq.consumer.endpoint.go  # consumerEndpoint: start, drain, settle
 │   ├── rmq.delivery.go  # Delivery: Ack, Reject, Retry
+│   ├── rmq.errors.go  # ErrConfig, ErrTopology*, ErrPolicy, ErrEndpoint, ErrPublication, ErrUnroutable, ErrNacked, ErrConfirmUnsupported
 │   ├── rmq.interfaces.go  # IConnection, IChannel
-│   ├── rmq.register.go # Register and the global connection module it imports
+│   ├── rmq.options.go  # RegisterOptions, Options and its With methods
 │   ├── rmq.policy.go  # ConsumerPolicy, RetryPolicy
-│   ├── rmq.producer.confirm.go  # ErrUnroutable, ErrNacked, ErrConfirmUnsupported, PublishConfirmed, confirm channel pool
+│   ├── rmq.producer.confirm.go  # PublishConfirmed, confirm channel pool
 │   ├── rmq.producer.endpoint.go  # producerEndpoint: declare at start
-│   ├── rmq.register.go  # Options, Register, Consumer, Producer, ConsumerSource, ProducerSource
+│   ├── rmq.register.go  # Register, the connection module, Consumer, Producer, ConsumerSource, ProducerSource
 │   ├── rmq.registry.go  # Service.Declare, Readiness, topology reapplication and repair
 │   ├── rmq.service.go  # ServiceInjections, Service, NewRmqService
 │   ├── rmq.status.go  # EndpointStatus, EndpointKind, Service.Endpoints, error codes, structured reports
 │   ├── rmq.subscription.go  # Service.Consume, Subscription
 │   ├── rmq.topology.go  # Topology, Route, Exchanges, Queues, Routes
-│   └── rmq.types.go  # Args, Publication, IConsumer, IProducer, sources, Message, Disposition, errors, …
+│   └── rmq.types.go  # Args, Publication, IConsumer, IProducer, sources, Message, Disposition, …
 ├── react.artifacts.go  # shared cross-package tokens
 ├── react.errors.go  # FieldError, InvalidField
-└── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration
+├── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration
+└── react.utils.go  # IsNil
 ```
 
 Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in

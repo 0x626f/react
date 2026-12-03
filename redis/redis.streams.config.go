@@ -16,7 +16,7 @@ const (
 )
 
 // StreamsConfigToken is intentionally separate from ConfigToken. The
-// application must provide it only when redis.ForFeature(redis.Streams)
+// application must provide it only when Options().WithStreams(true)
 // is selected.
 var StreamsConfigToken = "StreamsConfig"
 

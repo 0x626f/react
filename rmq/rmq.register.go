@@ -11,7 +11,6 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/runtime"
-	"github.com/0x626f/react/internal/nilvalue"
 )
 
 // ConsumerProvider registers one consumer or consumer source. Create it with
@@ -29,11 +28,7 @@ type registration struct {
 	err      error
 }
 
-// ModuleToken is the token of the module Register builds. A container holds
-// one registration: gioc rejects a second module with this token.
-const ModuleToken = gioc.Token("RmqModule")
-
-// Register builds the module ModuleToken of the endpoints, and is the
+// Register builds the module of the endpoints, and is the
 // only entry point of the package: the module imports the one global
 // connection module (rmq.ServiceToken, which resolves nil without a
 // ModuleConfig), and the application imports Register's result and
@@ -72,7 +67,7 @@ func Register(options *RegisterOptions) *gioc.Module {
 // module is global: other modules resolve ServiceToken without importing it.
 // Without a ModuleConfig the service resolves nil.
 var connectionModule = sync.OnceValue(func() *gioc.Module {
-	return gioc.NewModule("RmqConnection").Global().
+	return gioc.NewModule("RmqConnectionModule").Global().
 		Provide(gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, NewRmqService), true))
 })
 
@@ -105,7 +100,7 @@ func register(options *RegisterOptions, connection *gioc.Module) *gioc.Module {
 	for _, producer := range options.producers {
 		check("producer", producer.entry())
 	}
-	module := gioc.NewModule(ModuleToken)
+	module := gioc.NewModule("RmqModule")
 	if connection != nil {
 		module.Import(connection)
 	}
@@ -206,7 +201,7 @@ func endpointProvider[T any](token gioc.Token, injections []gioc.Token, construc
 		if err != nil {
 			return zero, err
 		}
-		if nilvalue.Is(value) {
+		if react.IsNil(value) {
 			return zero, fmt.Errorf("%w: constructor of %q returned nil", ErrEndpoint, token)
 		}
 		broker, _ := gioc.Resolve[*Service](ServiceToken, values)

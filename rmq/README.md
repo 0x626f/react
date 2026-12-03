@@ -9,7 +9,7 @@ RabbitMQ.
 
 | Name | Role |
 | --- | --- |
-| `rmq.Register(rmq.Options()...)` | The only entry point: the non-global module `RmqModule` (`rmq.ModuleToken`) of consumers and producers, which brings the shared connection (`*rmq.Service`). One per container. |
+| `rmq.Register(rmq.Options()...)` | The only entry point: the non-global module `RmqModule` of consumers and producers, which brings the shared connection (`*rmq.Service`). One per container. |
 | `rmq.Consumer`, `rmq.ConsumerSource` | Register one consumer, or a source of consumers. |
 | `rmq.Producer`, `rmq.ProducerSource` | Register one producer, or a source of producers. |
 | `rmq.IConsumer`, `rmq.IProducer` | Endpoint contracts. `rmq.IProducer` is what a producer token resolves. |
@@ -123,7 +123,7 @@ func Module() *gioc.Module {
 	broker := rmq.Register(rmq.Options().
 		WithConsumers(rmq.Consumer(ConsumerToken, gioc.Inject(ProducerToken), newConsumer)).
 		WithProducers(rmq.Producer(ProducerToken, nil, newProducer)))
-	return gioc.NewModule("Documents").Import(broker)
+	return gioc.NewModule("DocumentsModule").Import(broker)
 }
 ```
 
@@ -140,7 +140,7 @@ func Module() *gioc.Module {
 - **Composition also fails** for an empty or duplicate token, a token with `[`
   or `]` (source members are registered as `<token>[<member>]`), a nil
   constructor, a nil result, a second registration in the container (the
-  module is always `rmq.ModuleToken`, `RmqModule`), or when `rmq.ServiceToken`
+  module is always `RmqModule`), or when `rmq.ServiceToken`
   resolves nil. A source that returns a nil member, typed or not, fails its
   start with `ErrEndpoint`.
 - **Sources** (`ConsumerSource`, `ProducerSource`) enumerate endpoints whose
@@ -364,7 +364,7 @@ no queue takes:
   to keep `ErrUnroutable`.
 - **Breaking:** `rmq.Module()` is removed. `rmq.Register` is the only entry
   point and brings the shared connection; it takes no `Options.Name` and always
-  builds `RmqModule` (`rmq.ModuleToken`), so a container holds one registration. `ConsumerService`, `ProducerService`
+  builds `RmqModule`, so a container holds one registration. `ConsumerService`, `ProducerService`
   (`Produce`, `ProduceConfirmed`), `ConsumerConfig`, `IncomeMessage`, `Retry`,
   `MessageHandler`, `ChannelProvider`, `Queue.DeriveDLQ` and the service tokens
   are removed: use consumer and producer endpoints, `PublishConfirmed` and

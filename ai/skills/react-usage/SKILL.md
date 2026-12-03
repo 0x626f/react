@@ -86,6 +86,38 @@ Everything crosses boundaries through **tokens** (`gioc.Token`, a string).
   (`const OrdersToken gioc.Token = "Orders"`) and keep them in the consumer's
   `<module>.types.go`.
 
+### Registration and options
+
+Every module that takes configuration has **one** entry point,
+`<package>.Register(options)`, and builds its options with `<package>.Options()`
+plus `With…` methods. The options type is `RegisterOptions` (generic ones carry
+the type parameter: `config.Options[T]()`, `lease.Options[S]()`).
+
+```go
+module := application.Register(application.Options().WithName("orders").WithTag("prod"))
+```
+
+- Options have private fields; never write a struct literal or a functional
+  option. `With…` returns the same pointer for chaining. A scalar builder
+  replaces (`WithName`, `WithToken`); a list builder appends in call order
+  (`WithSources`, `WithProviders`, `WithConsumers`, `WithRepositories`). A boolean
+  takes its value: `WithShutdownHooks(false)`.
+- `Register(nil)` is `Register(Options())`: the documented defaults. A
+  registration reads the options when called, so changing them afterwards has
+  no effect.
+- Options never validate and never carry modules. A bad value (a missing name,
+  a negative duration, an empty or duplicate token, a nil constructor) fails
+  **composition** with the package's sentinel (`application.ErrBootstrap`,
+  `runtime.ErrInvalid`, `lease.ErrOptions`, `rmq.ErrEndpoint`, `postgres.ErrInvalid`,
+  …); nothing panics. Check composition errors with `errors.Is`.
+- Dependencies from other modules arrive through `Import` on the result:
+  `reactrmq.Register(opts).Import(settingsModule)`.
+- Registrations of one kind use typed helpers that return opaque values
+  (`reactrmq.Consumer`, `reactrmq.Producer`, `reactpostgres.Repository`,
+  `config.Source`, `config.Provider`); pass them to the matching `With…`.
+- Modules without options (`outbox.Register[Tx]()`, `inbox.Register[Tx]()`,
+  `observability.Module()`, `cipher.Module()`) keep their plain constructors.
+
 ### Optional infrastructure resolves to nil
 
 PostgreSQL, Redis and RabbitMQ are optional: when their config value is nil,
@@ -105,16 +137,15 @@ hooks. It starts nothing: services start themselves from their constructors
 (section 6). The root module imports `application.Register` and the domain:
 
 ```go
-var Root = gioc.NewModule("Orders").Global().Import(
-	application.Register(application.NewOptions().
+var Root = gioc.NewModule("OrdersModule").Global().Import(
+	application.Register(application.Options().
 		WithName("orders").
 		WithId(instanceID). // react.ApplicationIdToken; generated as application-id-<uuid> when unset
 		WithTag("prod")),   // react.ApplicationTagToken; generated as application-tag-<uuid> when unset
 	ConfigModule,           // config.Register, section 5
 	observability.Module(), // logger + per-consumer observability services
-	reactpostgres.ForRepositories( // section 7
-		reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository),
-	),
+	reactpostgres.Register(reactpostgres.Options(). // section 7
+		WithRepositories(reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository))),
 	DomainModule,
 )
 
@@ -135,7 +166,7 @@ The domain module is `Global()`, imports `runtime.Register` and registers its
 services from their constructors (section 6):
 
 ```go
-var DomainModule = gioc.NewModule("Orders").Global().
+var DomainModule = gioc.NewModule("OrdersModule").Global().
 	Import(runtime.Register(nil)).
 	Provide(
 		runtime.ProvideConfigurationStore(OrdersSettingsStore), // required by runtime.Register
@@ -168,10 +199,10 @@ lifecycle:
 ```go
 container := gioc.NewContainer()
 err := container.AddModules(
-	gioc.NewModule("Config").Global().Provide(
+	gioc.NewModule("ConfigModule").Global().Provide(
 		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.INFO}, true),
 	),
-	application.Register(application.NewOptions().
+	application.Register(application.Options().
 		WithName("worker").
 		WithInterruptionSignals(os.Interrupt, syscall.SIGTERM)),
 	observability.LoggerModule(),
@@ -193,7 +224,7 @@ Without `EnableShutDownHooks`, infrastructure is not closed on shutdown.
 
 ## 5. Configuration
 
-`config.Register(config.NewOptions[T]()…)` from
+`config.Register(config.Options[T]()…)` from
 `github.com/0x626f/react/application/config` returns a global `Config[<T>]`
 module. `T` implements `config.IConfig` (`Validate() error`) and is a struct or
 a pointer to one; use `Register[*AppConfig]` when `Validate` has a pointer
@@ -211,7 +242,7 @@ type AppConfig struct {
 
 func (config *AppConfig) Validate() error { … } // config.IConfig; called once
 
-var ConfigModule = config.Register(config.NewOptions[*AppConfig]().
+var ConfigModule = config.Register(config.Options[*AppConfig]().
 	WithSources(
 		config.Source(".env", true),
 		config.Source("config.yaml", true),
@@ -247,7 +278,7 @@ var ConfigModule = config.Register(config.NewOptions[*AppConfig]().
 
 ## 6. Dynamic services and configuration (`application/runtime`)
 
-`runtime.Register(runtime.NewOptions()...)` provides one
+`runtime.Register(runtime.Options()...)` provides one
 `*runtime.ConfigurationService` (`runtime.ConfigurationServiceToken`; the runtime
 tokens live in `application/runtime`, not in `react`). A service
 that follows editable configuration implements `runtime.IDynamicService` and
@@ -339,11 +370,11 @@ before use. The injection list must include `application.BaseServiceInjections`;
 ### PostgreSQL
 
 ```go
-var PostgresModule = reactpostgres.ForRepositories(
+var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithRepositories(
 	reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository), // func(*pgxext.DataSource) *OrdersRepository
 	reactpostgres.WithRepository(AuditRepositoryToken, NewAuditRepository,
 		reactpostgres.DataSourceToken, react.LoggerToken), // func(gioc.Injections) (T, error)
-)
+))
 ```
 
 - Needs `reactpostgres.ConfigToken`, `react.LoggerToken`, the application
@@ -356,10 +387,10 @@ var PostgresModule = reactpostgres.ForRepositories(
 
 ### Redis
 
-- `reactredis.Module()` provides `*reactredis.Service` (`ServiceToken`) from
+- `reactredis.Register(nil)` provides `*reactredis.Service` (`ServiceToken`) from
   `reactredis.ConfigToken`.
-- `reactredis.ForFeature(reactredis.Streams)` adds the streams feature.
-  It also needs `reactredis.ProvideStreamsConfig(&config)` (start from
+- `reactredis.Register(reactredis.Options().WithStreams(true))` adds the streams
+  service. It also needs `reactredis.ProvideStreamsConfig(&config)` (start from
   `reactredis.DefaultStreamsConfig()`).
 - Streams consumers acknowledge each message with `streams.Ack` after the work
   succeeds; skip `Ack` to retry. Requesting more consumers than the remaining
@@ -379,7 +410,7 @@ var PostgresModule = reactpostgres.ForRepositories(
   routing, message)`: `reactrmq.Mandatory` fails an unroutable publication with
   `ErrUnroutable`, `reactrmq.Discardable` lets the broker drop it.
 - Prefer typed endpoints: `reactrmq.Register(reactrmq.Options().WithConsumers(…).WithProducers(…))`
-  (call `Import` on the result for shared modules) with `Consumer`, `Producer`, `ConsumerSource` and
+  (call `Import` on the result for shared modules) with the helpers `Consumer`, `Producer`, `ConsumerSource` and
   `ProducerSource`. They need `runtime.Register` in the graph, register with the
   runtime service by their injection tokens and start in construction order.
   Consumers return `Accepted`, `Retrying` or `Rejected` and run under a
@@ -425,7 +456,7 @@ unit-of-work type, and test them against the "Store requirements" sections of
 
 ### Leases, cipher, observability
 
-- `lease.Register(lease.NewOptions[S]().WithKey(…))` gives a
+- `lease.Register(lease.Options[S]().WithKey(…))` gives a
   `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
   (there is no built-in store: provide your own `lease.ILeaseStore`).
   Its holder identity is the application's ID and tag; with a nil store the registry is nil and guards nothing. `Release`,

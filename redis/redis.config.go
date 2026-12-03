@@ -2,7 +2,6 @@ package redis
 
 import (
 	"crypto/tls"
-	"errors"
 	"net"
 	"strconv"
 	"time"
@@ -11,10 +10,6 @@ import (
 	"github.com/0x626f/react"
 	goredis "github.com/redis/go-redis/v9"
 )
-
-// ErrConfig rejects an invalid Redis configuration; the error is a
-// *react.FieldError naming the field.
-var ErrConfig = errors.New("redis: invalid configuration")
 
 // ConfigToken resolves the *Config; a nil config means the application runs
 // without Redis.

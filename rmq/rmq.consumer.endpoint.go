@@ -7,8 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/0x626f/react"
 	"github.com/0x626f/react/application/config"
-	"github.com/0x626f/react/internal/nilvalue"
 )
 
 // consumerEndpoint runs one consumer, or the consumers of one source, as a
@@ -303,7 +303,7 @@ func handle(ctx context.Context, consumer IConsumer, message Message) (dispositi
 func uniqueQueues(consumers []IConsumer) error {
 	seen := make(map[string]struct{}, len(consumers))
 	for _, consumer := range consumers {
-		if nilvalue.Is(consumer) {
+		if react.IsNil(consumer) {
 			return fmt.Errorf("%w: a source returned a nil consumer", ErrEndpoint)
 		}
 		queue := consumer.Queue()

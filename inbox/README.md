@@ -10,7 +10,7 @@ its own tables. The package imports no driver.
 ```text
 inbox/
 ├── inbox.config.go          Config, Validate
-├── inbox.module.go          ModuleToken, Register
+├── inbox.module.go          Register
 ├── inbox.service.go         Service: Accept, Start, Stop, Update
 ├── inbox.tokens.go          tokens and Provide* helpers
 └── inbox.types.go           MessageId, receipts, IStore, errors

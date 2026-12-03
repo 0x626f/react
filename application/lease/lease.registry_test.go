@@ -75,7 +75,7 @@ func (store *failingStore) Holder(ctx context.Context, key string) (Holder, bool
 }
 
 // newRegistry builds a registry as the container would.
-func newRegistry(store ILeaseStore, options *Options[platform], service string, id, tag *string) (*Registry[platform], error) {
+func newRegistry(store ILeaseStore, options *RegisterOptions[platform], service string, id, tag *string) (*Registry[platform], error) {
 	return NewRegistry[platform](gioc.Injections{
 		{Token: react.LeaseStoreToken, Instance: store},
 		{Token: react.LeaseConfigToken, Instance: options},
@@ -97,7 +97,7 @@ func registries(t *testing.T) fixture {
 	clock := &testClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	memory := &memoryStore{Now: clock.Now}
 	store := &failingStore{ILeaseStore: memory}
-	options := NewOptions[platform]().WithKey(platformKey).WithClock(clock.Now)
+	options := Options[platform]().WithKey(platformKey).WithClock(clock.Now)
 	first, err := newRegistry(store, options, "token-ramp", new("ramp-a"), new("prod"))
 	if err != nil {
 		t.Fatal(err)
@@ -119,16 +119,16 @@ func TestLeaseRecordsItsHolderUnderTheKey(t *testing.T) {
 	if err != nil || !found || holder.ApplicationID != "ramp-a" || holder.ApplicationTag != "prod" || holder.Service != "token-ramp" || !holder.Since.Equal(fixture.clock.Now()) {
 		t.Fatalf("holder %+v found %v err %v", holder, found, err)
 	}
-	if _, err := newRegistry(fixture.memory, NewOptions[platform]().WithKey(platformKey).WithTTL(time.Minute).WithRefresh(time.Minute), "token-ramp", new("a"), nil); err == nil {
+	if _, err := newRegistry(fixture.memory, Options[platform]().WithKey(platformKey).WithTTL(time.Minute).WithRefresh(time.Minute), "token-ramp", new("a"), nil); err == nil {
 		t.Fatal("refresh not shorter than the TTL accepted")
 	}
-	if registry, err := newRegistry(nil, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil); err != nil || registry != nil {
+	if registry, err := newRegistry(nil, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil); err != nil || registry != nil {
 		t.Fatalf("without a store the registry must be nil: %v %v", registry, err)
 	}
-	if _, err := newRegistry(fixture.memory, NewOptions[platform](), "token-ramp", new("a"), nil); err == nil {
+	if _, err := newRegistry(fixture.memory, Options[platform](), "token-ramp", new("a"), nil); err == nil {
 		t.Fatal("a registry without a key function was built")
 	}
-	if registry, err := newRegistry(fixture.memory, NewOptions[platform]().WithKey(platformKey), "token-ramp", nil, nil); err != nil || registry != nil {
+	if registry, err := newRegistry(fixture.memory, Options[platform]().WithKey(platformKey), "token-ramp", nil, nil); err != nil || registry != nil {
 		t.Fatalf("without an instance ID the registry must be nil: %v %v", registry, err)
 	}
 	if _, err := fixture.first.Hold(ctx, platform{}); err == nil {
@@ -260,7 +260,7 @@ func TestModuleProvidesTheRegistry(t *testing.T) {
 		gioc.ValueProvider(react.ApplicationIdToken, new("ramp-a"), true),
 		gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
 	)
-	if err := container.AddModules(identity, Register(NewOptions[platform]().WithKey(platformKey))); err != nil {
+	if err := container.AddModules(identity, Register(Options[platform]().WithKey(platformKey))); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {
@@ -305,12 +305,12 @@ func TestLeaseEvictRemovesOnlyAnotherHolder(t *testing.T) {
 }
 
 func TestOptionsSetTheTimingsAndKeepTheDefaultsOtherwise(t *testing.T) {
-	custom := NewOptions[platform]().WithKey(platformKey).WithTTL(time.Hour).WithRefresh(time.Minute).WithCallTimeout(time.Second)
+	custom := Options[platform]().WithKey(platformKey).WithTTL(time.Hour).WithRefresh(time.Minute).WithCallTimeout(time.Second)
 	registry, err := newRegistry(&memoryStore{}, custom, "token-ramp", new("a"), nil)
 	if err != nil || registry.ttl != time.Hour || registry.refresh != time.Minute || registry.timeout != time.Second {
 		t.Fatalf("custom registry = %+v, %v", registry, err)
 	}
-	registry, err = newRegistry(&memoryStore{}, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err = newRegistry(&memoryStore{}, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil || registry.ttl != DefaultTTL || registry.refresh != DefaultRefresh || registry.timeout != DefaultCallTimeout {
 		t.Fatalf("default registry = %+v, %v", registry, err)
 	}
@@ -346,7 +346,7 @@ func (store *hookedStore) Drop(ctx context.Context, key, applicationID string) (
 
 func TestReleaseReportsAnUnreachableStoreButStopsHolding(t *testing.T) {
 	store := &hookedStore{ILeaseStore: &memoryStore{}}
-	registry, err := newRegistry(store, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -376,7 +376,7 @@ func TestANilRegistryAnswersEveryMethod(t *testing.T) {
 }
 
 func TestRefreshMustBeShorterThanTheTTLNamesBothValues(t *testing.T) {
-	_, err := newRegistry(&memoryStore{}, NewOptions[platform]().WithKey(platformKey).WithTTL(time.Minute), "token-ramp", new("a"), nil)
+	_, err := newRegistry(&memoryStore{}, Options[platform]().WithKey(platformKey).WithTTL(time.Minute), "token-ramp", new("a"), nil)
 	if err == nil || !strings.Contains(err.Error(), "10m0s") || !strings.Contains(err.Error(), "1m0s") {
 		t.Fatalf("error = %v", err)
 	}
@@ -384,24 +384,24 @@ func TestRefreshMustBeShorterThanTheTTLNamesBothValues(t *testing.T) {
 
 func TestModuleUsesTheApplicationIdentity(t *testing.T) {
 	store := gioc.NewModule("Store").Global().Provide(gioc.ValueProvider[ILeaseStore](react.LeaseStoreToken, &memoryStore{}, true))
-	build := func(options *application.Options) error {
+	build := func(options *application.RegisterOptions) error {
 		container := gioc.NewContainer()
-		if err := container.AddModules(application.Register(options), store, Register(NewOptions[platform]().WithKey(platformKey))); err != nil {
+		if err := container.AddModules(application.Register(options), store, Register(Options[platform]().WithKey(platformKey))); err != nil {
 			return err
 		}
 		return container.Run()
 	}
-	if err := build(application.NewOptions().WithName("token-ramp").WithId("a").WithTag("prod")); err != nil {
+	if err := build(application.Options().WithName("token-ramp").WithId("a").WithTag("prod")); err != nil {
 		t.Fatalf("with an ID and a tag = %v", err)
 	}
-	if err := build(application.NewOptions().WithName("token-ramp")); err != nil {
+	if err := build(application.Options().WithName("token-ramp")); err != nil {
 		t.Fatalf("with a generated ID and tag = %v", err)
 	}
 }
 
 func TestRefreshAllAsksAnUnreachableStoreOnlyOncePerPass(t *testing.T) {
 	store := &hookedStore{ILeaseStore: &memoryStore{}}
-	registry, err := newRegistry(store, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -422,7 +422,7 @@ func TestRefreshAllAsksAnUnreachableStoreOnlyOncePerPass(t *testing.T) {
 func TestAStoreOfTheWrongTypeFailsInsteadOfGuardingNothing(t *testing.T) {
 	_, err := NewRegistry[platform](gioc.Injections{
 		{Token: react.LeaseStoreToken, Instance: "not a store"},
-		{Token: react.LeaseConfigToken, Instance: NewOptions[platform]().WithKey(platformKey)},
+		{Token: react.LeaseConfigToken, Instance: Options[platform]().WithKey(platformKey)},
 		{Token: react.ApplicationNameToken, Instance: "token-ramp"},
 		{Token: react.ApplicationIdToken, Instance: new("a")},
 		{Token: react.ApplicationTagToken, Instance: (*string)(nil)},
@@ -433,7 +433,7 @@ func TestAStoreOfTheWrongTypeFailsInsteadOfGuardingNothing(t *testing.T) {
 }
 
 func TestATypedNilStoreGuardsNothing(t *testing.T) {
-	registry, err := newRegistry((*memoryStore)(nil), NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err := newRegistry((*memoryStore)(nil), Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil || registry != nil {
 		t.Fatalf("registry = %v, %v; want nil, nil", registry, err)
 	}
@@ -468,7 +468,7 @@ func releaseDuringTake(t *testing.T, registry *Registry[platform], store *hooked
 func TestAReleaseDuringHoldRunsAfterItAndLeavesNoLease(t *testing.T) {
 	memory := &memoryStore{}
 	store := &hookedStore{ILeaseStore: memory}
-	registry, err := newRegistry(store, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -486,7 +486,7 @@ func TestAReleaseDuringHoldRunsAfterItAndLeavesNoLease(t *testing.T) {
 func TestAReleaseDuringARefreshRunsAfterItAndLeavesNoLease(t *testing.T) {
 	memory := &memoryStore{}
 	store := &hookedStore{ILeaseStore: memory}
-	registry, err := newRegistry(store, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -502,7 +502,7 @@ func TestAReleaseDuringARefreshRunsAfterItAndLeavesNoLease(t *testing.T) {
 }
 
 func TestKeyLocksAreForgottenAfterUse(t *testing.T) {
-	registry, err := newRegistry(&memoryStore{}, NewOptions[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	registry, err := newRegistry(&memoryStore{}, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
 	}

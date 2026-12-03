@@ -2,7 +2,6 @@ package lease
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"time"
 )
@@ -15,13 +14,6 @@ const (
 	// DefaultCallTimeout bounds one store call.
 	DefaultCallTimeout = 3 * time.Second
 )
-
-// ErrOptions rejects invalid Options: a missing key function, a negative
-// duration, or a refresh interval that is not shorter than the TTL.
-var ErrOptions = errors.New("lease: invalid options")
-
-// ErrUnavailable reports that the lease store could not be reached.
-var ErrUnavailable = errors.New("lease: lease store unavailable")
 
 // Holder identifies the instance holding a resource.
 type Holder struct {
