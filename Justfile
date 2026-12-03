@@ -158,10 +158,7 @@ test-integration:
 
                 REACT_REQUIRE_INTEGRATION=1 \
                 POSTGRES_TEST_URL="$postgres_url" \
-                OUTBOX_POSTGRES_TEST_URL="$postgres_url" \
                 REDIS_TEST_URL="$redis_url" \
-                OUTBOX_REDIS_TEST_URL="$redis_url" \
-                OUTBOX_REDIS_ALLOW_SCRIPT_FLUSH=1 \
                 RMQ_TEST_URL="$rabbitmq_url" \
                     go test -count=1 "${race_flag[@]}" -covermode=atomic -coverprofile="$coverage_profile" ./...
 

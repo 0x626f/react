@@ -26,7 +26,7 @@
 - environment-backed config registration and derived config providers
 - reusable base services (`application.BaseService`) for context, lifecycle, logger, observability and config injection
 - optional Redis, PostgreSQL, and RabbitMQ modules
-- a generic transactional outbox with PostgreSQL and Redis storage
+- a transactional outbox and inbox: contracts and services for storage you own
 - an application shell (`application`) with a dependency-aware service runtime
   that updates service configuration dynamically, and resource leases
 - a configurable AES-256-GCM cipher service (`cipher`)
@@ -374,7 +374,7 @@ broker := rmq.Register(rmq.Options().
   `PublishConfirmed` no longer forces mandatory routing.
   `Subscription.Close` takes a context. Endpoint tokens must not contain `[`
   or `]`.
-  `outbox/rmq` is deprecated: deliver outbox records from an `IOutboxSink` that
+  `outbox/rmq` is removed: deliver outbox records from an `ISink` that
   calls one of your producers.
 
 ## PostgreSQL Example
@@ -536,23 +536,23 @@ integration environment, writes coverage profiles under `.coverage`, and
 always removes the containers. Its 12-row Cartesian matrix exercises
 PostgreSQL 16/17/18, Redis 7.2/8.10, and RabbitMQ 4.2.9/4.3.5.
 
-## Transactional Outbox
+## Transactional Outbox and Inbox
 
-The storage-independent outbox, adapters, worker pool, operational APIs, and
-production guidance are documented in [outbox/README.md](outbox/README.md).
-
-`outbox/rmq` (deprecated: see [Typed RabbitMQ endpoints](#typed-rabbitmq-endpoints))
-delivers records to RabbitMQ: `outboxrmq.Module(config)` routes
-each destination to an exchange and routing key (the message type by default)
-and provides a `*outboxrmq.Sink` that counts a record as delivered only once
-the broker confirmed it. An unrouted destination is terminal; an unroutable
-publication is retried unless its route is `optional`.
+`outbox.Register[Tx]()` and `inbox.Register[Tx]()` build global modules that
+provide `*outbox.Service[Tx]` and `*inbox.Service[Tx]`: dynamic
+services the runtime manages. React ships contracts and services only. The consumer owns its tables and implements `outbox.IStore[Tx]`,
+`inbox.IStore[Tx]` and `outbox.ISink`. See [outbox/README.md](outbox/README.md)
+and [inbox/README.md](inbox/README.md).
 
 ```go
-sink := gioc.MustResolve[*outboxrmq.Sink](outboxrmq.SinkToken, values) // nil without RabbitMQ
-if sink != nil {
-    err = outboxService.Register(sink, outbox.DestinationsConfig{Destinations: sink.Destinations()})
-}
+module := gioc.NewModule("Documents").Import(
+    outbox.Register[DocumentTx](),
+    inbox.Register[DocumentTx](),
+).Provide(
+    outbox.ProvideStore[DocumentTx](store),
+    outbox.ProvideSink(sink),
+    inbox.ProvideStore[DocumentTx](inboxStore),
+)
 ```
 
 Direct integration-test runs skip when their service URL is absent. For example:
@@ -605,42 +605,25 @@ github.com/0x626f/react
 │   ├── observability.module.go  # Module, ServiceModule, ResolveService
 │   ├── observability.objects.go  # Attributes JSON rendering
 │   └── observability.service.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger, JsonLogRecord, …
+├── inbox/
+│   ├── README.md  # Inbox guide
+│   ├── inbox.config.go  # Config
+│   ├── inbox.module.go  # ModuleToken, Register
+│   ├── inbox.service.go  # Service: Accept, Start, Stop, Update
+│   ├── inbox.tokens.go  # ServiceToken, StoreToken, ConfigToken, Provide* helpers
+│   └── inbox.types.go  # MessageId, Receipt, IStore, ErrInvalid, ErrExpired
 ├── outbox/
-│   ├── rmq/
-│   │   └── rmq.sink.go  # SinkToken, ConfigToken, ErrConfig, Route, …
-│   ├── outbox.capability.provider.go  # ServiceCapabilityProviders
-│   ├── outbox.config.go  # Config, DestinationsConfig, DefaultConfig
-│   ├── outbox.delivery.policy.go  # SinkFunc, DeliveryOutcome, ErrorClassifierFunc, TerminalError, …
-│   ├── outbox.delivery.types.go  # State, DuplicateMode, ClaimRequest, LeaseRef, …
-│   ├── outbox.errors.go  # ErrNotFound, ErrConflict, ErrDuplicateID, FieldError, …
-│   ├── outbox.health.go  # Backlog, Health
-│   ├── outbox.interfaces.go  # IAppender, AppendRequest, IBatchAppender, IDeliveryStore, …
-│   ├── outbox.module.go  # StoreProviderFactory, StoreFeature, DefineStoreFeature, ForFeature
-│   ├── outbox.postgres.config.go  # PostgresConfig, DefaultPostgresConfig
-│   ├── outbox.postgres.interfaces.go  # IPostgresDB, IPostgresRowScanner
-│   ├── outbox.postgres.migration.go  # PostgresMigration
-│   ├── outbox.postgres.store.appender.go  # PostgresTxAppender
-│   ├── outbox.postgres.store.delivery.go  # PostgreSQL store claim, ack and retry methods
-│   ├── outbox.postgres.store.go  # PostgresStore, NewPostgresStore
-│   ├── outbox.postgres.store.provider.go  # NewPostgresStoreFromDataSource, PostgresStoreProvider
-│   ├── outbox.postgres.store.query.go  # PostgreSQL store query methods
-│   ├── outbox.postgres.store.service.go  # PostgresStoreServiceInjections, PostgresStoreService, NewPostgresStoreService, PostgresStoreServiceProvider, …
-│   ├── outbox.query.types.go  # SortField, SortDirection, TimeRange, Query, …
-│   ├── outbox.redis.config.go  # RedisConfig, DefaultRedisConfig
-│   ├── outbox.redis.store.appender.go  # Redis store append methods
-│   ├── outbox.redis.store.composition.go  # RedisCompositionRequest
-│   ├── outbox.redis.store.delivery.go  # Redis store claim, ack and retry methods
-│   ├── outbox.redis.store.durability.go  # RedisDurabilityMode, ErrRedisUnsafeDurability, RedisDurabilityReport
-│   ├── outbox.redis.store.go  # RedisStore, NewRedisStore
-│   ├── outbox.redis.store.keys.go  # RedisKeys, NewRedisKeys, RedisClusterSlot
-│   ├── outbox.redis.store.provider.go  # NewRedisStoreFromService, RedisStoreProvider
-│   ├── outbox.redis.store.query.go  # Redis store query methods
-│   ├── outbox.redis.store.scripts.go  # Redis Lua scripts
-│   ├── outbox.redis.store.service.go  # RedisStoreServiceInjections, RedisStoreService, NewRedisStoreService, RedisStoreServiceProvider, …
-│   ├── outbox.retry.go  # ExponentialBackoffConfig, ExponentialBackoff, NewExponentialBackoff, DefaultRetryPolicy
-│   ├── outbox.service.go  # Service, NewService
-│   ├── outbox.token.go  # ServiceInjections, Tokens, NewTokens, ModuleTokens
-│   └── outbox.types.go  # ID, NewRecord, Record, CanonicalTime, …
+│   ├── README.md  # Outbox guide
+│   ├── outbox.attributes.go  # Attributes methods
+│   ├── outbox.config.go  # Config, Retry
+│   ├── outbox.delivery.go  # delivery of one record, settlement, backoff
+│   ├── outbox.digest.go  # Digest, RFC 8785 canonical JSON
+│   ├── outbox.message.id.go  # JoinMessageId, DeriveMessageId
+│   ├── outbox.module.go  # ModuleToken, Register
+│   ├── outbox.run.go  # claim and purge loops, Start, Stop, owners
+│   ├── outbox.service.go  # Service: Append, Replay, Update
+│   ├── outbox.tokens.go  # ServiceToken, StoreToken, SinkToken, ConfigToken, Provide* helpers
+│   └── outbox.types.go  # MessageId, records, IStore, ISink, errors
 ├── postgres/
 │   ├── postgres.config.go  # ErrConfig, ConfigToken, ProvideConfig, Config
 │   └── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, …

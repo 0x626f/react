@@ -1,466 +1,186 @@
 package outbox
 
 import (
-	"bytes"
-	"crypto/rand"
-	"crypto/sha256"
-	"encoding/base64"
-	"encoding/binary"
-	"encoding/hex"
+	"context"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"maps"
-	"regexp"
-	"slices"
-	"strings"
 	"time"
-	"unicode/utf8"
+
+	"github.com/0x626f/gioc"
 )
 
-// MaximumTimestampUnixMicro is the largest portable timestamp. Microseconds
-// through this value are exactly representable by the numeric type used by
-// Redis Lua and are also supported by the other first-party adapters.
-const MaximumTimestampUnixMicro int64 = 1<<53 - 1
+var (
+	// ErrInvalid rejects an invalid record, attributes, config or port.
+	ErrInvalid = errors.New("outbox: invalid argument")
+	// ErrInvalidMessageId rejects a part or a base that JoinMessageId or
+	// DeriveMessageId cannot use.
+	ErrInvalidMessageId = errors.New("outbox: invalid message id")
+	// ErrConflict reports an append of an existing MessageId with a different
+	// digest.
+	ErrConflict = errors.New("outbox: message id exists with a different digest")
+	// ErrLeaseLost reports that the caller no longer owns the record, or that
+	// the record is settled.
+	ErrLeaseLost = errors.New("outbox: lease lost")
+	// ErrNotFound reports a replay of a record that was never appended or has
+	// been purged.
+	ErrNotFound = errors.New("outbox: record not found")
+)
 
-// ID is a stable application-visible record identifier.
-type ID string
+// TerminalError is returned by an ISink when the record must fail and
+// never be retried.
+type TerminalError struct {
+	Err error
+}
 
-// NewRecord contains immutable message content and its initial delivery policy.
+// Error returns the message of the wrapped error.
+func (err *TerminalError) Error() string {
+	if err == nil || err.Err == nil {
+		return "outbox: terminal delivery failure"
+	}
+	return err.Err.Error()
+}
+
+// Unwrap returns the wrapped error.
+func (err *TerminalError) Unwrap() error {
+	if err == nil {
+		return nil
+	}
+	return err.Err
+}
+
+// MessageId is the internal identity of a message: the outbox record key, the
+// message identity the sink sends, and the receiver's inbox key.
+type MessageId string
+
+// Reserved keys of Attributes. Every key is optional.
+const (
+	// AttributePayload is the body the sink sends. The producer writes it.
+	AttributePayload = "payload"
+	// AttributeDigest is written by Service.Append when
+	// Config.Digest is true.
+	AttributeDigest = "digest"
+	// AttributeAttempts counts failed or lost delivery attempts. The
+	// Service writes it when the retry policy tracks attempts.
+	AttributeAttempts = "attempts"
+)
+
+// Attributes is the JSON object of a record's content and metadata. A
+// nil value means {}. React reads only the digest and attempts keys.
+type Attributes map[string]json.RawMessage
+
+// NewRecord is a record a producer appends.
 type NewRecord struct {
-	ID             ID
-	Destination    string
-	MessageType    string
-	AggregateType  string
-	AggregateID    string
-	OrderingKey    string
-	IdempotencyKey string
-	Headers        map[string]string
-	Payload        []byte
-	AvailableAt    time.Time
-	MaxAttempts    int
+	MessageId   MessageId
+	Destination string
+	Attributes  Attributes
 }
 
-// Record is the copied public snapshot of one persisted outbox record.
+// Record is a claimed pending record.
 type Record struct {
-	ID             ID
-	Destination    string
-	MessageType    string
-	AggregateType  string
-	AggregateID    string
-	OrderingKey    string
-	IdempotencyKey string
-	Headers        map[string]string
-	Payload        []byte
-
-	// ContentDigest is a lowercase SHA-256 digest of immutable message content.
-	// It deliberately excludes ID and mutable delivery scheduling fields so an
-	// idempotency key can identify the same message submitted with a newly
-	// generated ID or after the existing record has been rescheduled.
-	ContentDigest string
-
-	State       State
-	Attempts    int
-	MaxAttempts int
-	AvailableAt time.Time
-
-	LeaseOwner string
-	LeaseToken string
-	LeaseUntil *time.Time
-
-	LastErrorCode    string
-	LastErrorMessage string
-
-	CreatedAt   time.Time
-	UpdatedAt   time.Time
-	DeliveredAt *time.Time
-	DeadAt      *time.Time
-	CancelledAt *time.Time
-	Version     uint64
+	NewRecord
+	// Owner is the lease holder of the claim.
+	Owner string
+	// Takeover is true when the claim took over an expired lease.
+	Takeover  bool
+	CreatedAt time.Time
+	UpdatedAt time.Time
 }
 
-// Clone returns a deep copy suitable for crossing an API boundary.
-func (record Record) Clone() Record {
-	record.Headers = cloneHeaders(record.Headers)
-	record.Payload = bytes.Clone(record.Payload)
-	record.LeaseUntil = cloneTime(record.LeaseUntil)
-	record.DeliveredAt = cloneTime(record.DeliveredAt)
-	record.DeadAt = cloneTime(record.DeadAt)
-	record.CancelledAt = cloneTime(record.CancelledAt)
-	return record
+// AppendResult is the outcome of appending one record.
+type AppendResult struct {
+	MessageId MessageId
+	// Duplicate is true when the MessageId already existed and nothing was
+	// written.
+	Duplicate bool
 }
 
-// Clone returns a deep copy of an append request.
-func (record NewRecord) Clone() NewRecord {
-	record.Headers = cloneHeaders(record.Headers)
-	record.Payload = bytes.Clone(record.Payload)
-	return record
+// Claim asks a store for pending records.
+type Claim struct {
+	Owner         string
+	Destinations  []string
+	Limit         int
+	LeaseDuration time.Duration
 }
 
-func cloneHeaders(headers map[string]string) map[string]string {
-	if headers == nil {
-		return nil
-	}
-	copy := make(map[string]string, len(headers))
-	maps.Copy(copy, headers)
-	return copy
+// Failure is the settlement of a record that is never retried.
+type Failure struct {
+	Reason string
 }
 
-func cloneTime(value *time.Time) *time.Time {
-	if value == nil {
-		return nil
-	}
-	copy := CanonicalTime(*value)
-	return &copy
+// IStore is the consumer's storage of outbox records. Tx is the
+// consumer's unit-of-work type. The store persists Attributes verbatim, and
+// its clock is the only clock for CreatedAt, UpdatedAt, lease expiry, the
+// retry gate and purge: the service passes durations, never absolute times.
+// An operation called with an owner that no longer holds the record returns
+// ErrLeaseLost.
+type IStore[Tx any] interface {
+	// Append writes pending records inside the consumer's unit of work tx.
+	Append(ctx context.Context, tx Tx, records ...NewRecord) ([]AppendResult, error)
+	// Claim returns pending records of the requested destinations that are
+	// free with their retry gate passed, or whose lease expired, at most Limit
+	// of them, ordered by CreatedAt then MessageId. It sets Owner and UpdatedAt.
+	Claim(ctx context.Context, request Claim) ([]Record, error)
+	// Renew moves the lease clock of a record the owner holds.
+	Renew(ctx context.Context, messageId MessageId, owner string) error
+	// Complete settles the record as completed.
+	Complete(ctx context.Context, messageId MessageId, owner string) error
+	// Release makes the record claimable again after delay, measured on the
+	// store's clock, and stores attributes as given.
+	Release(ctx context.Context, messageId MessageId, owner string, delay time.Duration, attributes Attributes) error
+	// Fail settles the record as failed with the reason.
+	Fail(ctx context.Context, messageId MessageId, owner string, failure Failure) error
+	// Replay returns a settled record to pending: no owner, no retry gate, no
+	// attempts attribute. It does nothing for a pending record and returns
+	// ErrNotFound for a missing one.
+	Replay(ctx context.Context, messageId MessageId) error
+	// Purge deletes at most limit settled records whose UpdatedAt is older
+	// than olderThan on the store's clock, and returns how many. It never
+	// deletes a pending record.
+	Purge(ctx context.Context, olderThan time.Duration, limit int) (int, error)
 }
 
-// CanonicalTime is the timestamp representation shared by all adapters.
-// PostgreSQL and Redis both preserve microseconds, and Unix microseconds remain
-// exactly representable by Redis Lua numbers for the supported date range.
-func CanonicalTime(value time.Time) time.Time {
-	if value.IsZero() {
-		return value
-	}
-	return value.UTC().Truncate(time.Microsecond)
+// ISink is the consumer's delivery port. There is one sink per
+// application. Routing a destination to a transport, reading the payload or
+// building the body from the consumer's data, mapping attributes to transport
+// metadata and confirming acceptance are the sink's business.
+type ISink interface {
+	// Dependencies returns the runtime.ConfigurationService keys of the
+	// services the sink delivers through, for example a producer endpoint. It
+	// is called once, when the outbox registers. Every key must belong to a
+	// service the sink injects, so that the service is constructed, and
+	// registered, before the outbox. An empty result means no dependency.
+	Dependencies() []gioc.Token
+	// Destinations lists the destinations the sink delivers. It is called at
+	// each start.
+	Destinations(ctx context.Context) ([]string, error)
+	// Deliver returns nil once the target durably accepted the record, a
+	// *TerminalError if it never will, and any other error to retry. It
+	// returns promptly when ctx is cancelled.
+	Deliver(ctx context.Context, record Record) error
 }
 
-// Limits bounds data and work accepted at public API boundaries.
-type Limits struct {
-	MaxIDBytes             int
-	MaxDestinationBytes    int
-	MaxMessageTypeBytes    int
-	MaxAggregateTypeBytes  int
-	MaxAggregateIDBytes    int
-	MaxOrderingKeyBytes    int
-	MaxIdempotencyKeyBytes int
-	MaxPayloadBytes        int
-	MaxHeaders             int
-	MaxHeaderKeyBytes      int
-	MaxHeaderValueBytes    int
-	MaxHeaderBytes         int
-	MaxErrorCodeBytes      int
-	MaxErrorMessageBytes   int
-	MaxLeaseOwnerBytes     int
-	MaxLeaseTokenBytes     int
-	MaxBatchSize           int
-	MaxClaimBatchSize      int
-	MaxPageSize            int
-	MaxQueryIDs            int
-	MaxQueryValues         int
-	MaxPurgeSize           int
-	MaxAttempts            int
-	MaxWorkerCount         int
-	MaxDestinationWorkers  int
-}
-
-// DefaultLimits returns the portable first-party resource bounds.
-func DefaultLimits() Limits {
-	return Limits{
-		MaxIDBytes:             128,
-		MaxDestinationBytes:    256,
-		MaxMessageTypeBytes:    256,
-		MaxAggregateTypeBytes:  256,
-		MaxAggregateIDBytes:    512,
-		MaxOrderingKeyBytes:    512,
-		MaxIdempotencyKeyBytes: 512,
-		MaxPayloadBytes:        1024 * 1024,
-		MaxHeaders:             64,
-		MaxHeaderKeyBytes:      128,
-		MaxHeaderValueBytes:    4096,
-		MaxHeaderBytes:         16 * 1024,
-		MaxErrorCodeBytes:      128,
-		MaxErrorMessageBytes:   4096,
-		MaxLeaseOwnerBytes:     256,
-		MaxLeaseTokenBytes:     256,
-		MaxBatchSize:           100,
-		MaxClaimBatchSize:      100,
-		MaxPageSize:            200,
-		MaxQueryIDs:            200,
-		MaxQueryValues:         200,
-		MaxPurgeSize:           1000,
-		MaxAttempts:            1000,
-		MaxWorkerCount:         256,
-		MaxDestinationWorkers:  256,
+// validate checks a record a producer appends: the MessageId, the destination
+// and the attributes, which must be JSON and must not set the keys React owns.
+func (record NewRecord) validate() error {
+	if err := record.MessageId.Validate(); err != nil {
+		return fmt.Errorf("%w: %w", ErrInvalid, err)
 	}
-}
-
-func (limits Limits) withDefaults() Limits {
-	d := DefaultLimits()
-	if limits.MaxIDBytes <= 0 {
-		limits.MaxIDBytes = d.MaxIDBytes
+	if record.Destination == "" {
+		return fmt.Errorf("%w: record %s has no destination", ErrInvalid, record.MessageId)
 	}
-	if limits.MaxDestinationBytes <= 0 {
-		limits.MaxDestinationBytes = d.MaxDestinationBytes
-	}
-	if limits.MaxMessageTypeBytes <= 0 {
-		limits.MaxMessageTypeBytes = d.MaxMessageTypeBytes
-	}
-	if limits.MaxAggregateTypeBytes <= 0 {
-		limits.MaxAggregateTypeBytes = d.MaxAggregateTypeBytes
-	}
-	if limits.MaxAggregateIDBytes <= 0 {
-		limits.MaxAggregateIDBytes = d.MaxAggregateIDBytes
-	}
-	if limits.MaxOrderingKeyBytes <= 0 {
-		limits.MaxOrderingKeyBytes = d.MaxOrderingKeyBytes
-	}
-	if limits.MaxIdempotencyKeyBytes <= 0 {
-		limits.MaxIdempotencyKeyBytes = d.MaxIdempotencyKeyBytes
-	}
-	if limits.MaxPayloadBytes <= 0 {
-		limits.MaxPayloadBytes = d.MaxPayloadBytes
-	}
-	if limits.MaxHeaders <= 0 {
-		limits.MaxHeaders = d.MaxHeaders
-	}
-	if limits.MaxHeaderKeyBytes <= 0 {
-		limits.MaxHeaderKeyBytes = d.MaxHeaderKeyBytes
-	}
-	if limits.MaxHeaderValueBytes <= 0 {
-		limits.MaxHeaderValueBytes = d.MaxHeaderValueBytes
-	}
-	if limits.MaxHeaderBytes <= 0 {
-		limits.MaxHeaderBytes = d.MaxHeaderBytes
-	}
-	if limits.MaxErrorCodeBytes <= 0 {
-		limits.MaxErrorCodeBytes = d.MaxErrorCodeBytes
-	}
-	if limits.MaxErrorMessageBytes <= 0 {
-		limits.MaxErrorMessageBytes = d.MaxErrorMessageBytes
-	}
-	if limits.MaxLeaseOwnerBytes <= 0 {
-		limits.MaxLeaseOwnerBytes = d.MaxLeaseOwnerBytes
-	}
-	if limits.MaxLeaseTokenBytes <= 0 {
-		limits.MaxLeaseTokenBytes = d.MaxLeaseTokenBytes
-	}
-	if limits.MaxBatchSize <= 0 {
-		limits.MaxBatchSize = d.MaxBatchSize
-	}
-	if limits.MaxClaimBatchSize <= 0 {
-		limits.MaxClaimBatchSize = d.MaxClaimBatchSize
-	}
-	if limits.MaxPageSize <= 0 {
-		limits.MaxPageSize = d.MaxPageSize
-	}
-	if limits.MaxQueryIDs <= 0 {
-		limits.MaxQueryIDs = d.MaxQueryIDs
-	}
-	if limits.MaxQueryValues <= 0 {
-		limits.MaxQueryValues = d.MaxQueryValues
-	}
-	if limits.MaxPurgeSize <= 0 {
-		limits.MaxPurgeSize = d.MaxPurgeSize
-	}
-	if limits.MaxAttempts <= 0 {
-		limits.MaxAttempts = d.MaxAttempts
-	}
-	if limits.MaxWorkerCount <= 0 {
-		limits.MaxWorkerCount = d.MaxWorkerCount
-	}
-	if limits.MaxDestinationWorkers <= 0 {
-		limits.MaxDestinationWorkers = d.MaxDestinationWorkers
-	}
-	return limits
-}
-
-// Normalized returns a copy with safe defaults applied to zero-valued fields.
-func (limits Limits) Normalized() Limits { return limits.withDefaults() }
-
-var identifierPattern = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9._:/-]*$`)
-
-// ValidateID checks the portable record ID syntax.
-func ValidateID(id ID, limits Limits) error {
-	limits = limits.withDefaults()
-	text := string(id)
-	if text == "" {
-		return invalid("id", "is required")
-	}
-	if len(text) > limits.MaxIDBytes {
-		return invalid("id", fmt.Sprintf("exceeds %d bytes", limits.MaxIDBytes))
-	}
-	if !identifierPattern.MatchString(text) {
-		return invalid("id", "must begin with an alphanumeric character and contain only alphanumerics, '.', '_', ':', '/', or '-'")
-	}
-	return nil
-}
-
-// ValidateLeaseOwner checks the bounded worker identity stored with a claim.
-func ValidateLeaseOwner(owner string, limits Limits) error {
-	limits = limits.withDefaults()
-	return validateRequiredText("lease_owner", owner, limits.MaxLeaseOwnerBytes)
-}
-
-// ValidateLeaseToken checks the bounded shape of a generated lease token.
-func ValidateLeaseToken(token string, limits Limits) error {
-	limits = limits.withDefaults()
-	return validateRequiredText("lease_token", token, limits.MaxLeaseTokenBytes)
-}
-
-// ValidateDestination checks a portable destination value.
-func ValidateDestination(destination string, limits Limits) error {
-	limits = limits.withDefaults()
-	return validateRequiredText("destination", destination, limits.MaxDestinationBytes)
-}
-
-// ValidateTimestamp checks the portable UTC microsecond range. A zero value is
-// invalid; APIs where zero means "use the default" must apply that default
-// before calling this function.
-func ValidateTimestamp(field string, value time.Time) error {
-	value = CanonicalTime(value)
-	if value.IsZero() {
-		return invalid(field, "is required")
-	}
-	minimum := time.Unix(0, 0).UTC()
-	maximum := time.UnixMicro(MaximumTimestampUnixMicro).UTC()
-	if value.Before(minimum) || value.After(maximum) {
-		return invalid(field, fmt.Sprintf("must be between %s and %s", minimum.Format(time.RFC3339Nano), maximum.Format(time.RFC3339Nano)))
-	}
-	return nil
-}
-
-// ValidateLeaseDuration checks a lease duration against the portable
-// microsecond precision and an adapter's configured upper bound.
-func ValidateLeaseDuration(field string, duration, maximum time.Duration) error {
-	if duration < time.Microsecond {
-		return invalid(field, "must be at least one microsecond")
-	}
-	if maximum < time.Microsecond || duration > maximum {
-		return invalid(field, fmt.Sprintf("must not exceed %s", maximum))
-	}
-	return nil
-}
-
-// PrepareRecord validates, defaults, copies, and digests an append request.
-// Adapters call it before making any storage mutation.
-func PrepareRecord(input NewRecord, now time.Time, defaultMaxAttempts int, limits Limits) (Record, error) {
-	limits = limits.withDefaults()
-	input = input.Clone()
-	now = CanonicalTime(now)
-	if err := ValidateTimestamp("clock", now); err != nil {
-		return Record{}, err
-	}
-	if err := ValidateID(input.ID, limits); err != nil {
-		return Record{}, err
-	}
-	if err := validateRequiredText("destination", input.Destination, limits.MaxDestinationBytes); err != nil {
-		return Record{}, err
-	}
-	if err := validateRequiredText("message_type", input.MessageType, limits.MaxMessageTypeBytes); err != nil {
-		return Record{}, err
-	}
-	if err := validateOptionalText("aggregate_type", input.AggregateType, limits.MaxAggregateTypeBytes); err != nil {
-		return Record{}, err
-	}
-	if err := validateOptionalText("aggregate_id", input.AggregateID, limits.MaxAggregateIDBytes); err != nil {
-		return Record{}, err
-	}
-	if err := validateOptionalText("ordering_key", input.OrderingKey, limits.MaxOrderingKeyBytes); err != nil {
-		return Record{}, err
-	}
-	if err := validateOptionalText("idempotency_key", input.IdempotencyKey, limits.MaxIdempotencyKeyBytes); err != nil {
-		return Record{}, err
-	}
-	if len(input.Payload) > limits.MaxPayloadBytes {
-		return Record{}, invalid("payload", fmt.Sprintf("exceeds %d bytes", limits.MaxPayloadBytes))
-	}
-	if len(input.Headers) > limits.MaxHeaders {
-		return Record{}, invalid("headers", fmt.Sprintf("exceeds %d entries", limits.MaxHeaders))
-	}
-	headerBytes := 0
-	for key, value := range input.Headers {
-		if key == "" || strings.TrimSpace(key) != key || len(key) > limits.MaxHeaderKeyBytes || strings.IndexByte(key, 0) >= 0 || !utf8.ValidString(key) {
-			return Record{}, invalid("headers", "contains an invalid key")
+	for key, value := range record.Attributes {
+		switch {
+		case key == AttributeDigest || key == AttributeAttempts:
+			return fmt.Errorf("%w: record %s sets the reserved attribute %q", ErrInvalid, record.MessageId, key)
+		case !json.Valid(value):
+			return fmt.Errorf("%w: record %s attribute %q is not JSON", ErrInvalid, record.MessageId, key)
 		}
-		if err := validateOptionalText("headers."+key, value, limits.MaxHeaderValueBytes); err != nil {
-			return Record{}, err
-		}
-		headerBytes += len(key) + len(value)
-	}
-	if headerBytes > limits.MaxHeaderBytes {
-		return Record{}, invalid("headers", fmt.Sprintf("exceed %d total bytes", limits.MaxHeaderBytes))
-	}
-	if input.MaxAttempts == 0 {
-		input.MaxAttempts = defaultMaxAttempts
-	}
-	if input.MaxAttempts <= 0 || input.MaxAttempts > limits.MaxAttempts {
-		return Record{}, invalid("max_attempts", fmt.Sprintf("must be between 1 and %d", limits.MaxAttempts))
-	}
-	if input.AvailableAt.IsZero() {
-		input.AvailableAt = now
-	}
-	input.AvailableAt = CanonicalTime(input.AvailableAt)
-	if err := ValidateTimestamp("available_at", input.AvailableAt); err != nil {
-		return Record{}, err
-	}
-	digest := ImmutableDigest(input)
-	return Record{
-		ID: input.ID, Destination: input.Destination, MessageType: input.MessageType,
-		AggregateType: input.AggregateType, AggregateID: input.AggregateID,
-		OrderingKey: input.OrderingKey, IdempotencyKey: input.IdempotencyKey,
-		Headers: input.Headers, Payload: input.Payload, ContentDigest: digest,
-		State: StatePending, MaxAttempts: input.MaxAttempts,
-		AvailableAt: input.AvailableAt, CreatedAt: now, UpdatedAt: now, Version: 1,
-	}, nil
-}
-
-func validateRequiredText(field, value string, maximum int) error {
-	if value == "" || strings.TrimSpace(value) != value {
-		return invalid(field, "is required and must not have surrounding whitespace")
-	}
-	return validateOptionalText(field, value, maximum)
-}
-
-func validateOptionalText(field, value string, maximum int) error {
-	if len(value) > maximum {
-		return invalid(field, fmt.Sprintf("exceeds %d bytes", maximum))
-	}
-	if strings.IndexByte(value, 0) >= 0 {
-		return invalid(field, "contains a NUL byte")
-	}
-	if !utf8.ValidString(value) {
-		return invalid(field, "contains invalid UTF-8")
 	}
 	return nil
 }
 
-// ImmutableDigest returns the canonical digest used for duplicate comparison.
-func ImmutableDigest(record NewRecord) string {
-	hash := sha256.New()
-	writeDigestString := func(value string) {
-		var size [8]byte
-		binary.BigEndian.PutUint64(size[:], uint64(len(value)))
-		_, _ = hash.Write(size[:])
-		_, _ = hash.Write([]byte(value))
-	}
-	writeDigestString(record.Destination)
-	writeDigestString(record.MessageType)
-	writeDigestString(record.AggregateType)
-	writeDigestString(record.AggregateID)
-	writeDigestString(record.OrderingKey)
-	writeDigestString(record.IdempotencyKey)
-	keys := slices.Sorted(maps.Keys(record.Headers))
-	for _, key := range keys {
-		writeDigestString(key)
-		writeDigestString(record.Headers[key])
-	}
-	var size [8]byte
-	binary.BigEndian.PutUint64(size[:], uint64(len(record.Payload)))
-	_, _ = hash.Write(size[:])
-	_, _ = hash.Write(record.Payload)
-	return hex.EncodeToString(hash.Sum(nil))
-}
-
-func generateID() (ID, error) {
-	var value [16]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", fmt.Errorf("generate outbox ID: %w", err)
-	}
-	return ID(hex.EncodeToString(value[:])), nil
-}
-
-func generateLeaseToken() (string, error) {
-	var value [32]byte
-	if _, err := rand.Read(value[:]); err != nil {
-		return "", fmt.Errorf("generate outbox lease token: %w", err)
-	}
-	return base64.RawURLEncoding.EncodeToString(value[:]), nil
+// marshalString is the JSON encoding of text.
+func marshalString(text string) (json.RawMessage, error) {
+	return json.Marshal(text)
 }

@@ -1,156 +1,124 @@
 package outbox
 
 import (
-	"fmt"
-	"slices"
-	"time"
+	"errors"
+
+	"github.com/0x626f/react"
 )
 
-// MaxClaimDestinations is the portable bound for one storage claim. Service
-// rotates larger routing tables through bounded claim windows.
-const MaxClaimDestinations = 16
-
-// Config controls the service-level worker pool and delivery policy. Storage
-// adapters keep their own namespace and durability configuration.
+// Config configures the Service. Every bound and every switch is a
+// field; a zero value has the one meaning documented on it, and there is no
+// hidden default or limit. It implements config.IConfig.
 type Config struct {
-	WorkerCount           int
-	ClaimBatchSize        int
-	LeaseDuration         time.Duration
-	RenewalEnabled        bool
-	LeaseRenewalThreshold time.Duration
-	PollMinimumInterval   time.Duration
-	PollMaximumInterval   time.Duration
-	DeliveryTimeout       time.Duration
-	ShutdownTimeout       time.Duration
-	MaximumAttempts       int
-	Retry                 ExponentialBackoffConfig
-	Limits                Limits
-
-	// These dependencies are optional application delivery policies. The service
-	// supplies production defaults when they are nil.
-	RetryPolicy     IRetryPolicy
-	ErrorClassifier IErrorClassifier
-	Owner           string
+	// Workers is the number of concurrent deliveries; at least 1.
+	Workers int `json:"workers" yaml:"workers" toml:"workers"`
+	// ClaimBatch is the upper bound of one claim; at least 1.
+	ClaimBatch int `json:"claimBatch" yaml:"claimBatch" toml:"claimBatch"`
+	// LeaseDuration is how long a claim holds a record without a renewal;
+	// greater than zero.
+	LeaseDuration react.Duration `json:"leaseDuration" yaml:"leaseDuration" toml:"leaseDuration"`
+	// LeaseMargin covers clock drift and store latency: the worker treats the
+	// lease as ending LeaseMargin early. At least zero and below LeaseDuration.
+	LeaseMargin react.Duration `json:"leaseMargin" yaml:"leaseMargin" toml:"leaseMargin"`
+	// RenewInterval is how often a running delivery renews its lease; greater
+	// than zero and below LeaseDuration − LeaseMargin.
+	RenewInterval react.Duration `json:"renewInterval" yaml:"renewInterval" toml:"renewInterval"`
+	// PollInterval is the wait after an empty claim or a claim error; greater
+	// than zero.
+	PollInterval react.Duration `json:"pollInterval" yaml:"pollInterval" toml:"pollInterval"`
+	// DeliveryTimeout bounds one delivery. Zero bounds it only by the local
+	// lease deadline.
+	DeliveryTimeout react.Duration `json:"deliveryTimeout,omitempty" yaml:"deliveryTimeout,omitempty" toml:"deliveryTimeout,omitempty"`
+	// ShutdownTimeout is how long Stop lets deliveries finish. Zero cancels
+	// them at once.
+	ShutdownTimeout react.Duration `json:"shutdownTimeout,omitempty" yaml:"shutdownTimeout,omitempty" toml:"shutdownTimeout,omitempty"`
+	// Retry is the retry policy of failed deliveries.
+	Retry Retry `json:"retry" yaml:"retry" toml:"retry"`
+	// Digest makes Append write the digest attribute. A change applies to
+	// appends after the update; a record without a digest compares as a
+	// duplicate.
+	Digest bool `json:"digest,omitempty" yaml:"digest,omitempty" toml:"digest,omitempty"`
+	// Retention is how long settled records are kept: the deduplication and
+	// replay window. Zero keeps them forever and runs no purge.
+	Retention react.Duration `json:"retention,omitempty" yaml:"retention,omitempty" toml:"retention,omitempty"`
+	// PurgeInterval is the wait after a partial or failed purge; greater than
+	// zero when Retention is.
+	PurgeInterval react.Duration `json:"purgeInterval,omitempty" yaml:"purgeInterval,omitempty" toml:"purgeInterval,omitempty"`
+	// PurgeBatch is the most records one purge deletes; at least 1 when
+	// Retention is greater than zero.
+	PurgeBatch int `json:"purgeBatch,omitempty" yaml:"purgeBatch,omitempty" toml:"purgeBatch,omitempty"`
 }
 
-// DestinationsConfig binds one sink to a unique set of destinations.
-// Concurrency limits all deliveries through that sink registration; zero uses
-// the service worker count.
-type DestinationsConfig struct {
-	Destinations []string
-	Concurrency  int
+// Retry is the retry policy of failed or lost delivery attempts.
+type Retry struct {
+	// Delay is the first retry delay; greater than zero.
+	Delay react.Duration `json:"delay" yaml:"delay" toml:"delay"`
+	// MaxDelay caps the exponential growth. Zero keeps the delay constant.
+	// Otherwise at least Delay.
+	MaxDelay react.Duration `json:"maxDelay,omitempty" yaml:"maxDelay,omitempty" toml:"maxDelay,omitempty"`
+	// Budget is the maximum number of delivery attempts. Zero means no limit.
+	Budget int `json:"budget,omitempty" yaml:"budget,omitempty" toml:"budget,omitempty"`
 }
 
-// DefaultConfig returns conservative, internally valid service defaults.
-func DefaultConfig() Config {
-	limits := DefaultLimits()
-	return Config{
-		WorkerCount: 4, ClaimBatchSize: 8,
-		LeaseDuration: 30 * time.Second, RenewalEnabled: true,
-		LeaseRenewalThreshold: 10 * time.Second,
-		PollMinimumInterval:   50 * time.Millisecond,
-		PollMaximumInterval:   2 * time.Second,
-		DeliveryTimeout:       15 * time.Second,
-		ShutdownTimeout:       15 * time.Second,
-		MaximumAttempts:       10,
-		Retry: ExponentialBackoffConfig{
-			Minimum: time.Second, Maximum: time.Minute, Multiplier: 2,
-			Jitter: .2, MaxAttempts: 10,
-		},
-		Limits: limits,
-	}
+// tracksAttempts reports whether the policy needs the attempts attribute: a
+// budget or a growing delay.
+func (retry Retry) tracksAttempts() bool {
+	return retry.Budget > 0 || retry.MaxDelay > retry.Delay
 }
 
-// Validate rejects unsafe or unbounded configuration relationships.
-func (config Config) Validate() error {
-	limits := config.Limits.withDefaults()
-	if config.WorkerCount <= 0 || config.WorkerCount > limits.MaxWorkerCount {
-		return invalid("worker_count", fmt.Sprintf("must be between 1 and %d", limits.MaxWorkerCount))
+// Validate checks every bound; the error is a *react.FieldError naming the
+// field, wrapping ErrInvalid.
+func (config *Config) Validate() error {
+	if config == nil {
+		return react.InvalidField(ErrInvalid, "config", "is required")
 	}
-	if config.ClaimBatchSize <= 0 || config.ClaimBatchSize > limits.MaxClaimBatchSize {
-		return invalid("claim_batch_size", fmt.Sprintf("must be between 1 and %d", limits.MaxClaimBatchSize))
+	lease := config.LeaseDuration.Value()
+	margin := config.LeaseMargin.Value()
+	var failures []error
+	invalid := func(field, reason string) { failures = append(failures, react.InvalidField(ErrInvalid, field, reason)) }
+	if config.Workers < 1 {
+		invalid("workers", "must be at least 1")
 	}
-	if config.LeaseDuration < time.Microsecond {
-		return invalid("lease_duration", "must be at least one microsecond")
+	if config.ClaimBatch < 1 {
+		invalid("claimBatch", "must be at least 1")
 	}
-	if config.DeliveryTimeout <= 0 {
-		return invalid("delivery_timeout", "must be positive")
+	if lease <= 0 {
+		invalid("leaseDuration", "must be greater than zero")
 	}
-	if !config.RenewalEnabled && config.DeliveryTimeout >= config.LeaseDuration {
-		return invalid("delivery_timeout", "must be shorter than lease_duration when renewal is disabled")
+	if margin < 0 || margin >= lease {
+		invalid("leaseMargin", "must be at least zero and below leaseDuration")
 	}
-	if config.RenewalEnabled && (config.LeaseRenewalThreshold <= 0 || config.LeaseRenewalThreshold >= config.LeaseDuration) {
-		return invalid("lease_renewal_threshold", "must be positive and shorter than lease_duration")
+	if config.RenewInterval <= 0 || config.RenewInterval.Value() >= lease-margin {
+		invalid("renewInterval", "must be greater than zero and below leaseDuration − leaseMargin")
 	}
-	if config.PollMinimumInterval <= 0 || config.PollMaximumInterval < config.PollMinimumInterval {
-		return invalid("poll_interval", "minimum must be positive and maximum must be at least minimum")
+	if config.PollInterval <= 0 {
+		invalid("pollInterval", "must be greater than zero")
 	}
-	if config.ShutdownTimeout <= 0 {
-		return invalid("shutdown_timeout", "must be positive")
+	if config.DeliveryTimeout < 0 {
+		invalid("deliveryTimeout", "must not be negative")
 	}
-	if config.MaximumAttempts <= 0 || config.MaximumAttempts > limits.MaxAttempts {
-		return invalid("maximum_attempts", fmt.Sprintf("must be between 1 and %d", limits.MaxAttempts))
+	if config.ShutdownTimeout < 0 {
+		invalid("shutdownTimeout", "must not be negative")
 	}
-	if isNilValue(config.RetryPolicy) {
-		if config.Retry.MaxAttempts > limits.MaxAttempts {
-			return invalid("retry.max_attempts", fmt.Sprintf("must not exceed %d", limits.MaxAttempts))
+	if config.Retry.Delay <= 0 {
+		invalid("retry.delay", "must be greater than zero")
+	}
+	if config.Retry.MaxDelay < 0 || (config.Retry.MaxDelay > 0 && config.Retry.MaxDelay < config.Retry.Delay) {
+		invalid("retry.maxDelay", "must be zero or at least retry.delay")
+	}
+	if config.Retry.Budget < 0 {
+		invalid("retry.budget", "must not be negative")
+	}
+	if config.Retention < 0 {
+		invalid("retention", "must not be negative")
+	}
+	if config.Retention > 0 {
+		if config.PurgeInterval <= 0 {
+			invalid("purgeInterval", "must be greater than zero when retention is set")
 		}
-		if _, err := NewExponentialBackoff(config.Retry); err != nil {
-			return err
+		if config.PurgeBatch < 1 {
+			invalid("purgeBatch", "must be at least 1 when retention is set")
 		}
 	}
-	if config.Owner != "" {
-		if err := ValidateLeaseOwner(config.Owner, limits); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-func (config Config) normalized() (Config, error) {
-	config.Limits = config.Limits.withDefaults()
-	if err := config.Validate(); err != nil {
-		return Config{}, err
-	}
-	if isNilValue(config.ErrorClassifier) {
-		config.ErrorClassifier = DefaultErrorClassifier()
-	}
-	if isNilValue(config.RetryPolicy) {
-		policy, err := NewExponentialBackoff(config.Retry)
-		if err != nil {
-			return Config{}, err
-		}
-		config.RetryPolicy = policy
-	}
-	return config, nil
-}
-
-func (config DestinationsConfig) normalized(service Config) (DestinationsConfig, error) {
-	if len(config.Destinations) == 0 {
-		return DestinationsConfig{}, invalid("destinations", "must contain at least one destination")
-	}
-	if len(config.Destinations) > service.Limits.MaxQueryValues {
-		return DestinationsConfig{}, invalid("destinations", fmt.Sprintf("must contain at most %d destinations", service.Limits.MaxQueryValues))
-	}
-	seen := make(map[string]struct{}, len(config.Destinations))
-	result := DestinationsConfig{
-		Destinations: slices.Clone(config.Destinations),
-		Concurrency:  config.Concurrency,
-	}
-	for _, destination := range result.Destinations {
-		if err := validateRequiredText("destinations", destination, service.Limits.MaxDestinationBytes); err != nil {
-			return DestinationsConfig{}, err
-		}
-		if _, exists := seen[destination]; exists {
-			return DestinationsConfig{}, invalid("destinations", fmt.Sprintf("contains duplicate %q", destination))
-		}
-		seen[destination] = struct{}{}
-	}
-	if result.Concurrency == 0 {
-		result.Concurrency = service.WorkerCount
-	}
-	if result.Concurrency < 1 || result.Concurrency > service.Limits.MaxDestinationWorkers {
-		return DestinationsConfig{}, invalid("concurrency", fmt.Sprintf("must be between 1 and %d", service.Limits.MaxDestinationWorkers))
-	}
-	return result, nil
+	return errors.Join(failures...)
 }

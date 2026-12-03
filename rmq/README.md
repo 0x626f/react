@@ -378,7 +378,7 @@ no queue takes:
 - An endpoint's `Start` uses the application context for its subscriptions, never
   the context passed to `Start`, which bounds that call only.
 - Deliver outbox records from a sink that calls one of your producers and returns
-  `nil` only after the broker confirms. `outbox/rmq` is deprecated.
+  `nil` only after the broker confirms. `outbox/rmq` is removed.
 - Test errors with `errors.Is`: `ErrTopology`, `ErrTopologyConflict`,
   `ErrTopologyNotReady`, `ErrPolicy`, `ErrEndpoint`, `ErrUnroutable`, `ErrNacked`.
 - Integration tests are gated by `RMQ_TEST_URL`; without it they skip.

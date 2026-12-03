@@ -137,6 +137,19 @@ for:
   `GetSignaturesForAddress`).
 - DTOs carry the domain noun (`FeeHistory`, `Quote`, `Vault`). No `Dto`, `Data`,
   `Info` or `Model` suffix unless the package already uses one.
+- **Exported names never start with their package name.** Callers already write
+  the package: `outbox.Service`, not `outbox.OutboxService` (a linter reports
+  "name starts with package name"). This covers structs, interfaces
+  (`outbox.IStore`, not `outbox.IOutboxStore`), constants, tokens
+  (`outbox.ServiceToken`), injection lists (`ServiceInjections`) and helpers
+  (`ProvideStore`). A name that is only the package's noun (`cipher.Cipher`)
+  or a different word that merely starts with the same letters is fine. When
+  two packages export the same short name, the qualifier tells them apart
+  (`outbox.Config`, `inbox.Config`); don't re-add the prefix. A token's string
+  value stays prefixed (`ServiceToken gioc.Token = "OutboxService"`), because
+  the container's namespace is global. Shipped names follow the renaming rule
+  in section 2: new and rewritten packages use the short form, and an existing
+  prefixed name is renamed only with a deprecated alias.
 - Helpers that require a held lock end in `Locked`.
 - Protocol and config values are lowercase (`evm`, `uniswap-v3`); JSON fields are
   lower camel case.

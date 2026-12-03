@@ -26,9 +26,9 @@ finds this file. Read the copy that matches the version the consumer pins.
 
   Some README examples in react lag the code (for example `observability.Module`
   takes no arguments). When the README and `go doc` disagree, `go doc` wins.
-- Read the package docs for the parts you use. `outbox` has its own
-  `outbox/README.md` with delivery and atomicity rules; read it in full before
-  using the outbox.
+- Read the package docs for the parts you use. `outbox` and `inbox` have their
+  own `README.md` with delivery and atomicity rules; read them in full before
+  using either.
 - Match the consumer's `go` directive to react's (`go 1.26` or later). Don't
   pin a different `gioc` version from the one react requires; let `go mod tidy`
   choose it.
@@ -395,16 +395,33 @@ var PostgresModule = reactpostgres.ForRepositories(
   readiness check, because a consumer whose queue is gone keeps the connection
   healthy.
 
-### Transactional outbox
+### Transactional outbox and inbox
 
-Select one adapter: `outbox.ForFeature(outbox.Postgres, outbox.DefaultConfig())`
-with `outbox.ProvidePostgresConfig` and React's PostgreSQL module, or
-`outbox.Redis` with `outbox.ProvideRedisConfig` and React's Redis module.
-Resolve `*outbox.Service`, then `Register` each sink and its destinations.
-`outbox/rmq` provides a RabbitMQ sink (deprecated: write an `IOutboxSink` that calls your own RMQ producer). Delivery is at least once: consumers
-must deduplicate by record ID. For PostgreSQL, append in the domain's
-transaction with `postgresStore.Bind(tx)`, and run the store's migrations at
-deployment before processing starts. Read `outbox/README.md` before using it.
+React ships contracts and services; it ships no store, no sink, no table and no
+conformance suite. Implement `outbox.IStore[Tx]`, `outbox.ISink`
+and `inbox.IStore[Tx]` over your own tables, where `Tx` is your
+unit-of-work type, and test them against the "Store requirements" sections of
+`outbox/README.md` and `inbox/README.md`.
+
+- Import `outbox.Register[Tx]()` and `inbox.Register[Tx]()` once each, with
+  `runtime.Register` in the application. Neither takes options.
+- Provide each port under its token from a **global** module
+  (`outbox.StoreToken`, `outbox.SinkToken`,
+  `inbox.StoreToken`, or the `Provide*` helpers), exactly once. Project
+  the configs with `config.Provider(outbox.ConfigToken, …)` and
+  `config.Provider(inbox.ConfigToken, …)`.
+- Inject `outbox.ServiceToken` and `inbox.ServiceToken` where you
+  need `Append`, `Replay` or `Accept`. A dynamic service that calls them
+  declares those tokens as dependency keys.
+- Compose a `MessageId` once from what makes the fact unique
+  (`outbox.JoinMessageId`, `outbox.DeriveMessageId`); never a random value per
+  attempt. The same id travels to the receiver's inbox.
+- The sink's `Dependencies()` lists the runtime keys of the services it
+  delivers through, and the sink must inject those services so that they are
+  registered before the outbox.
+- Delivery is at least once. `inbox.ErrExpired` means "possibly applied":
+  dead-letter the message, never drop it. Read `outbox/README.md` and
+  `inbox/README.md` before using either.
 
 ### Leases, cipher, observability
 

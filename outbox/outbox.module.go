@@ -1,112 +1,25 @@
 package outbox
 
-import (
-	"fmt"
-	"reflect"
-	"slices"
+import "github.com/0x626f/gioc"
 
-	"github.com/0x626f/gioc"
-)
+// ModuleToken is the token of the module Register builds. A container holds
+// one registration: gioc rejects a second module with this token.
+const ModuleToken = gioc.Token("Outbox")
 
-// StoreProviderFactory creates a fresh provider for an adapter store service at
-// the requested aggregate-store token. Applications normally select one of the
-// first-party feature values.
-type StoreProviderFactory func(token gioc.Token) gioc.IProvider
-
-// StoreFeature is an immutable storage adapter description selected by
-// ForFeature.
-type StoreFeature struct {
-	name     string
-	provider StoreProviderFactory
-}
-
-// DefineStoreFeature creates a feature descriptor without global mutable
-// registration or init side effects.
-func DefineStoreFeature(name string, provider StoreProviderFactory) StoreFeature {
-	if err := ValidateID(ID(name), DefaultLimits()); err != nil {
-		return StoreFeature{name: name}
-	}
-	return StoreFeature{name: name, provider: provider}
-}
-
-// Name returns the adapter's stable feature name.
-func (feature StoreFeature) Name() string { return feature.name }
-
-var (
-	// Postgres selects PostgresStoreService. Provide PostgresConfig at
-	// OutboxPostgresConfigToken and import React's PostgreSQL module.
-	Postgres = DefineStoreFeature("postgres", PostgresStoreServiceProvider)
-	// Redis selects RedisStoreService. Provide RedisConfig at
-	// OutboxRedisConfigToken and import React's Redis module.
-	Redis = DefineStoreFeature("redis", RedisStoreServiceProvider)
-)
-
-// ForFeature creates one outbox module backed by storage. The optional Config
-// controls its single service-level worker pool; omitting it uses DefaultConfig.
-// Sinks and routes are registered through Service.Register.
-func ForFeature(storage StoreFeature, configs ...Config) *gioc.Module {
-	moduleName := string(OutboxModuleToken) + ":" + storage.name
-	if storage.name == "" {
-		moduleName += "invalid"
-	}
-	module := gioc.NewModule(moduleName)
-
-	if storage.provider == nil {
-		module.Provide(invalidStoreFeatureProvider(storage))
-	} else {
-		module.Provide(storage.provider(OutboxStoreToken))
-	}
-	module.Provide(serviceConfigProvider(configs))
-	module.Provide(outboxServiceProvider())
-	module.Provide(ServiceCapabilityProviders(ModuleTokens())...)
-	return module
-}
-
-func serviceConfigProvider(configs []Config) gioc.IProvider {
-	copied := slices.Clone(configs)
-	return gioc.FactoryProvider(
-		OutboxConfigToken,
-		gioc.NewFactory(
-			nil,
-			gioc.Singleton,
-			func(gioc.Injections) (*Config, error) {
-				if len(copied) > 1 {
-					return nil, invalid("config", "ForFeature accepts at most one service config")
-				}
-				config := DefaultConfig()
-				if len(copied) == 1 {
-					config = copied[0]
-				}
-				return &config, nil
-			},
-		),
-		true,
+// Register builds the global module ModuleToken. It provides the
+// *Service[Tx] under ServiceToken, exported. It takes no options:
+// the consumer provides the IStore[Tx], the ISink and the initial
+// *Config under their tokens, from global modules, and the application
+// registers runtime.Register. Tx is the consumer's unit-of-work type and must
+// match the store's.
+//
+// The service constructor registers the service with the
+// runtime.ConfigurationService under ServiceToken, after the keys of
+// ISink.Dependencies, and starts it. A missing token fails composition.
+// A nil port, an invalid config or a failed registration fails the
+// constructor. A failed start is logged and leaves the key Failed.
+func Register[Tx any]() *gioc.Module {
+	return gioc.NewModule(ModuleToken).Global().Provide(
+		gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, newOutboxService[Tx]), true),
 	)
-}
-
-func invalidStoreFeatureProvider(feature StoreFeature) gioc.IProvider {
-	return gioc.FactoryProvider(
-		OutboxStoreToken,
-		gioc.NewFactory(
-			nil,
-			gioc.Singleton,
-			func(gioc.Injections) (IStore, error) {
-				return nil, fmt.Errorf("%w: outbox storage feature %q has no store service provider", ErrInvalidArgument, feature.name)
-			},
-		),
-		true,
-	)
-}
-
-func isNilValue(value any) bool {
-	if value == nil {
-		return true
-	}
-	reflected := reflect.ValueOf(value)
-	switch reflected.Kind() {
-	case reflect.Chan, reflect.Func, reflect.Interface, reflect.Map, reflect.Pointer, reflect.Slice:
-		return reflected.IsNil()
-	default:
-		return false
-	}
 }
