@@ -104,7 +104,8 @@ func withTimeout(ctx context.Context, timeout time.Duration) (context.Context, c
 }
 
 // copy builds the publication of a retry: the original with the retry count
-// and its first route set and, for a positive wait, a per-message expiration.
+// and its first route set and a per-message expiration: the wait when it is
+// positive, otherwise the original's.
 func (delivery *Delivery) copy(count int, wait time.Duration) OutcomeMessage {
 	headers := make(Args, len(delivery.raw.Headers)+3)
 	maps.Copy(headers, delivery.raw.Headers)
@@ -125,6 +126,7 @@ func (delivery *Delivery) copy(count int, wait time.Duration) OutcomeMessage {
 		AppId:           delivery.raw.AppId,
 		Body:            delivery.raw.Body,
 	}
+	message.Expiration = delivery.raw.Expiration
 	if wait > 0 {
 		message.Expiration = strconv.FormatInt(max(wait.Milliseconds(), 1), 10)
 	}

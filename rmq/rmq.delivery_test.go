@@ -57,6 +57,18 @@ func TestDeliveryRetryCopyKeepsTheMessageAndCountsTheRetry(t *testing.T) {
 	}
 }
 
+func TestDeliveryUndelayedRetryCopyKeepsTheOriginalExpiration(t *testing.T) {
+	raw := deliveryOf(newAcknowledger(), "m1", 0)
+	raw.Expiration = "60000"
+	delivery := jobsDelivery(raw)
+	if immediate := delivery.copy(1, 0); immediate.Expiration != "60000" {
+		t.Fatalf("expiration = %q, want 60000", immediate.Expiration)
+	}
+	if delayed := delivery.copy(1, 1500*time.Millisecond); delayed.Expiration != "1500" {
+		t.Fatalf("delayed expiration = %q, want 1500", delayed.Expiration)
+	}
+}
+
 func TestDeliveryRetryCopyKeepsTheOriginalRoute(t *testing.T) {
 	raw := deliveryOf(newAcknowledger(), "m1", 0)
 	raw.Exchange, raw.RoutingKey = "documents", "document.created"

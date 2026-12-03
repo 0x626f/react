@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"slices"
 	"sync"
 
@@ -94,7 +95,8 @@ func (lifecycle *Lifecycle) AddPreShutdownHook(hook ShutDownHook) {
 }
 
 // add appends hook to tier, or runs it when Shutdown has started and hooks are
-// enabled.
+// enabled. A late hook's panic is recovered and logged: the lifecycle has no
+// application logger, because the logger itself depends on it.
 func (lifecycle *Lifecycle) add(tier *[]ShutDownHook, hook ShutDownHook) {
 	lifecycle.mu.Lock()
 	late := lifecycle.started
@@ -103,7 +105,9 @@ func (lifecycle *Lifecycle) add(tier *[]ShutDownHook, hook ShutDownHook) {
 	}
 	lifecycle.mu.Unlock()
 	if late && lifecycle.shutdownHooksEnabled {
-		hook()
+		if err := run(hook); err != nil {
+			slog.Error("late shutdown hook failed", "component", "application", "error", err)
+		}
 	}
 }
 

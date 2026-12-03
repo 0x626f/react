@@ -98,6 +98,17 @@ func TestAHookAddedAfterShutdownRunsAtOnce(t *testing.T) {
 	}
 }
 
+func TestAPanickingHookAddedAfterShutdownIsRecovered(t *testing.T) {
+	lifecycle := lifecycleOf(t, NewOptions().WithName("orders"))
+	lifecycle.Shutdown()
+	lifecycle.AddHook(func() { panic("late boom") })
+	ran := false
+	lifecycle.AddPreShutdownHook(func() { ran = true })
+	if !ran {
+		t.Fatal("a hook did not run after a late hook panicked")
+	}
+}
+
 func TestDisabledShutdownHooksNeverRunButTheContextEnds(t *testing.T) {
 	lifecycle := lifecycleOf(t, NewOptions().WithName("orders").WithShutdownHooks(false))
 	ran := false
