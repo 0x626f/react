@@ -197,3 +197,31 @@ func TestSubscriptionLossIsAnErrorOnlyWhileTheServiceRuns(t *testing.T) {
 		})
 	})
 }
+
+func TestConsumeStopsWaitingForTheConnectionAtSubscribeTimeout(t *testing.T) {
+	service := fakeBroker(t, &fakeChannel{})
+	service.ready = make(chan struct{}) // the connection is down
+	policy := ConsumerPolicy{Concurrency: 1, Retry: testRetry, DiscardRejected: true, SubscribeTimeout: 20 * time.Millisecond}
+	if _, err := service.Consume(t.Context(), "jobs", policy); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("consume = %v, want %v", err, context.DeadlineExceeded)
+	}
+}
+
+func TestSubscribeTimeoutDoesNotLimitTheSubscriptionLife(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		channel := &fakeChannel{incoming: make(chan amqp091.Delivery, 1)}
+		policy := ConsumerPolicy{Concurrency: 1, Retry: testRetry, DiscardRejected: true, SubscribeTimeout: time.Second}
+		subscription, err := fakeBroker(t, channel).Consume(t.Context(), "jobs", policy)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(3 * policy.SubscribeTimeout)
+		channel.incoming <- deliveryOf(newAcknowledger(), "late", 0)
+		if delivery := <-subscription.Deliveries(); delivery.Message.ID != "late" {
+			t.Fatalf("delivery %q, want late", delivery.Message.ID)
+		}
+		if err = subscription.Close(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+	})
+}

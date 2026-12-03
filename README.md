@@ -337,7 +337,8 @@ broker := rmq.Register(rmq.Options().
   Publishing to a registered exchange while the registry is not applied fails
   with the retryable `rmq.ErrTopologyNotReady`.
 - `rmq.ConsumerPolicy`: `Concurrency` handlers read one stream with `Prefetch`
-  (default `Concurrency`); `HandlerTimeout` and `DrainTimeout` of zero mean no
+  (default `Concurrency`); `SubscribeTimeout` bounds the connection wait of the first
+  subscription; `HandlerTimeout`, `DrainTimeout` and `SubscribeTimeout` of zero mean no
   deadline (set one of them, or the runtime stop duration, so a stuck handler
   cannot hold shutdown; handlers see their context cancelled when the drain
   gives up); `Retry{Budget, Delay, MaxDelay}` needs a budget or a delay. The

@@ -16,6 +16,7 @@ func TestConsumerPolicyValidation(t *testing.T) {
 		"negative prefetch":  func(policy *ConsumerPolicy) { policy.Prefetch = -1 },
 		"negative handler":   func(policy *ConsumerPolicy) { policy.HandlerTimeout = -1 },
 		"negative drain":     func(policy *ConsumerPolicy) { policy.DrainTimeout = -1 },
+		"negative subscribe": func(policy *ConsumerPolicy) { policy.SubscribeTimeout = -1 },
 		"negative budget":    func(policy *ConsumerPolicy) { policy.Retry.Budget = -1 },
 		"negative delay":     func(policy *ConsumerPolicy) { policy.Retry.Delay = -1 },
 		"sub millisecond":    func(policy *ConsumerPolicy) { policy.Retry.Delay = time.Microsecond },

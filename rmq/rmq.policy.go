@@ -24,6 +24,12 @@ type ConsumerPolicy struct {
 	// HandlerTimeout bounds one Handle call; zero means no deadline. The
 	// handler context is detached from intake so accepted work drains on stop.
 	HandlerTimeout time.Duration
+	// SubscribeTimeout bounds opening the subscription, which waits for the
+	// connection while it reconnects; zero means no deadline of its own, so
+	// only the owner's context ends the wait. It does not limit the
+	// subscription's life, nor the restores after a lost channel. A consumer
+	// started by the runtime sets it below the runtime's start duration.
+	SubscribeTimeout time.Duration
 	// DrainTimeout bounds waiting for active handlers on stop; zero means wait
 	// until they settle. When it passes, the handler contexts are cancelled.
 	// With a zero DrainTimeout, a zero HandlerTimeout and no runtime stop
@@ -71,7 +77,7 @@ func (policy ConsumerPolicy) validate() error {
 		return fmt.Errorf("%w: concurrency must be at least 1", ErrPolicy)
 	case policy.Prefetch < 0:
 		return fmt.Errorf("%w: prefetch must not be negative", ErrPolicy)
-	case policy.HandlerTimeout < 0 || policy.DrainTimeout < 0:
+	case policy.HandlerTimeout < 0 || policy.DrainTimeout < 0 || policy.SubscribeTimeout < 0:
 		return fmt.Errorf("%w: timeouts must not be negative", ErrPolicy)
 	}
 	return policy.Retry.validate()

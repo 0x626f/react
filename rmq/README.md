@@ -206,6 +206,7 @@ the queue, or of the retry queue.
 | --- | --- |
 | `Concurrency` | invalid: at least 1 |
 | `Prefetch` | `Concurrency` |
+| `SubscribeTimeout` | no deadline of its own: opening the subscription waits for the connection until the owner's context ends |
 | `HandlerTimeout` | no deadline |
 | `DrainTimeout` | wait until active handlers settle |
 | `Retry.Budget` | no budget: never give up; needs a positive `Retry.Delay` |

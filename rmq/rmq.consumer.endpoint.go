@@ -141,6 +141,9 @@ func (endpoint *consumerEndpoint) ownerOf(queue string) string {
 	return ownerFor(endpoint.owner, endpoint.source, queue)
 }
 
+// subscribe declares the member's topology within ctx and subscribes it for
+// the life of intake. Opening the subscription waits at most
+// policy.SubscribeTimeout.
 func (endpoint *consumerEndpoint) subscribe(ctx, intake context.Context, current *activation, consumer IConsumer) error {
 	policy := consumer.Policy()
 	if err := policy.validate(); err != nil {

@@ -52,7 +52,8 @@ type Subscription struct {
 // Consume subscribes to queue on a channel of its own with the policy's
 // prefetch. The first subscription is made before Consume returns, so a
 // missing queue fails here. Afterwards the stream restores itself behind the
-// same Deliveries channel, until ctx ends or Close is called.
+// same Deliveries channel, until ctx ends or Close is called. The first
+// subscription waits for the connection at most policy.SubscribeTimeout.
 //
 // When ctx ends, intake stops but the channel stays open, so handlers still
 // settle the deliveries they hold; Deliveries closes, and Close releases the
@@ -77,7 +78,10 @@ func (service *Service) Consume(ctx context.Context, queue string, policy Consum
 		drained:  make(chan struct{}),
 		released: make(chan struct{}),
 	}
-	channel, source, err := subscription.subscribe(ctx)
+	// The wait is a bounded child of ctx; the subscription itself keeps ctx.
+	wait, endWait := withTimeout(ctx, policy.SubscribeTimeout)
+	channel, source, err := subscription.subscribe(wait, ctx)
+	endWait()
 	if err != nil {
 		cancel()
 		return nil, err
@@ -139,9 +143,11 @@ func (subscription *Subscription) release() error {
 	return nil
 }
 
-// subscribe opens a channel, sets QoS and starts the consumer.
-func (subscription *Subscription) subscribe(ctx context.Context) (IChannel, <-chan amqp091.Delivery, error) {
-	opened, err := subscription.service.ChannelContext(ctx)
+// subscribe opens a channel, sets QoS and starts the consumer. wait bounds
+// opening the channel; the consumer lives as long as life, because amqp091
+// cancels it when its context ends.
+func (subscription *Subscription) subscribe(wait, life context.Context) (IChannel, <-chan amqp091.Delivery, error) {
+	opened, err := subscription.service.ChannelContext(wait)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -149,7 +155,7 @@ func (subscription *Subscription) subscribe(ctx context.Context) (IChannel, <-ch
 		_ = opened.Close()
 		return nil, nil, fmt.Errorf("rmq: set prefetch of %q: %w", subscription.queue, err)
 	}
-	source, err := opened.ConsumeWithContext(ctx, subscription.queue, "", false, false, false, false, nil)
+	source, err := opened.ConsumeWithContext(life, subscription.queue, "", false, false, false, false, nil)
 	if err != nil {
 		_ = opened.Close()
 		return nil, nil, fmt.Errorf("rmq: consume %q: %w", subscription.queue, err)
@@ -200,7 +206,7 @@ func (subscription *Subscription) pump(channel IChannel, source <-chan amqp091.D
 				return
 			}
 			var err error
-			if channel, source, err = subscription.subscribe(subscription.ctx); err == nil {
+			if channel, source, err = subscription.subscribe(subscription.ctx, subscription.ctx); err == nil {
 				subscription.service.logInfo("RabbitMQ subscription to %s is restored", subscription.queue)
 				break
 			}
