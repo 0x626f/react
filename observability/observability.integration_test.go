@@ -22,7 +22,6 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		gioc.NewModule("ReactIntegrationIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
 		application.Register(application.NewOptions().WithName("pricing")),
 		observability.Module(),
 	); err != nil {
@@ -55,9 +54,16 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 // newService builds a service as the container does, for name and id.
 func newService(t *testing.T, name string, id *string) *observability.Service {
 	t.Helper()
+	return newTaggedService(t, name, id, nil)
+}
+
+// newTaggedService builds a service as the container does, for name, id and tag.
+func newTaggedService(t *testing.T, name string, id, tag *string) *observability.Service {
+	t.Helper()
 	service, err := observability.NewService(gioc.Injections{
 		{Token: react.ApplicationNameToken, Instance: name},
 		{Token: react.ApplicationIdToken, Instance: id},
+		{Token: react.ApplicationTagToken, Instance: tag},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -213,16 +219,16 @@ func (*plainLogger) Error(string, ...any)   {}
 func (*plainLogger) Fatal(string, ...any)   {}
 func (*plainLogger) Panic(string, ...any)   {}
 
-func TestRecordsCarryTheApplicationNameAndInstanceId(t *testing.T) {
+func TestRecordsCarryTheApplicationNameInstanceIdAndTag(t *testing.T) {
 	var out bytes.Buffer
-	id := "pricing-1"
-	service := newService(t, "pricing", &id)
+	id, tag := "pricing-1", "prod"
+	service := newTaggedService(t, "pricing", &id, &tag)
 	_ = service.SetLogger(bufferLogger(&out, author.INFO))
 	if err := service.Info(observability.WithTraceId(context.Background(), "4bf9"), "ready"); err != nil {
 		t.Fatal(err)
 	}
 	line := strings.TrimSpace(out.String())
-	if !strings.HasPrefix(line, `{"service":{"name":"pricing","instance":{"id":"pricing-1"}},"traceId":"4bf9"`) {
+	if !strings.HasPrefix(line, `{"service":{"name":"pricing","instance":{"id":"pricing-1"},"tag":"prod"},"traceId":"4bf9"`) {
 		t.Fatalf("record %s", line)
 	}
 	out.Reset()
@@ -267,5 +273,26 @@ func TestWithAttributeAppendsWithoutChangingTheParent(t *testing.T) {
 	}
 	if observability.ContextAttributes(nil) != nil { //nolint:staticcheck // a nil ctx is accepted
 		t.Fatal("nil context attributes")
+	}
+}
+
+func TestRecordsCarryTheGeneratedApplicationIdentity(t *testing.T) {
+	container := gioc.NewContainer()
+	if err := container.AddModules(application.Register(application.NewOptions().WithName("pricing")), observability.ServiceModule()); err != nil {
+		t.Fatal(err)
+	}
+	if err := container.Run(); err != nil {
+		t.Fatal(err)
+	}
+	service, err := gioc.Get[*observability.Service](container, react.ObservabilityServiceToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	_ = service.SetLogger(bufferLogger(&out, author.INFO))
+	_ = service.Info(context.Background(), "ready")
+	line := strings.TrimSpace(out.String())
+	if !strings.HasPrefix(line, `{"service":{"name":"pricing","instance":{"id":"application-id-`) || !strings.Contains(line, `"tag":"application-tag-`) {
+		t.Fatalf("record %s", line)
 	}
 }

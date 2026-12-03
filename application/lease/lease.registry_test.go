@@ -382,7 +382,7 @@ func TestRefreshMustBeShorterThanTheTTLNamesBothValues(t *testing.T) {
 	}
 }
 
-func TestModuleNeedsTheApplicationIdentity(t *testing.T) {
+func TestModuleUsesTheApplicationIdentity(t *testing.T) {
 	store := gioc.NewModule("Store").Global().Provide(gioc.ValueProvider[ILeaseStore](react.LeaseStoreToken, &memoryStore{}, true))
 	build := func(options *application.Options) error {
 		container := gioc.NewContainer()
@@ -394,11 +394,8 @@ func TestModuleNeedsTheApplicationIdentity(t *testing.T) {
 	if err := build(application.NewOptions().WithName("token-ramp").WithId("a").WithTag("prod")); err != nil {
 		t.Fatalf("with an ID and a tag = %v", err)
 	}
-	if err := build(application.NewOptions().WithName("token-ramp").WithTag("prod")); err == nil || !strings.Contains(err.Error(), string(react.ApplicationIdToken)) {
-		t.Fatalf("without an ID = %v, want an error naming %s", err, react.ApplicationIdToken)
-	}
-	if err := build(application.NewOptions().WithName("token-ramp").WithId("a")); err == nil || !strings.Contains(err.Error(), string(react.ApplicationTagToken)) {
-		t.Fatalf("without a tag = %v, want an error naming %s", err, react.ApplicationTagToken)
+	if err := build(application.NewOptions().WithName("token-ramp")); err != nil {
+		t.Fatalf("with a generated ID and tag = %v", err)
 	}
 }
 

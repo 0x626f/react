@@ -108,8 +108,8 @@ hooks. It starts nothing: services start themselves from their constructors
 var Root = gioc.NewModule("Orders").Global().Import(
 	application.Register(application.NewOptions().
 		WithName("orders").
-		WithId(instanceID). // react.ApplicationIdToken; only provided when set
-		WithTag("prod")),   // react.ApplicationTagToken; the lease registry needs both
+		WithId(instanceID). // react.ApplicationIdToken; generated as application-id-<uuid> when unset
+		WithTag("prod")),   // react.ApplicationTagToken; generated as application-tag-<uuid> when unset
 	ConfigModule,           // config.Register, section 5
 	observability.Module(), // logger + per-consumer observability services
 	reactpostgres.ForRepositories( // section 7
@@ -127,9 +127,9 @@ if err = process.Run(); err != nil {
 }
 ```
 
-An unset ID or tag is not provided, so a module that injects
-`react.ApplicationIdToken` (the lease registry, `observability.Module()`) fails
-composition naming it: call `WithId`, or project the ID from the configuration.
+An unset ID or tag is generated (`application-id-<uuid>`,
+`application-tag-<uuid>`, once per `Register` module). Because `Register` always
+provides both tokens, a configuration projection must not provide them too.
 
 The domain module is `Global()`, imports `runtime.Register` and registers its
 services from their constructors (section 6):
@@ -428,8 +428,7 @@ unit-of-work type, and test them against the "Store requirements" sections of
 - `lease.Register(lease.NewOptions[S]().WithKey(…))` gives a
   `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
   (there is no built-in store: provide your own `lease.ILeaseStore`).
-  Without `WithId` and `WithTag` composition fails naming the missing
-  token; with a nil store the registry is nil and guards nothing. `Release`,
+  Its holder identity is the application's ID and tag; with a nil store the registry is nil and guards nothing. `Release`,
   `Retain` and `Close` return store failures.
 - `cipher.Module()` resolves a new, unconfigured `*cipher.CipherService` per
   consumer: call `SetAlgorithm(ctx, cipher.AES256GCM)` and `SetKey(ctx, key)`

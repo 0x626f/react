@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"os"
+	"regexp"
+	"strings"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -123,16 +125,22 @@ func resolve[T any](t *testing.T, token gioc.Token, modules ...*gioc.Module) (T,
 	return gioc.Get[T](container, token, root)
 }
 
-func TestRegisterProvidesIdentityOnlyWhenSet(t *testing.T) {
+func TestRegisterProvidesTheIdentityItIsGivenOrGeneratesIt(t *testing.T) {
 	name, err := resolve[string](t, react.ApplicationNameToken, Register(NewOptions().WithName("orders")))
 	if err != nil || name != "orders" {
 		t.Fatalf("name = %q, %v", name, err)
 	}
-	if _, err := resolve[*string](t, react.ApplicationIdToken, Register(NewOptions().WithName("orders"))); err == nil {
-		t.Fatal("an unset id was provided")
+	generated := regexp.MustCompile(`^application-(id|tag)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+	unset := Register(NewOptions().WithName("orders"))
+	first, err := resolve[*string](t, react.ApplicationIdToken, unset)
+	if err != nil || !strings.HasPrefix(*first, GeneratedIdPrefix) || !generated.MatchString(*first) {
+		t.Fatalf("generated id = %v, %v", first, err)
 	}
-	if _, err := resolve[*string](t, react.ApplicationTagToken, Register(NewOptions().WithName("orders"))); err == nil {
-		t.Fatal("an unset tag was provided")
+	if again, err := resolve[*string](t, react.ApplicationIdToken, Register(NewOptions().WithName("orders"))); err != nil || *again == *first {
+		t.Fatalf("separate applications share the id %v: %v", again, err)
+	}
+	if tag, err := resolve[*string](t, react.ApplicationTagToken, unset); err != nil || !strings.HasPrefix(*tag, GeneratedTagPrefix) || !generated.MatchString(*tag) {
+		t.Fatalf("generated tag = %v, %v", tag, err)
 	}
 	options := NewOptions().WithName("orders").WithId("instance-1").WithTag("prod")
 	if id, err := resolve[*string](t, react.ApplicationIdToken, Register(options)); err != nil || *id != "instance-1" {

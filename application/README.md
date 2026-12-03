@@ -1,8 +1,8 @@
 # Application
 
 Package `github.com/0x626f/react/application` composes a Go process from GIOC
-modules. `Register` supplies the application name, optional instance ID and
-tag, the signal-aware lifetime context, and shutdown hooks. `Setup` builds one
+modules. `Register` supplies the application name, the instance ID and
+tag (generated when not set), the signal-aware lifetime context, and shutdown hooks. `Setup` builds one
 graph from a root module that imports `Register` and the domain modules. `Run`
 waits for the application to end, then closes
 infrastructure. Services start themselves while the domain is constructed.
@@ -66,9 +66,10 @@ it fails with `ErrBootstrap` when the root module does not import `Register`.
 `Register` provides the application name, `context.Context` and `react.ILifecycle`
 under `react.ApplicationNameToken`, `react.ApplicationContextToken` and
 `react.ApplicationLifecycleToken`. The instance ID and tag
-(`react.ApplicationIdToken`, `react.ApplicationTagToken`) are provided only when
-`WithId` and `WithTag` set them, so a module that injects one fails composition
-when it is missing. Use `Register` directly with a container when a command
+(`react.ApplicationIdToken`, `react.ApplicationTagToken`) are always provided:
+the values of `WithId` and `WithTag`, or, when one is not set, a generated
+`application-id-<uuid>` or `application-tag-<uuid>` (once per `Register`
+module, so every consumer sees the same value). Use `Register` directly with a container when a command
 needs a lifetime and shutdown hooks. The caller owns shutdown in this setup.
 
 ```go

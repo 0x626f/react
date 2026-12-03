@@ -7,13 +7,11 @@ import "github.com/0x626f/gioc"
 const (
 	// ApplicationNameToken resolves the application's name (string).
 	ApplicationNameToken gioc.Token = "ApplicationName"
-	// ApplicationIdToken resolves the application instance ID (*string). It is
-	// provided only when application.Options.WithId sets it, or a
-	// configuration projection provides it.
+	// ApplicationIdToken resolves the application instance ID (*string): the one
+	// application.Options.WithId sets, or "application-id-<uuid>".
 	ApplicationIdToken gioc.Token = "ApplicationId"
-	// ApplicationTagToken resolves the application's deployment tag (*string).
-	// It is provided only when application.Options.WithTag sets it, or a
-	// configuration projection provides it.
+	// ApplicationTagToken resolves the application's deployment tag (*string): the
+	// one application.Options.WithTag sets, or "application-tag-<uuid>".
 	ApplicationTagToken gioc.Token = "ApplicationTag"
 	// ApplicationContextToken resolves the application's lifetime
 	// context.Context.

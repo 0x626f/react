@@ -14,9 +14,10 @@ use a small map-backed `ILeaseStore`.
 ## Register a partition registry
 
 The application module supplies the name, the unique instance ID (`WithId`)
-and the deployment tag (`WithTag`). The registry requires both: an application
-that sets neither provides no token, and composition fails naming the missing
-one. The store module
+and the deployment tag (`WithTag`); an application that sets neither gets a
+generated `application-id-<uuid>` and `application-tag-<uuid>`, which are only
+unique per process start, so set `WithId` where holders must be recognisable
+across restarts. The store module
 provides `react.LeaseStoreToken`, and `lease.Register` provides
 `*lease.Registry[string]` under `react.LeaseRegistryToken`. Instances
 coordinating the same resource use the same key and distinct IDs.
@@ -59,8 +60,7 @@ TTL, and durations must not be negative. Invalid options fail composition with
 `react.LeaseStoreToken` value that is not an `ILeaseStore`.
 
 The registry resolves to nil when the store resolves nil or the instance ID is
-the empty string. An application that sets no ID or tag fails composition
-instead. Applications that require exclusive ownership should check for nil
+the empty string. Applications that require exclusive ownership should check for nil
 during setup.
 
 `Release`, `Retain` and `Close` return the store failures, wrapping

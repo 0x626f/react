@@ -1,5 +1,6 @@
 // Package observability provides the application logger (LoggerModule) and
-// Service, which writes JSON records (JsonLogRecord) that carry the telemetry
+// Service, which writes JSON records (JsonLogRecord) that carry the
+// application's identity (name, instance ID, deployment tag) and the telemetry
 // values of their context (trace and span IDs, correlation and request IDs).
 package observability
 
@@ -30,8 +31,9 @@ type JsonLogRecord = *author.JsonLogRecord
 
 const (
 	// ServiceField is the record object of the application:
-	// {"name": …, "instance": {"id": …}}, the OpenTelemetry resource
-	// attributes service.name and service.instance.id.
+	// {"name": …, "instance": {"id": …}, "tag": …}, where name and instance.id
+	// are the OpenTelemetry resource attributes service.name and
+	// service.instance.id and tag is the deployment tag.
 	ServiceField = "service"
 	// AttributesField is the record object of the context's Attributes.
 	AttributesField = "attributes"
@@ -39,20 +41,20 @@ const (
 
 // Service writes JSON records (JsonLogRecord) through the *author.Logger it
 // is given once. Every record holds the application's "service" object
-// ({"name", "instance": {"id"}}, when set), the telemetry values and
+// ({"name", "instance": {"id"}, "tag"}, each when set), the telemetry values and
 // "attributes" of its context and its message, with the logger's level and
 // timestamp.
 type Service struct {
-	name, id string
+	name, id, tag string
 
 	mu     sync.RWMutex
 	logger *author.Logger
 }
 
 // ServiceInjections are the dependencies of a Service: the application's
-// name and instance ID, either of which may be empty. Its logger is set by its
-// consumer (BaseService sets the service's own logger).
-var ServiceInjections = gioc.Inject(react.ApplicationNameToken, react.ApplicationIdToken)
+// name, instance ID and deployment tag, any of which may be empty or nil. Its
+// logger is set by its consumer (BaseService sets the service's own logger).
+var ServiceInjections = gioc.Inject(react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
 
 // NewService builds a Service for the application, without a logger.
 func NewService(injections gioc.Injections) (*Service, error) {
@@ -61,6 +63,9 @@ func NewService(injections gioc.Injections) (*Service, error) {
 	service.name, _ = gioc.Resolve[string](react.ApplicationNameToken, injections)
 	if id, _ := gioc.Resolve[*string](react.ApplicationIdToken, injections); id != nil {
 		service.id = *id
+	}
+	if tag, _ := gioc.Resolve[*string](react.ApplicationTagToken, injections); tag != nil {
+		service.tag = *tag
 	}
 	return service, nil
 }
@@ -86,7 +91,7 @@ func (service *Service) SetLogger(logger react.ILogger) error {
 }
 
 // Record starts a JSON record holding the application's "service" object
-// (when its name or instance ID is set), the telemetry values of ctx and its
+// (each of its name, instance ID and tag that is set), the telemetry values of ctx and its
 // "attributes" object; add fields
 // and write it at a level, for example Record(ctx).String("pair", pair).Info(msg).
 func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
@@ -100,8 +105,8 @@ func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 		return nil, ErrNoLogger
 	}
 	record := logger.JSON()
-	if service.name != "" || service.id != "" {
-		record.Object(ServiceField, serviceObject{name: service.name, id: service.id})
+	if service.name != "" || service.id != "" || service.tag != "" {
+		record.Object(ServiceField, serviceObject{name: service.name, id: service.id, tag: service.tag})
 	}
 	for _, key := range ContextKeys {
 		if value := Value(ctx, key); value != "" {

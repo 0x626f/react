@@ -35,12 +35,17 @@ func Register(options *Options) *gioc.Module {
 		}), true))
 	}
 	module.Provide(gioc.ValueProvider(react.ApplicationNameToken, options.name, true))
-	if options.id != nil {
-		module.Provide(gioc.ValueProvider(react.ApplicationIdToken, options.id, true))
+	id, tag := options.id, options.tag
+	if id == nil {
+		id = new(GeneratedIdPrefix + newUUID())
 	}
-	if options.tag != nil {
-		module.Provide(gioc.ValueProvider(react.ApplicationTagToken, options.tag, true))
+	if tag == nil {
+		tag = new(GeneratedTagPrefix + newUUID())
 	}
+	module.Provide(
+		gioc.ValueProvider(react.ApplicationIdToken, id, true),
+		gioc.ValueProvider(react.ApplicationTagToken, tag, true),
+	)
 	return module
 }
 

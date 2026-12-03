@@ -61,8 +61,9 @@ func writeValue(record *author.JsonLogRecord, name string, value any) {
 	}
 }
 
-// serviceObject is the record's "service" object: {"name", "instance": {"id"}}.
-type serviceObject struct{ name, id string }
+// serviceObject is the record's "service" object:
+// {"name", "instance": {"id"}, "tag"}.
+type serviceObject struct{ name, id, tag string }
 
 func (service serviceObject) Marshall(record *author.JsonLogRecord) {
 	if service.name != "" {
@@ -70,6 +71,9 @@ func (service serviceObject) Marshall(record *author.JsonLogRecord) {
 	}
 	if service.id != "" {
 		record.Object("instance", instanceObject{id: service.id})
+	}
+	if service.tag != "" {
+		record.String("tag", service.tag)
 	}
 }
 

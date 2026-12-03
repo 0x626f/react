@@ -17,8 +17,8 @@ type Options struct {
 	noShutdownHooks bool
 }
 
-// NewOptions returns empty Options. Defaults: no identity is provided besides
-// the name, which is required; os.Interrupt and SIGTERM end the application;
+// NewOptions returns empty Options. Defaults: the name is required, and an
+// instance ID and deployment tag are generated (see WithId and WithTag); os.Interrupt and SIGTERM end the application;
 // the lifetime context derives from context.Background(); shutdown hooks run.
 func NewOptions() *Options {
 	return &Options{}
@@ -30,15 +30,15 @@ func (options *Options) WithName(name string) *Options {
 	return options
 }
 
-// WithId identifies this instance (react.ApplicationIdToken). Without it the
-// token is not provided, unless the configuration projects it.
+// WithId identifies this instance (react.ApplicationIdToken). Without it Register
+// generates "application-id-<uuid>", once per module.
 func (options *Options) WithId(id string) *Options {
 	options.id = &id
 	return options
 }
 
-// WithTag names the deployment (react.ApplicationTagToken). Without it the
-// token is not provided.
+// WithTag names the deployment (react.ApplicationTagToken). Without it Register
+// generates "application-tag-<uuid>", once per module.
 func (options *Options) WithTag(tag string) *Options {
 	options.tag = &tag
 	return options

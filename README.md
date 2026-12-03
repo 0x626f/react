@@ -458,11 +458,13 @@ contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.LoggerConfigToken`. `observability.Module()` imports it and
 `observability.ServiceModule()`, which gives every consumer a new
 `*observability.Service` (`react.ObservabilityServiceToken`) without a logger.
-The service resolves the application's name (`react.ApplicationNameToken`)
-and instance ID (`react.ApplicationIdToken`), which the application shell
-provides, and starts every record with them, when set, as the object
-`"service": {"name": …, "instance": {"id": …}}` (the OpenTelemetry resource
-attributes `service.name` and `service.instance.id`).
+The service resolves the application's name (`react.ApplicationNameToken`),
+instance ID (`react.ApplicationIdToken`) and deployment tag
+(`react.ApplicationTagToken`), which the application shell provides (generated
+as `application-id-<uuid>` and `application-tag-<uuid>` when not set), and
+starts every record with them as the object
+`"service": {"name": …, "instance": {"id": …}, "tag": …}` (the OpenTelemetry
+resource attributes `service.name` and `service.instance.id`, plus the tag).
 
 A service's logger is an `*author.Logger` set once with `SetLogger` (a second
 call is `ErrLoggerSet`, another `react.ILogger` is `ErrUnsupportedLogger`);
@@ -587,6 +589,7 @@ github.com/0x626f/react
 │   │   └── runtime.types.go  # IDynamicService, IConfigurationStore, DynamicServiceStatus, errors
 │   ├── application.base.service.go  # BaseServiceInjections, BaseService, BaseConfigurableService, InjectFromBase
 │   ├── application.lifecycle.go  # Lifecycle
+│   ├── application.identity.go  # GeneratedIdPrefix, GeneratedTagPrefix, the generated instance ID and tag
 │   ├── application.module.go  # Register
 │   ├── application.options.go  # Options, NewOptions and its With methods
 │   ├── application.setup.go  # Setup, Process.Run
