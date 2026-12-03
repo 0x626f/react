@@ -11,6 +11,7 @@ import (
 	"github.com/0x626f/author"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/config"
 	"github.com/0x626f/react/application/runtime"
 )
@@ -69,7 +70,7 @@ func newOutboxService[Tx any](values gioc.Injections) (*Service[Tx], error) {
 		store:  store,
 		sink:   sink,
 		logger: logger,
-		appCtx: gioc.MustResolve[context.Context](react.ApplicationContextToken, values),
+		appCtx: application.ResolveContext(values),
 	}
 	snapshot := *initial
 	service.config.Store(&snapshot)

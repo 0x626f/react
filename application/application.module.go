@@ -62,7 +62,7 @@ func contextModule(parent context.Context, interruptions []os.Signal, shutdownHo
 			return newLifecycle(ctx, cancel, stop, shutdownHooks), nil
 		}), true),
 		gioc.FactoryProvider(react.ApplicationContextToken, gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (context.Context, error) {
-			return gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values).ctx, nil
+			return ResolveLifecycle(values).ctx, nil
 		}), true),
 	)
 }
@@ -84,4 +84,34 @@ func interruptible(parent context.Context, signals []os.Signal) (context.Context
 		}
 	}()
 	return ctx, cancel, stop
+}
+
+// ResolveName returns the application's name provided as
+// react.ApplicationNameToken. It panics when the token is not provided.
+func ResolveName(injections gioc.Injections) string {
+	return gioc.MustResolve[string](react.ApplicationNameToken, injections)
+}
+
+// ResolveId returns the application instance ID provided as
+// react.ApplicationIdToken. It panics when the token is not provided.
+func ResolveId(injections gioc.Injections) *string {
+	return gioc.MustResolve[*string](react.ApplicationIdToken, injections)
+}
+
+// ResolveTag returns the application's deployment tag provided as
+// react.ApplicationTagToken. It panics when the token is not provided.
+func ResolveTag(injections gioc.Injections) *string {
+	return gioc.MustResolve[*string](react.ApplicationTagToken, injections)
+}
+
+// ResolveContext returns the application's lifetime context provided as
+// react.ApplicationContextToken. It panics when the token is not provided.
+func ResolveContext(injections gioc.Injections) context.Context {
+	return gioc.MustResolve[context.Context](react.ApplicationContextToken, injections)
+}
+
+// ResolveLifecycle returns the *Lifecycle provided as
+// react.ApplicationLifecycleToken. It panics when the token is not provided.
+func ResolveLifecycle(injections gioc.Injections) *Lifecycle {
+	return gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, injections)
 }

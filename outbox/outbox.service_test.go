@@ -654,7 +654,7 @@ func testDependencyOrder(t *testing.T) {
 		return sink, nil
 	}), true), gioc.FactoryProvider(dependencyToken, gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken), gioc.Singleton, func(values gioc.Injections) (*dependencyService, error) {
 		values.Require(runtime.ConfigurationServiceToken, react.ApplicationContextToken)
-		dependency.services = gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+		dependency.services = runtime.ResolveConfigurationService(values)
 		if err := dependency.services.Register(dependencyToken, dependency, &fixtureOtherConfig{}); err != nil {
 			return nil, err
 		}

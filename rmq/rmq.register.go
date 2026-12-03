@@ -10,6 +10,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/runtime"
 )
 
@@ -209,7 +210,7 @@ func endpointProvider[T any](token gioc.Token, injections []gioc.Token, construc
 		if broker == nil || services == nil {
 			return zero, fmt.Errorf("%w: endpoint %q needs the RabbitMQ service (rmq.Register with a ModuleConfig) and the runtime service", ErrEndpoint, token)
 		}
-		appCtx := gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
+		appCtx := application.ResolveContext(values)
 		if err = services.Register(token, endpoint(broker, appCtx, value), &endpointSettings{}, slices.Clone(injections)...); err != nil {
 			return zero, fmt.Errorf("rmq: register endpoint %q: %w", token, err)
 		}

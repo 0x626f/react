@@ -15,6 +15,7 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/gota/workers"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/observability"
 	goredis "github.com/redis/go-redis/v9"
 )
 
@@ -110,10 +111,10 @@ var _ IStreamsService = (*StreamsService)(nil)
 // inbound worker pool.
 func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	injections.Require(StreamsServiceInjections...)
-	baseService := gioc.MustResolve[*Service](ServiceToken, injections)
+	baseService := ResolveService(injections)
 	configured := gioc.MustResolve[*StreamsConfig](StreamsConfigToken, injections)
 	lifecycle := gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, injections)
-	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
+	logger := observability.ResolveLogger(injections)
 	if baseService == nil || baseService.client == nil {
 		// Without Redis there are no streams.
 		return nil, nil

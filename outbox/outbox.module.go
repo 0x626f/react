@@ -19,3 +19,10 @@ func Register[Tx any]() *gioc.Module {
 		gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, newOutboxService[Tx]), true),
 	)
 }
+
+// ResolveService returns the *Service[Tx] injected as ServiceToken. Tx must
+// match the type the service was registered with. It panics when ServiceToken
+// is not provided.
+func ResolveService[Tx any](injections gioc.Injections) *Service[Tx] {
+	return gioc.MustResolve[*Service[Tx]](ServiceToken, injections)
+}

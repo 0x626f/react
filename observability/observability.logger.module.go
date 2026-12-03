@@ -39,7 +39,7 @@ func LoggerModule() *gioc.Module {
 					ValueScope: gioc.Prototype,
 					Constructor: func(injections gioc.Injections) (react.ILogger, error) {
 						injections.Require(react.LoggerConfigToken)
-						config := gioc.MustResolve[*LoggerConfig](react.LoggerConfigToken, injections)
+						config := ResolveLoggerConfig(injections)
 
 						return author.New(author.Config{
 							Level:           config.Level,
@@ -51,4 +51,16 @@ func LoggerModule() *gioc.Module {
 				true,
 			),
 		)
+}
+
+// ResolveLogger returns the react.ILogger provided as react.LoggerToken. It
+// panics when the token is not provided.
+func ResolveLogger(injections gioc.Injections) react.ILogger {
+	return gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
+}
+
+// ResolveLoggerConfig returns the *LoggerConfig provided as
+// react.LoggerConfigToken. It panics when the token is not provided.
+func ResolveLoggerConfig(injections gioc.Injections) *LoggerConfig {
+	return gioc.MustResolve[*LoggerConfig](react.LoggerConfigToken, injections)
 }

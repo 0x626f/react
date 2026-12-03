@@ -79,7 +79,24 @@ Everything crosses boundaries through **tokens** (`gioc.Token`, a string).
   `true`). Since gioc v0.4.0 a global module hides its non-exported providers
   from other modules and doesn't pass on its imports. For the full gioc rules,
   read `ai/skills/gioc-usage/SKILL.md` in the gioc module.
-- Resolve inside a factory with `gioc.MustResolve[T](token, values)` (or
+- Resolve a react value inside a factory with the package's typed helper,
+  which wraps `gioc.MustResolve` and panics when the token is not provided.
+  Prefer it to `gioc.MustResolve[T](Token, values)`:
+  - `application`: `ResolveName`, `ResolveId`, `ResolveTag`,
+    `ResolveContext`, `ResolveLifecycle`;
+  - `application/config`: `ResolveConfig[T]` (default token only; a
+    `WithToken` or projection token resolves with `gioc.MustResolve`);
+  - `application/lease`: `ResolveRegistry[S]`, `ResolveStore`;
+  - `application/runtime`: `ResolveConfigurationService`;
+  - `observability`: `ResolveService`, `ResolveLogger`, `ResolveLoggerConfig`;
+  - `cipher`: `ResolveService`;
+  - `postgres`: `ResolveDataSource`, `ResolvePool` (nil without a Config);
+  - `redis` (`reactredis`): `ResolveService`, `ResolveStreamsService`;
+  - `rmq` (`reactrmq`): `ResolveService`;
+  - `outbox`, `inbox`: `ResolveService[Tx]`.
+
+  Resolve other values with
+  `gioc.MustResolve[T](token, values)` (or
   `gioc.Resolve` when a missing value is acceptable). Resolve from outside the
   graph with `gioc.Get[T](container, token)`.
 - Name the consumer's own tokens as `gioc.Token` constants
@@ -174,7 +191,7 @@ var DomainModule = gioc.NewModule("OrdersModule").Global().
 			gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken),
 			gioc.Singleton,
 			func(values gioc.Injections) (*OrdersWorker, error) {
-				services := gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+				services := runtime.ResolveConfigurationService(values)
 				ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
 				worker := &OrdersWorker{settings: &Settings{BatchSize: 100}}
 				if err := services.Register(OrdersWorkerToken, worker, worker.settings); err != nil {

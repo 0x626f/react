@@ -256,7 +256,7 @@ const EventsToken = gioc.Token("EventsProducer")
 type events struct{ broker *rmq.Service }
 
 func newEvents(values gioc.Injections) (rmq.IProducer, error) {
-    return &events{broker: gioc.MustResolve[*rmq.Service](rmq.ServiceToken, values)}, nil
+    return &events{broker: rmq.ResolveService(values)}, nil
 }
 
 func (producer *events) Topology() rmq.Topology {
@@ -590,18 +590,18 @@ github.com/0x626f/react
 │   │   ├── config.decode.go  # decoding policy for JSON, YAML and TOML
 │   │   ├── config.errors.go  # ErrProvider, ErrDuplicate, ErrType, ErrFormat, ErrDecode
 │   │   ├── config.loader.go  # Load, Into, DecodeFile
-│   │   ├── config.module.go  # Register
+│   │   ├── config.module.go  # Register, ResolveConfig
 │   │   ├── config.options.go  # RegisterOptions, Options and its With methods
 │   │   └── config.types.go  # IConfig, Projection, Provider, Resource, Source
 │   ├── lease/
 │   │   ├── lease.errors.go  # ErrOptions, ErrUnavailable
-│   │   ├── lease.module.go  # Register
+│   │   ├── lease.module.go  # Register, ResolveRegistry, ResolveStore
 │   │   ├── lease.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry
 │   │   └── lease.types.go  # defaults, Holder, ILeaseStore, ConflictError
 │   ├── runtime/
 │   │   ├── runtime.errors.go  # ErrInvalid, ErrCycle, ErrUnknown, ErrRejected
-│   │   ├── runtime.module.go  # Register
+│   │   ├── runtime.module.go  # Register, ResolveConfigurationService
 │   │   ├── runtime.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── runtime.service.go  # ConfigurationService
 │   │   ├── runtime.tokens.go  # ConfigurationServiceToken, ConfigurationStoreToken, ProvideConfigurationStore
@@ -610,7 +610,7 @@ github.com/0x626f/react
 │   ├── application.lifecycle.go  # Lifecycle
 │   ├── application.errors.go  # ErrBootstrap, ErrRan
 │   ├── application.identity.go  # GeneratedIdPrefix, GeneratedTagPrefix, the generated instance ID and tag
-│   ├── application.module.go  # Register
+│   ├── application.module.go  # Register, ResolveName, ResolveId, ResolveTag, ResolveContext, ResolveLifecycle
 │   ├── application.options.go  # RegisterOptions, Options and its With methods
 │   ├── application.setup.go  # Setup, Process.Run
 │   ├── application.types.go  # ShutDownHook, Process
@@ -630,7 +630,7 @@ github.com/0x626f/react
 ├── observability/
 │   ├── observability.context.go  # ContextKey, ContextKeys, WithValue, Value, …
 │   ├── observability.errors.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger
-│   ├── observability.logger.module.go  # LoggerConfig, Logger, LoggerModule
+│   ├── observability.logger.module.go  # LoggerConfig, Logger, LoggerModule, ResolveLogger, ResolveLoggerConfig
 │   ├── observability.module.go  # Module, ServiceModule, ResolveService
 │   ├── observability.objects.go  # Attributes JSON rendering
 │   └── observability.service.go  # JsonLogRecord, …
@@ -638,7 +638,7 @@ github.com/0x626f/react
 │   ├── README.md  # Inbox guide
 │   ├── inbox.config.go  # Config
 │   ├── inbox.errors.go  # ErrInvalid, ErrExpired
-│   ├── inbox.module.go  # Register
+│   ├── inbox.module.go  # Register, ResolveService
 │   ├── inbox.service.go  # Service: Accept, Start, Stop, Update
 │   ├── inbox.tokens.go  # ServiceToken, StoreToken, ConfigToken, Provide* helpers
 │   └── inbox.types.go  # MessageId, Receipt, IStore
@@ -650,7 +650,7 @@ github.com/0x626f/react
 │   ├── outbox.digest.go  # Digest, RFC 8785 canonical JSON
 │   ├── outbox.errors.go  # ErrInvalid, ErrInvalidMessageId, ErrConflict, ErrLeaseLost, ErrNotFound
 │   ├── outbox.message.id.go  # JoinMessageId, DeriveMessageId
-│   ├── outbox.module.go  # Register
+│   ├── outbox.module.go  # Register, ResolveService
 │   ├── outbox.run.go  # claim and purge loops, Start, Stop, owners
 │   ├── outbox.service.go  # Service: Append, Replay, Update
 │   ├── outbox.tokens.go  # ServiceToken, StoreToken, SinkToken, ConfigToken, Provide* helpers
@@ -658,16 +658,16 @@ github.com/0x626f/react
 ├── postgres/
 │   ├── postgres.config.go  # ConfigToken, ProvideConfig, Config
 │   ├── postgres.errors.go  # ErrConfig, ErrInvalid
-│   ├── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, Register, Repository, WithRepository
+│   ├── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, Register, ResolveDataSource, ResolvePool, Repository, WithRepository
 │   └── postgres.options.go  # RegisterOptions, Options and its With methods
 ├── redis/
 │   ├── redis.config.go  # ConfigToken, ProvideConfig, Config
 │   ├── redis.errors.go  # ErrConfig, ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost
-│   ├── redis.module.go  # ServiceToken, Register
+│   ├── redis.module.go  # ServiceToken, Register, ResolveService
 │   ├── redis.options.go  # RegisterOptions, Options and its With methods
 │   ├── redis.service.go  # ServiceInjections, Service, NewService
 │   ├── redis.streams.config.go  # StreamsConfigToken, StreamsConfig, DefaultStreamsConfig, ProvideStreamsConfig
-│   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections
+│   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections, ResolveStreamsService
 │   ├── redis.streams.service.go  # StreamsService, NewStreamsService
 │   └── redis.streams.types.go  # IStreamsService, StreamsStart, StreamsConsumerConfig, StreamsMessage
 ├── rmq/
@@ -683,7 +683,7 @@ github.com/0x626f/react
 │   ├── rmq.producer.endpoint.go  # producerEndpoint: declare at start
 │   ├── rmq.register.go  # Register, the connection module, Consumer, Producer, ConsumerSource, ProducerSource
 │   ├── rmq.registry.go  # Service.Declare, Readiness, topology reapplication and repair
-│   ├── rmq.service.go  # ServiceInjections, Service, NewRmqService
+│   ├── rmq.service.go  # ServiceInjections, Service, NewRmqService, ResolveService
 │   ├── rmq.status.go  # EndpointStatus, EndpointKind, Service.Endpoints, error codes, structured reports
 │   ├── rmq.subscription.go  # Service.Consume, Subscription
 │   ├── rmq.topology.go  # Topology, Route, Exchanges, Queues, Routes

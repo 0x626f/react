@@ -497,3 +497,9 @@ func (service *Service) CreateBinding(queue *Queue, binding *Binding) (err error
 	)
 	return
 }
+
+// ResolveService returns the *Service injected as ServiceToken; nil without a
+// ModuleConfig. It panics when ServiceToken is not provided.
+func ResolveService(injections gioc.Injections) *Service {
+	return gioc.MustResolve[*Service](ServiceToken, injections)
+}

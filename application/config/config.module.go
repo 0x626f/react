@@ -95,3 +95,10 @@ func deriveConfig[T IConfig](root gioc.Token, projection Projection[T]) gioc.IPr
 	}
 	return gioc.FactoryProvider(projection.token, gioc.NewFactory(injections, gioc.Singleton, constructor), true)
 }
+
+// ResolveConfig returns the T provided as react.ApplicationConfigToken. A
+// module registered with Options().WithToken, and every projection, resolves
+// by its own token instead. It panics when the token is not provided.
+func ResolveConfig[T IConfig](injections gioc.Injections) T {
+	return gioc.MustResolve[T](react.ApplicationConfigToken, injections)
+}

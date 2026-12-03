@@ -10,6 +10,7 @@ import (
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/config"
 	"github.com/0x626f/react/application/runtime"
 	"github.com/rabbitmq/amqp091-go"
@@ -189,12 +190,12 @@ func TestRegisterSourceFollowsAManagedUpdateWithoutRebuildingTheGraph(t *testing
 	const settingsToken gioc.Token = "QueueSettings"
 	channel := &fakeChannel{incoming: make(chan amqp091.Delivery)}
 	settingsProvider := gioc.FactoryProvider(settingsToken, gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken), gioc.Singleton, func(values gioc.Injections) (*queueSettings, error) {
-		services := gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+		services := runtime.ResolveConfigurationService(values)
 		settings := &queueSettings{queues: []string{"alpha"}}
 		if err := services.Register(settingsToken, settings, &queueList{Queues: settings.queues}); err != nil {
 			return nil, err
 		}
-		return settings, services.Start(settingsToken, gioc.MustResolve[context.Context](react.ApplicationContextToken, values))
+		return settings, services.Start(settingsToken, application.ResolveContext(values))
 	}), true)
 	source := func(values gioc.Injections) (IConsumerSource, error) {
 		settings := gioc.MustResolve[*queueSettings](settingsToken, values)

@@ -172,8 +172,8 @@ func compose(parts fixtureParts) (*fixture, error) {
 			gioc.ValueProvider(react.LoggerToken, react.ILogger(logger), true),
 			gioc.FactoryProvider("OutboxTestCapture", gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, ServiceToken), gioc.Singleton, func(values gioc.Injections) (*fixture, error) {
 				values.Require(runtime.ConfigurationServiceToken, ServiceToken)
-				built.services = gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
-				built.service = gioc.MustResolve[*Service[*memoryTx]](ServiceToken, values)
+				built.services = runtime.ResolveConfigurationService(values)
+				built.service = ResolveService[*memoryTx](values)
 				return built, nil
 			}), false),
 		).Provide(parts.extra...)

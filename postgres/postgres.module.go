@@ -12,6 +12,8 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/pgxext"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/observability"
 	"github.com/jackc/pgx/v5/pgxpool"
 )
 
@@ -35,13 +37,13 @@ func NewDataSource(injections gioc.Injections) (*pgxext.DataSource, error) {
 	if config == nil {
 		return nil, nil
 	}
-	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, injections)
+	logger := observability.ResolveLogger(injections)
 	poolConfig, err := config.PoolConfig()
 	if err != nil {
 		logger.Error("PostgreSQL configuration rejected: %s", err)
 		return nil, err
 	}
-	ctx, cancel := context.WithTimeout(gioc.MustResolve[context.Context](react.ApplicationContextToken, injections), config.Connect())
+	ctx, cancel := context.WithTimeout(application.ResolveContext(injections), config.Connect())
 	defer cancel()
 	dataSource, err := pgxext.NewDataSource(ctx, poolConfig)
 	if err == nil {
@@ -128,4 +130,17 @@ func Repository[T any](token gioc.Token, constructor func(*pgxext.DataSource) *T
 		}
 		return constructor(dataSource), nil
 	}, DataSourceToken)
+}
+
+// ResolveDataSource returns the *pgxext.DataSource provided as
+// DataSourceToken; nil without a Config. It panics when the token is not
+// provided.
+func ResolveDataSource(injections gioc.Injections) *pgxext.DataSource {
+	return gioc.MustResolve[*pgxext.DataSource](DataSourceToken, injections)
+}
+
+// ResolvePool returns the *pgxpool.Pool provided as PoolToken; nil without a
+// Config. It panics when the token is not provided.
+func ResolvePool(injections gioc.Injections) *pgxpool.Pool {
+	return gioc.MustResolve[*pgxpool.Pool](PoolToken, injections)
 }

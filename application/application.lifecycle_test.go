@@ -137,7 +137,7 @@ func TestShutdownHooksEnabledReportsTheOption(t *testing.T) {
 func TestSetupReturnsTheErrorWhenAHookPanicsDuringCleanup(t *testing.T) {
 	hooked := gioc.NewModule("Hooked").Global().Provide(
 		gioc.FactoryProvider("Hooked", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (int, error) {
-			gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values).AddHook(func() { panic("hook failure") })
+			ResolveLifecycle(values).AddHook(func() { panic("hook failure") })
 			return 1, nil
 		}), true),
 	)
@@ -173,7 +173,7 @@ var errConstruction = errors.New("construction failed")
 func TestRunAndShutdownReturnAPanickingHooksFailure(t *testing.T) {
 	hooked := gioc.NewModule("Hooked").Global().Provide(
 		gioc.FactoryProvider("Hooked", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (int, error) {
-			gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values).AddHook(func() { panic("hook failure") })
+			ResolveLifecycle(values).AddHook(func() { panic("hook failure") })
 			return 1, nil
 		}), true),
 	)

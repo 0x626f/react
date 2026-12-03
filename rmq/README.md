@@ -104,7 +104,7 @@ func (consumer *consumer) Handle(ctx context.Context, message rmq.Message) (rmq.
 type producer struct{ broker *rmq.Service }
 
 func newProducer(values gioc.Injections) (rmq.IProducer, error) {
-	return &producer{broker: gioc.MustResolve[*rmq.Service](rmq.ServiceToken, values)}, nil
+	return &producer{broker: rmq.ResolveService(values)}, nil
 }
 
 func (producer *producer) Topology() rmq.Topology {

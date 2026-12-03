@@ -43,3 +43,10 @@ func Register(options *RegisterOptions) *gioc.Module {
 		}), true),
 	)
 }
+
+// ResolveConfigurationService returns the *ConfigurationService injected as
+// ConfigurationServiceToken. A module registered with Options().WithToken
+// resolves by that token instead. It panics when the token is not provided.
+func ResolveConfigurationService(injections gioc.Injections) *ConfigurationService {
+	return gioc.MustResolve[*ConfigurationService](ConfigurationServiceToken, injections)
+}

@@ -45,8 +45,8 @@ func domainModule(service *fixtureService, lifecycle *context.Context) *gioc.Mod
 	return gioc.NewModule("FixtureDomain").Global().Import(Register(Options().WithName("fixture")), runtime.Register(nil)).Provide(
 		runtime.ProvideConfigurationStore(&fixtureStore{}),
 		gioc.FactoryProvider("FixtureService", gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken), gioc.Singleton, func(values gioc.Injections) (*fixtureService, error) {
-			*lifecycle = gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
-			services := gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+			*lifecycle = ResolveContext(values)
+			services := runtime.ResolveConfigurationService(values)
 			if err := services.Register("FixtureService", service, &fixtureConfig{Value: 1}); err != nil {
 				return nil, err
 			}

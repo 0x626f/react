@@ -65,7 +65,7 @@ func captureLifecycle() (*gioc.Module, func() error) {
 	module := gioc.NewModule("ApplicationLifecycleCaptureModule").Global().Provide(
 		gioc.FactoryProvider("ApplicationLifecycleCapture", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (*Lifecycle, error) {
 			values.Require(react.ApplicationLifecycleToken)
-			lifecycle = gioc.MustResolve[*Lifecycle](react.ApplicationLifecycleToken, values)
+			lifecycle = ResolveLifecycle(values)
 			return lifecycle, nil
 		}), false),
 	)

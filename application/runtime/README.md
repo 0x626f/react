@@ -97,7 +97,7 @@ var WorkerInjections = gioc.Inject(runtime.ConfigurationServiceToken, react.Appl
 
 func newWorker(values gioc.Injections) (*worker, error) {
 	values.Require(WorkerInjections...)
-	services := gioc.MustResolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
+	services := runtime.ResolveConfigurationService(values)
 	ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
 
 	initial := &Settings{BatchSize: 100}

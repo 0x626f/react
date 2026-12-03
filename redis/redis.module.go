@@ -25,3 +25,9 @@ func Register(options *RegisterOptions) *gioc.Module {
 	}
 	return module
 }
+
+// ResolveService returns the *Service injected as ServiceToken; nil without a
+// Config. It panics when ServiceToken is not provided.
+func ResolveService(injections gioc.Injections) *Service {
+	return gioc.MustResolve[*Service](ServiceToken, injections)
+}
