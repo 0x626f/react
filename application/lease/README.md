@@ -7,8 +7,9 @@ instance. Holders renew their keys until they release them or the keys expire.
 
 `ILeaseStore` defines atomic acquisition, holder lookup, and ownership-checked
 release. The package has no built-in store: provide one under
-`react.LeaseStoreToken`, such as the Redis lease feature, which several
-processes share. Tests use a small map-backed `ILeaseStore`.
+`react.LeaseStoreToken`, backed by storage that every instance shares, for
+example a Redis hash per key built on the client of `reactredis.Service`. Tests
+use a small map-backed `ILeaseStore`.
 
 ## Register a partition registry
 
@@ -29,10 +30,9 @@ import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/application/lease"
-	reactredis "github.com/0x626f/react/redis"
 )
 
-func leaseRoot(instanceID string, redisConfig *gioc.Module) *gioc.Module {
+func leaseRoot(instanceID string, leaseStore *gioc.Module) *gioc.Module {
 	registry := lease.Register(lease.NewOptions[string]().
 		WithKey(func(partition string) (string, error) {
 			if partition == "" {
@@ -42,8 +42,7 @@ func leaseRoot(instanceID string, redisConfig *gioc.Module) *gioc.Module {
 		}))
 	return gioc.NewModule("Reports").Global().Import(
 		application.Register(application.NewOptions().WithName("reports").WithId(instanceID).WithTag("prod")),
-		redisConfig,
-		reactredis.ForFeature(reactredis.Leases), // provides react.LeaseStoreToken
+		leaseStore, // your module: provides react.LeaseStoreToken
 		registry,
 	)
 }
@@ -51,7 +50,6 @@ func leaseRoot(instanceID string, redisConfig *gioc.Module) *gioc.Module {
 
 Build the returned root with `application.Setup`. Resolve the registry by
 declaring `react.LeaseRegistryToken` in the consumer's injection list.
-[Redis setup](../../README.md#redis-example)
 
 Options: `WithKey` is required; `WithTTL`, `WithRefresh` and `WithCallTimeout`
 default to `DefaultTTL`, `DefaultRefresh` and `DefaultCallTimeout`, and

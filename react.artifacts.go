@@ -37,8 +37,8 @@ const (
 	ObservabilityServiceToken gioc.Token = "ObservabilityService"
 )
 
-// Resource leases, provided by react/application/lease; react/redis provides a
-// Redis-backed store.
+// Resource leases, provided by react/application/lease; the application supplies
+// the shared store.
 const (
 	// LeaseStoreToken resolves the lease.ILeaseStore the registry keeps leases in.
 	LeaseStoreToken gioc.Token = "LeaseStore"

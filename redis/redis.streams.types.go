@@ -1,8 +1,30 @@
 package redis
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
+)
+
+// IStreamsService is the lightweight application contract for Redis
+// Streams. Consume uses manual acknowledgements and at-least-once delivery.
+type IStreamsService interface {
+	Publish(ctx context.Context, stream string, key string, value any) error
+	Consume(ctx context.Context, group string, stream string, configs ...StreamsConsumerConfig) (<-chan StreamsMessage, error)
+	Ack(ctx context.Context, message StreamsMessage) error
+}
+
+var (
+	// ErrStreamsClosed reports an operation attempted after the streams
+	// service started shutting down.
+	ErrStreamsClosed = errors.New("redis: streams service is closed")
+	// ErrStreamsWorkerCapacity reports that Consume requested more
+	// long-lived Redis group readers than the service-owned pool has available.
+	ErrStreamsWorkerCapacity = errors.New("redis: streams worker capacity is exhausted")
+	// ErrStreamsDeliveryLost reports that a message was reclaimed by another
+	// consumer before this delivery could acknowledge it.
+	ErrStreamsDeliveryLost = errors.New("redis: stream delivery ownership was lost")
 )
 
 // StreamsStart is the initial group position used only when Consume has to
@@ -49,10 +71,10 @@ type streamsReceipt struct {
 // Decode unmarshals the message payload into target.
 func (message StreamsMessage) Decode(target any) error {
 	if target == nil {
-		return fmt.Errorf("redis stream decode target is required")
+		return errors.New("redis: stream decode target is required")
 	}
 	if err := json.Unmarshal(message.Payload, target); err != nil {
-		return fmt.Errorf("decode redis stream message %q: %w", message.ID, err)
+		return fmt.Errorf("redis: decode stream message %q: %w", message.ID, err)
 	}
 	return nil
 }

@@ -38,7 +38,8 @@ type ILeaseStore interface {
 	// expires after ttl. A new lease records holder as it is given (Since
 	// included); an existing one of the same ApplicationID keeps its Since and
 	// takes holder's ApplicationTag. It reports false, without changing
-	// anything, when another ApplicationID holds key.
+	// anything, when another ApplicationID holds key. On a non-nil error the
+	// result is false and means nothing: callers check err first.
 	Take(ctx context.Context, key string, holder Holder, ttl time.Duration) (bool, error)
 	// Holder reads who holds key; found is false when nobody does.
 	Holder(ctx context.Context, key string) (holder Holder, found bool, err error)

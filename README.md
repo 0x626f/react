@@ -141,7 +141,7 @@ func modules() []*gioc.Module {
     return []*gioc.Module{
         application.Register(application.NewOptions().WithName("cache")),
         observability.LoggerModule(),
-        reactredis.Module(), // or reactredis.ForFeature(reactredis.Streams, reactredis.Leases)
+        reactredis.Module(), // or reactredis.ForFeature(reactredis.Streams)
     }
 }
 ```
@@ -154,7 +154,7 @@ func modules() []*gioc.Module {
 `Validate()` reports a `*react.FieldError`. The service pings within
 `connectTimeout`, logs failures through `react.ILogger`, closes the client on
 shutdown and is a `react.IHealthChecker` (`Probe`). A nil config resolves the
-service, its streams and its lease store to nil: the application runs without
+service, and its streams to nil: the application runs without
 Redis.
 
 ### Redis Streams Feature
@@ -629,15 +629,12 @@ github.com/0x626f/react
 │   └── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, …
 ├── redis/
 │   ├── redis.config.go  # ErrConfig, ConfigToken, ProvideConfig, Config
-│   ├── redis.lease.store.go  # LeaseStore, LeaseStoreInjections, Leases, NewLeaseStore
 │   ├── redis.module.go  # ServiceToken, Feature, ForFeature, Module
 │   ├── redis.service.go  # ServiceInjections, Service, NewService
 │   ├── redis.streams.config.go  # StreamsConfigToken, StreamsConfig, DefaultStreamsConfig, ProvideStreamsConfig
-│   ├── redis.streams.errors.go  # ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost
-│   ├── redis.streams.interfaces.go  # IStreamsService
 │   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections, Streams
 │   ├── redis.streams.service.go  # StreamsService, NewStreamsService
-│   └── redis.streams.types.go  # StreamsStart, StreamsConsumerConfig, StreamsMessage
+│   └── redis.streams.types.go  # IStreamsService, StreamsStart, StreamsConsumerConfig, StreamsMessage, Err*
 ├── rmq/
 │   ├── README.md  # RabbitMQ guide
 │   ├── rmq.config.go  # ErrConfig, ProvideModuleConfig, ModuleConfig, Dial, …

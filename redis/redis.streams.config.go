@@ -1,6 +1,7 @@
 package redis
 
 import (
+	"errors"
 	"fmt"
 	"time"
 
@@ -105,29 +106,29 @@ func (config StreamsConfig) normalized() (StreamsConfig, error) {
 
 	switch {
 	case config.WorkerCount < 1 || config.WorkerCount > maxStreamsWorkers:
-		return StreamsConfig{}, fmt.Errorf("redis streams worker count must be between 1 and %d", maxStreamsWorkers)
+		return StreamsConfig{}, fmt.Errorf("redis: streams worker count must be between 1 and %d", maxStreamsWorkers)
 	case config.ChannelSize < 1 || config.ChannelSize > maxStreamsChannelSize:
-		return StreamsConfig{}, fmt.Errorf("redis streams channel size must be between 1 and %d", maxStreamsChannelSize)
+		return StreamsConfig{}, fmt.Errorf("redis: streams channel size must be between 1 and %d", maxStreamsChannelSize)
 	case config.DefaultConsumerCount < 1 || config.DefaultConsumerCount > config.WorkerCount:
-		return StreamsConfig{}, fmt.Errorf("redis streams default consumer count must be between 1 and worker count")
+		return StreamsConfig{}, errors.New("redis: streams default consumer count must be between 1 and worker count")
 	case config.DefaultBatchSize < 1 || config.DefaultBatchSize > maxStreamsBatchSize:
-		return StreamsConfig{}, fmt.Errorf("redis streams default batch size must be between 1 and %d", maxStreamsBatchSize)
+		return StreamsConfig{}, fmt.Errorf("redis: streams default batch size must be between 1 and %d", maxStreamsBatchSize)
 	case config.BlockTimeout < time.Millisecond:
-		return StreamsConfig{}, fmt.Errorf("redis streams block timeout must be at least one millisecond")
+		return StreamsConfig{}, errors.New("redis: streams block timeout must be at least one millisecond")
 	case config.ReclaimInterval < time.Millisecond:
-		return StreamsConfig{}, fmt.Errorf("redis streams reclaim interval must be at least one millisecond")
+		return StreamsConfig{}, errors.New("redis: streams reclaim interval must be at least one millisecond")
 	case config.ReclaimAfter < config.ReclaimInterval:
-		return StreamsConfig{}, fmt.Errorf("redis streams reclaim after must be at least reclaim interval")
+		return StreamsConfig{}, errors.New("redis: streams reclaim after must be at least reclaim interval")
 	case config.MaximumDeliveries < 1:
-		return StreamsConfig{}, fmt.Errorf("redis streams maximum deliveries must be positive")
+		return StreamsConfig{}, errors.New("redis: streams maximum deliveries must be positive")
 	case config.DeadLetterSuffix == "":
-		return StreamsConfig{}, fmt.Errorf("redis streams dead-letter suffix is required")
+		return StreamsConfig{}, errors.New("redis: streams dead-letter suffix is required")
 	case config.RetryMinimumDelay <= 0 || config.RetryMaximumDelay < config.RetryMinimumDelay:
-		return StreamsConfig{}, fmt.Errorf("redis streams retry delay range is invalid")
+		return StreamsConfig{}, errors.New("redis: streams retry delay range is invalid")
 	case config.MaximumMessageBytes < 1 || config.MaximumMessageBytes > maxStreamsMessageBytes:
-		return StreamsConfig{}, fmt.Errorf("redis streams maximum message bytes must be between 1 and %d", maxStreamsMessageBytes)
+		return StreamsConfig{}, fmt.Errorf("redis: streams maximum message bytes must be between 1 and %d", maxStreamsMessageBytes)
 	case config.MaximumStreamLength < 0:
-		return StreamsConfig{}, fmt.Errorf("redis streams maximum stream length cannot be negative")
+		return StreamsConfig{}, errors.New("redis: streams maximum stream length cannot be negative")
 	}
 	return config, nil
 }
@@ -144,11 +145,11 @@ func (config StreamsConsumerConfig) normalized(service StreamsConfig) (StreamsCo
 	}
 	switch {
 	case config.ConsumerCount < 1 || config.ConsumerCount > service.WorkerCount:
-		return StreamsConsumerConfig{}, fmt.Errorf("redis stream consumer count must be between 1 and worker count")
+		return StreamsConsumerConfig{}, errors.New("redis: stream consumer count must be between 1 and worker count")
 	case config.BatchSize < 1 || config.BatchSize > maxStreamsBatchSize:
-		return StreamsConsumerConfig{}, fmt.Errorf("redis stream batch size must be between 1 and %d", maxStreamsBatchSize)
+		return StreamsConsumerConfig{}, fmt.Errorf("redis: stream batch size must be between 1 and %d", maxStreamsBatchSize)
 	case config.StartFrom != StreamsStartBeginning && config.StartFrom != StreamsStartLatest:
-		return StreamsConsumerConfig{}, fmt.Errorf("redis stream start position must be %q or %q", StreamsStartBeginning, StreamsStartLatest)
+		return StreamsConsumerConfig{}, fmt.Errorf("redis: stream start position must be %q or %q", StreamsStartBeginning, StreamsStartLatest)
 	}
 	return config, nil
 }

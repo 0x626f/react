@@ -358,8 +358,8 @@ var PostgresModule = reactpostgres.ForRepositories(
 
 - `reactredis.Module()` provides `*reactredis.Service` (`ServiceToken`) from
   `reactredis.ConfigToken`.
-- `reactredis.ForFeature(reactredis.Streams, reactredis.Leases)` adds features.
-  Streams also needs `reactredis.ProvideStreamsConfig(&config)` (start from
+- `reactredis.ForFeature(reactredis.Streams)` adds the streams feature.
+  It also needs `reactredis.ProvideStreamsConfig(&config)` (start from
   `reactredis.DefaultStreamsConfig()`).
 - Streams consumers acknowledge each message with `streams.Ack` after the work
   succeeds; skip `Ack` to retry. Requesting more consumers than the remaining
@@ -427,7 +427,7 @@ unit-of-work type, and test them against the "Store requirements" sections of
 
 - `lease.Register(lease.NewOptions[S]().WithKey(…))` gives a
   `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
-  (`reactredis.ForFeature(reactredis.Leases)`; there is no built-in store).
+  (there is no built-in store: provide your own `lease.ILeaseStore`).
   Without `WithId` and `WithTag` composition fails naming the missing
   token; with a nil store the registry is nil and guards nothing. `Release`,
   `Retain` and `Close` return store failures.

@@ -66,7 +66,7 @@ func invalidRedisFeatureProvider(feature Feature) gioc.IProvider {
 			nil,
 			gioc.Singleton,
 			func(gioc.Injections) (any, error) {
-				return nil, fmt.Errorf("redis feature %q is invalid", feature.name)
+				return nil, fmt.Errorf("redis: feature %q is invalid", feature.name)
 			},
 		),
 		true,

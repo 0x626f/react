@@ -119,13 +119,13 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 		return nil, nil
 	}
 	if configured == nil {
-		return nil, fmt.Errorf("redis streams config is required")
+		return nil, errors.New("redis: streams config is required")
 	}
 	if lifecycle == nil {
-		return nil, fmt.Errorf("redis streams application lifecycle is required")
+		return nil, errors.New("redis: streams application lifecycle is required")
 	}
 	if logger == nil {
-		return nil, fmt.Errorf("redis streams logger is required")
+		return nil, errors.New("redis: streams logger is required")
 	}
 	config, err := configured.normalized()
 	if err != nil {
@@ -133,7 +133,7 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 	}
 	instanceID, err := newStreamsInstanceID()
 	if err != nil {
-		return nil, fmt.Errorf("create redis streams consumer identity: %w", err)
+		return nil, fmt.Errorf("redis: create streams consumer identity: %w", err)
 	}
 	ctx, cancel := lifecycle.DeriveContext()
 	service := &StreamsService{
@@ -180,14 +180,14 @@ func (service *StreamsService) Publish(ctx context.Context, stream string, key s
 		return err
 	}
 	if ctx == nil {
-		return fmt.Errorf("redis streams publish context is required")
+		return errors.New("redis: streams publish context is required")
 	}
 	payload, err := json.Marshal(value)
 	if err != nil {
-		return fmt.Errorf("encode redis stream payload: %w", err)
+		return fmt.Errorf("redis: encode stream payload: %w", err)
 	}
 	if len(payload) > service.config.MaximumMessageBytes {
-		return fmt.Errorf("redis stream payload exceeds %d bytes", service.config.MaximumMessageBytes)
+		return fmt.Errorf("redis: stream payload exceeds %d bytes", service.config.MaximumMessageBytes)
 	}
 	args := &goredis.XAddArgs{
 		Stream: stream,
@@ -201,7 +201,7 @@ func (service *StreamsService) Publish(ctx context.Context, stream string, key s
 		args.Approx = true
 	}
 	if err = service.backend.client.XAdd(ctx, args).Err(); err != nil {
-		return fmt.Errorf("publish redis stream %q: %w", stream, err)
+		return fmt.Errorf("redis: publish stream %q: %w", stream, err)
 	}
 	return nil
 }
@@ -220,7 +220,7 @@ func (service *StreamsService) Consume(
 		return nil, ErrStreamsClosed
 	}
 	if ctx == nil {
-		return nil, fmt.Errorf("redis streams consume context is required")
+		return nil, errors.New("redis: streams consume context is required")
 	}
 	if err := ctx.Err(); err != nil {
 		return nil, err
@@ -232,7 +232,7 @@ func (service *StreamsService) Consume(
 		return nil, err
 	}
 	if len(configs) > 1 {
-		return nil, fmt.Errorf("redis streams Consume accepts at most one consumer config")
+		return nil, errors.New("redis: streams Consume accepts at most one consumer config")
 	}
 	consumerConfig := StreamsConsumerConfig{}
 	if len(configs) == 1 {
@@ -247,7 +247,7 @@ func (service *StreamsService) Consume(
 	}
 	if err = service.backend.client.XGroupCreateMkStream(ctx, stream, group, string(consumerConfig.StartFrom)).Err(); err != nil && !isGroupExists(err) {
 		service.releaseWorkerReservation(consumerConfig.ConsumerCount)
-		return nil, fmt.Errorf("create redis stream group %q on %q: %w", group, stream, err)
+		return nil, fmt.Errorf("redis: create stream group %q on %q: %w", group, stream, err)
 	}
 	if err = ctx.Err(); err != nil {
 		service.releaseWorkerReservation(consumerConfig.ConsumerCount)
@@ -314,14 +314,14 @@ func (service *StreamsService) Ack(ctx context.Context, message StreamsMessage) 
 		return ErrStreamsClosed
 	}
 	if ctx == nil {
-		return fmt.Errorf("redis streams ack context is required")
+		return errors.New("redis: streams ack context is required")
 	}
 	receipt := message.receipt
 	if receipt.service != service || receipt.consumer == "" || receipt.attempts < 1 {
-		return fmt.Errorf("redis stream message does not belong to this service")
+		return errors.New("redis: stream message does not belong to this service")
 	}
 	if message.Stream != receipt.stream || message.Group != receipt.group || message.ID != receipt.id || message.Attempts != receipt.attempts {
-		return fmt.Errorf("redis stream message delivery metadata was modified")
+		return errors.New("redis: stream message delivery metadata was modified")
 	}
 	result, err := streamsAckScript.Run(
 		ctx,
@@ -333,7 +333,7 @@ func (service *StreamsService) Ack(ctx context.Context, message StreamsMessage) 
 		receipt.attempts,
 	).Int64()
 	if err != nil {
-		return fmt.Errorf("ack redis stream message %q: %w", message.ID, err)
+		return fmt.Errorf("redis: ack stream message %q: %w", message.ID, err)
 	}
 	if result < 0 {
 		return fmt.Errorf("%w: message %q", ErrStreamsDeliveryLost, message.ID)
@@ -529,10 +529,10 @@ func newStreamsInstanceID() (string, error) {
 
 func validateStreamsText(field string, value string, maximum int) error {
 	if value == "" {
-		return fmt.Errorf("redis stream %s is required", field)
+		return fmt.Errorf("redis: stream %s is required", field)
 	}
 	if len(value) > maximum {
-		return fmt.Errorf("redis stream %s exceeds %d bytes", field, maximum)
+		return fmt.Errorf("redis: stream %s exceeds %d bytes", field, maximum)
 	}
 	return nil
 }
@@ -544,7 +544,7 @@ func streamsValue(value any) (string, error) {
 	case []byte:
 		return string(typed), nil
 	case nil:
-		return "", fmt.Errorf("field is missing")
+		return "", errors.New("field is missing")
 	default:
 		return "", fmt.Errorf("field has unsupported type %T", value)
 	}
