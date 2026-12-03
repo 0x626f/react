@@ -9,7 +9,9 @@ These are the conventions the Operator backend uses
 (`github.com/0x626f/operator/backend`), made general for any Go repository.
 Formatting and layout are part of correctness. Public behavior, wire formats,
 storage compatibility and the scope of the task take precedence over cosmetic
-uniformity.
+uniformity. Exported Go identifiers are not on that list: when a convention
+requires a different name, rename it outright (section 5, "Keep the code
+clean"), never alias it.
 
 ## 1. Establish the baseline first
 
@@ -148,9 +150,9 @@ for:
   two packages export the same short name, the qualifier tells them apart
   (`outbox.Config`, `inbox.Config`); don't re-add the prefix. A token's string
   value stays prefixed (`ServiceToken gioc.Token = "OutboxService"`), because
-  the container's namespace is global. Shipped names follow the renaming rule
-  in section 2: new and rewritten packages use the short form, and an existing
-  prefixed name is renamed only with a deprecated alias.
+  the container's namespace is global. New and rewritten packages use the short
+  form, and an existing prefixed name is renamed to it outright, with every
+  use updated in the same change and no alias left behind.
 - Helpers that require a held lock end in `Locked`.
 - Protocol and config values are lowercase (`evm`, `uniswap-v3`); JSON fields are
   lower camel case.
@@ -282,10 +284,10 @@ violation, the same as a misplaced import.
 
 - Replace unexported duplicates (`contains`, `keys`, `uniq`, `minInt`, `ptr`,
   `reverse`) with the standard function and delete them.
-- An exported duplicate is public API: keep it, implement it with the standard
-  function, and mark it `// Deprecated: use slices.X.` — with a `//go:fix inline`
-  directive when its body is a single call, so callers migrate with `go fix`.
-  Remove it only in a release that allows breaking changes.
+- An exported duplicate is public API, so removing it is a breaking change:
+  delete it, migrate every caller to the standard function in the same change,
+  and list the removal with its migration in the release notes. Don't keep a
+  `Deprecated` wrapper around it.
 
 ## 5. Types and public APIs
 
@@ -303,9 +305,8 @@ violation, the same as a misplaced import.
   one implementation. Every exported interface name starts with `I` followed by
   the role (`IPublisher`, `ISource`, `ICoreClient`, `IStore`); never `Publisher`
   for an interface. Unexported interfaces keep a plain lower-case role name
-  (`transitional`). Renaming a shipped interface keeps the old name as a
-  deprecated alias (`// Deprecated: use IStore.` plus `//go:fix inline`) next
-  to the renamed declaration, never in a separate `*.deprecated.go` file. Add a compile-time assertion
+  (`transitional`). Renaming a shipped interface renames it outright, with no
+  alias for the old name. Add a compile-time assertion
   (`var _ IPort = (*Adapter)(nil)`) when conformance matters.
 - Reuse shared domain types instead of creating stringly duplicates.
 - Clone mutable slices, maps and byte slices at ownership boundaries. Return an
@@ -315,11 +316,31 @@ violation, the same as a misplaced import.
   lifecycle, units, ordering, security, compatibility. Don't comment
   self-explanatory accessors. Comments explain why, never repeat the next line.
 
+### Keep the code clean
+
+- **Never keep a name alive with an alias or a wrapper.** When a convention (this
+  skill, `module-options`, a review) requires a new name for an exported type,
+  function, constant, variable, token or interface, rename the declaration
+  itself and update every use in the repository in the same change. Don't leave
+  `type Old = New`, `const Old = New`, `var Old = New`, a forwarding function,
+  a `// Deprecated: use New` shim, a `//go:fix inline` stub or a
+  `*.deprecated.go` file. A compatibility shim whose only job is to keep the old
+  name compiling is a violation, not a courtesy.
+- A rename or removal is a **breaking change**, made openly: mark the commit
+  `refactor!:` (or `feat!:`/`fix!:`) and list the old name, the new name and the
+  migration in the commit body and the release notes. Callers migrate by
+  renaming, which `gofmt -r` or the compiler errors make mechanical.
+- Container tokens keep their string value when the Go identifier is renamed,
+  because the string is the namespace key and not a Go name.
+- Don't leave dead code behind: no unused unexported helpers, commented-out
+  code, unreferenced exported duplicates or placeholder parameters.
+
 ### Compatibility
 
-- Never change an exported name, signature, serialized field name, protobuf field
-  number, database identifier, event signature or migration order unless the task
-  includes a compatible migration.
+- Never change a serialized field name, protobuf field number, database
+  identifier, event signature, wire format or migration order unless the task
+  includes a compatible migration. Exported Go names and signatures may change
+  only as the breaking change described above.
 - Extend request types **additively**: new fields whose zero value produces
   exactly the previous behavior and wire bytes. Pin the old behavior with
   golden tests.
@@ -327,7 +348,13 @@ violation, the same as a misplaced import.
   treat it as a breaking change (a minor bump before v1, a major bump after),
   and list the new methods in the changelog with a migration note.
 - Libraries don't impose limits (sizes, counts, batch lengths) on their callers.
-  Callers bound them, or the limit is an explicit configuration field.
+  Callers bound them, or the limit is an explicit configuration field. A
+  security floor (a minimum key size, a rejected weak algorithm) is not such a
+  limit: it may be fixed, provided its doc comment says it is a deliberate
+  security floor and the README lists it under what is unsupported.
+- Values read from untrusted input or storage (a stored hash's cost, a declared
+  length) are bounded before they drive work: by a configuration field with a
+  documented default, never left open.
 
 ## 6. Errors and validation
 
@@ -409,9 +436,10 @@ violation, the same as a misplaced import.
 ## 10. Reviewing
 
 Distinguish objective violations (formatter, generator, compatibility, test
-gating) from preferences and harmless legacy style. Report a convention only when
-it affects readability, ownership, correctness, compatibility or the consistency
-of newly changed code. Give the exact location, the consequence and the smallest
+gating, an alias or shim kept for a renamed identifier) from preferences and
+harmless legacy style. Report a convention only when it affects readability,
+ownership, correctness, compatibility or the consistency of newly changed
+code. Give the exact location, the consequence and the smallest
 fix, and don't turn a review into a repository-wide cleanup.
 
 ## 11. Finish the change

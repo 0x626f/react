@@ -12,6 +12,12 @@ are the reference implementations: read `application/application.options.go`
 and `application.module.go` before applying this skill. Apply it to a package
 only when the task says so; it is not yet applied repository-wide.
 
+A module with nothing to configure has no options at all: `Register()` takes no
+arguments (`outbox.Register[Tx]()`, `inbox.Register[Tx]()`, `cipher.Register()`).
+Don't add an empty `RegisterOptions` as a placeholder; add the type, `Options()`
+and the `With` methods together with the first real option, as a breaking
+change to the signature.
+
 ## 1. The entry point
 
 ```go

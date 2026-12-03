@@ -14,23 +14,43 @@ changing this repository: read
 apply it to the code you write in that project. The rest of this file governs
 changes to react itself.
 
-## Mandatory: the go-style skill
+## Required part of every change: the go-style rule
 
-**Before any change — code, tests, examples, README or other documentation —
-read [ai/skills/go-style/SKILL.md](ai/skills/go-style/SKILL.md) in full and apply
-it.** It is not optional guidance:
+Applying the [go-style](ai/skills/go-style/SKILL.md) skill is a **required part
+of the work**, not a final polish. A change that has not gone through all three
+steps is not finished, whatever the tests say. It applies to code, tests,
+examples, the README and other documentation.
 
-- Every new or edited line must conform to it, including file names, import
-  groups, receivers, errors, tests and the standard-library-first rules
-  (`slices`, `maps`, `cmp`, `min`/`max`/`clear`, `strings.Cut`, iterators,
-  `sync.OnceValue`, typed atomics, `errors.Join`, `t.Context`).
-- Do not hand-write a loop or helper that a standard-library function already
-  provides at this module's `go` version.
-- Code review applies the skill's checklist; a violation in changed code is a
-  defect to fix before the change is finished.
-- Public behavior, exported names, wire formats and storage compatibility take
-  precedence over cosmetic uniformity, as the skill states. Do not break the
-  public API to satisfy a convention: deprecate and migrate instead.
+1. **Before editing: read the skill in full**, then read two or three
+   maintained files with the same responsibility as the change (section 1 of
+   the skill). Do this even for a small edit, and again in a new session.
+2. **While editing: apply it to every new or edited line**, including file
+   names, import groups, receivers, exported names (never prefixed with the
+   package name), errors, tests and the standard-library-first rules
+   (`slices`, `maps`, `cmp`, `min`/`max`/`clear`, `strings.Cut`, iterators,
+   `sync.OnceValue`, typed atomics, `errors.Join`, `t.Context`). Do not
+   hand-write a loop or helper that a standard-library function already
+   provides at this module's `go` version.
+3. **Before reporting done: review the diff against the skill's checklist**
+   (sections 10 and 11), fix every violation in changed code, and say in the
+   final report that the review was done and what it found or fixed. A
+   violation left in changed code is a defect, not a follow-up.
+
+Also required when the change touches them:
+
+- a package's `Register` function or its options type: read and apply
+  [ai/skills/module-options/SKILL.md](ai/skills/module-options/SKILL.md);
+- documentation, the README package tree or the
+  [react-usage](ai/skills/react-usage/SKILL.md) skill: update them in the same
+  change (go-style section 9).
+
+Keep the code clean. When a convention requires a new name, **rename the
+declaration and every use in the same change; never add an alias, wrapper,
+`Deprecated` shim or `//go:fix inline` stub to keep the old name compiling.**
+A rename is a breaking change: mark it `!` in the commit and list the old name,
+the new name and the migration. Public behavior, wire formats, serialized
+names and storage compatibility still take precedence over cosmetic
+uniformity, as the skill states.
 
 User instructions take precedence over this file and the skill.
 
@@ -46,5 +66,7 @@ just test-unit           # integration matrix: just test-integration
 git diff --check
 ```
 
-Report the commands you ran and the exact blockers for any that could not run.
+Before these, complete step 3 of the go-style rule above. Report the commands
+you ran, the go-style review result, and the exact blockers for any step that
+could not run.
 Do not commit, tag or publish unless asked.
