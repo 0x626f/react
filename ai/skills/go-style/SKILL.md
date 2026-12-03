@@ -349,6 +349,14 @@ violation, the same as a misplaced import.
   unless the invariant requires it and says so.
 - Start, stop and close are idempotent where they can be repeated. Every goroutine
   has an owner, a context and a defined shutdown; no sender or waiter leaks.
+- **Contexts are derived in a chain from the owner's root context** (the
+  application or service context), never as siblings. A bound on one step is a
+  child of the context that owns the work: `context.WithTimeout(owner, limit)`
+  with the limit a configuration field, not a second context made from the same
+  root. A bounded child covers only the step it bounds; what outlives the step
+  (a subscription, a worker) keeps the unbounded owner context. Detach with
+  `context.WithoutCancel` only where work must outlive its owner's
+  cancellation, and say why in a comment.
 - Log structurally with stable lower-camel keys and a low-cardinality
   `component`. The message states the outcome; identifiers go in fields.
 - Never log or put in errors, fixtures or examples: private keys, credentials,
