@@ -29,7 +29,7 @@
 - a transactional outbox and inbox: contracts and services for storage you own
 - an application shell (`application`) with a dependency-aware service runtime
   that updates service configuration dynamically, and resource leases
-- a configurable AES-256-GCM cipher service (`cipher`)
+- authenticated encryption, hashing, HMAC, signatures and password hashing (`cipher`)
 
 ## Installation
 
@@ -521,15 +521,23 @@ shows how to register a store and coordinate ownership of resources.
 
 ## Cipher
 
-`cipher.Module()` provides a new `*cipher.CipherService` for every resolution,
-so each consumer configures its own algorithm and key.
+`cipher.Register()` builds a module that provides the stateless `*cipher.Service`,
+whose accessors return the encryption, hash and signature algorithms. Import it
+where the service is injected. `service.PasswordHasher(options)` returns the
+argon2id password hasher.
+See the [cipher guide](cipher/README.md) for the algorithms, wire format and
+the full API.
 
 ```go
-service := cipher.ResolveService(values) // a new, unconfigured cipher per consumer
-_ = service.SetAlgorithm(ctx, cipher.AES256GCM)
-_ = service.SetKey(ctx, key) // 32 bytes
-sealed, err := service.Encrypt(ctx, plaintext, []byte(walletID)) // associated data
-opened, err := service.Decrypt(ctx, sealed, []byte(walletID))
+module := ordersModule.Import(cipher.Register())
+service := cipher.ResolveService(values) // stateless: one value serves every request
+algorithm := service.XChaCha20Poly1305()
+sealed, err := algorithm.Encrypt(ctx, key, plaintext, []byte(walletID)) // key per call; associated data
+opened, err := algorithm.Decrypt(ctx, key, sealed, []byte(walletID))
+
+digest := service.SHA3_256().Digest(data)
+signature, err := service.Ed25519().Sign(privateKey, message) // any crypto.Signer
+err = service.Ed25519().Verify(publicKey, message, signature)
 ```
 
 ## Testing
@@ -608,10 +616,17 @@ github.com/0x626f/react
 │   ├── application.types.go  # ShutDownHook, Process
 │   └── application.validation.go  # Satisfy
 ├── cipher/
-│   ├── cipher.errors.go  # ErrNilService, ErrAlgorithmRequired, …
-│   ├── cipher.module.go  # CipherServiceToken, ServiceToken, Module, ResolveCipherService, …
-│   ├── cipher.service.go  # CipherService, ServiceInjections, NewCipherService
-│   └── cipher.types.go  # Algorithm
+│   ├── README.md  # algorithms, wire format, API
+│   ├── cipher.aead.go  # AES256GCM, AES128GCM, ChaCha20Poly1305, XChaCha20Poly1305
+│   ├── cipher.context.go  # cipherContext
+│   ├── cipher.errors.go  # ErrKeyRequired, ErrInvalidSignature, …
+│   ├── cipher.hash.go  # the hash types and their Digest methods
+│   ├── cipher.hmac.go  # HMAC, VerifyHMAC, NewHMAC of every hash type
+│   ├── cipher.key.go  # ParsePrivateKey, ParsePublicKey of every signature type
+│   ├── cipher.module.go  # Register, ServiceToken, ResolveService
+│   ├── cipher.password.go  # PasswordOptions, PasswordHasher, Service.PasswordHasher
+│   ├── cipher.service.go  # Service and its algorithm accessors, NewService
+│   └── cipher.signature.go  # the signature types and their Sign, Verify methods
 ├── observability/
 │   ├── observability.context.go  # ContextKey, ContextKeys, WithValue, Value, …
 │   ├── observability.errors.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger

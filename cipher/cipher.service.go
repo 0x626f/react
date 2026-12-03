@@ -1,240 +1,49 @@
+// Package cipher provides authenticated encryption, hashing, HMAC, digital
+// signatures and password hashing built on the standard library and
+// golang.org/x/crypto.
+//
+// Every algorithm is a stateless type reached through an accessor of Service
+// (service.AES256GCM(), service.SHA256(), service.Ed25519(), …). The key is an
+// argument of each call, so concurrent requests can use different algorithms
+// and keys without sharing state or locking.
 package cipher
 
-import (
-	"context"
-	"crypto/aes"
-	stdcipher "crypto/cipher"
-	"crypto/rand"
-	"fmt"
-	"io"
-	"slices"
-	"strings"
-	"sync"
+import "github.com/0x626f/gioc"
 
-	"github.com/0x626f/gioc"
-)
+// Service is the container's entry point to the algorithms. It holds no state:
+// it has no configured algorithm and no key, so one Service serves any number
+// of concurrent requests that use different algorithms and different keys, with
+// no locking. Each accessor returns the stateless implementation of the
+// algorithm it is named after; PasswordHasher returns a password hasher for the
+// cost settings it is given.
+type Service struct{}
 
-// CipherService is a configurable authenticated cipher. Its setters make it
-// suitable for prototype scope: each consumer configures an isolated service
-// without mutating another consumer's encryption state.
-type CipherService struct {
-	mu        sync.RWMutex
-	algorithm Algorithm
-	key       []byte
-	aead      stdcipher.AEAD
-}
-
-// ServiceInjections are the dependencies of a CipherService: none; each
-// consumer configures its own algorithm and key.
+// ServiceInjections are the dependencies of a Service: none.
 var ServiceInjections = gioc.Inject()
 
-// NewCipherService builds an unconfigured cipher; SetAlgorithm and SetKey
-// configure it.
-func NewCipherService(injections gioc.Injections) (*CipherService, error) {
+// NewService builds a Service.
+func NewService(injections gioc.Injections) (*Service, error) {
 	injections.Require(ServiceInjections...)
-	return &CipherService{}, nil
+	return &Service{}, nil
 }
 
-func (service *CipherService) SetAlgorithm(
-	ctx context.Context,
-	algorithm Algorithm,
-) error {
-	if service == nil {
-		return ErrNilService
-	}
-	if err := cipherContext(ctx).Err(); err != nil {
-		return err
-	}
-	algorithm = normalizeAlgorithm(algorithm)
-	if algorithm != AES256GCM {
-		return fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, algorithm)
-	}
+// Each accessor below returns the stateless implementation of the algorithm it
+// is named after.
 
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	if len(service.key) == 0 {
-		service.algorithm = algorithm
-		service.aead = nil
-		return nil
-	}
-	aead, err := createAEAD(algorithm, service.key)
-	if err != nil {
-		return err
-	}
-	service.algorithm = algorithm
-	service.aead = aead
-	return nil
-}
-
-func (service *CipherService) SetKey(ctx context.Context, key []byte) error {
-	if service == nil {
-		return ErrNilService
-	}
-	if err := cipherContext(ctx).Err(); err != nil {
-		return err
-	}
-	if len(key) == 0 {
-		return ErrKeyRequired
-	}
-	key = slices.Clone(key)
-
-	service.mu.Lock()
-	defer service.mu.Unlock()
-	if service.algorithm == "" {
-		clear(service.key)
-		service.key = key
-		service.aead = nil
-		return nil
-	}
-	aead, err := createAEAD(service.algorithm, key)
-	if err != nil {
-		return err
-	}
-	clear(service.key)
-	service.key = key
-	service.aead = aead
-	return nil
-}
-
-// Encrypt seals plaintext with a random nonce. Callers may pass zero or one
-// associated-data value; associated data is authenticated but not encrypted.
-func (service *CipherService) Encrypt(
-	ctx context.Context,
-	plaintext []byte,
-	associatedData ...[]byte,
-) ([]byte, error) {
-	if err := cipherContext(ctx).Err(); err != nil {
-		return nil, err
-	}
-	aead, version, err := service.configuredCipher()
-	if err != nil {
-		return nil, err
-	}
-	authenticated, err := oneAssociatedData(associatedData)
-	if err != nil {
-		return nil, err
-	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, fmt.Errorf("cipher: generate nonce: %w", err)
-	}
-	result := make(
-		[]byte,
-		1,
-		1+len(nonce)+len(plaintext)+aead.Overhead(),
-	)
-	result[0] = version
-	result = append(result, nonce...)
-	return aead.Seal(result, nonce, plaintext, authenticated), nil
-}
-
-// Decrypt opens ciphertext produced by Encrypt. The same associated data used
-// for encryption must be supplied when opening the ciphertext.
-func (service *CipherService) Decrypt(
-	ctx context.Context,
-	ciphertext []byte,
-	associatedData ...[]byte,
-) ([]byte, error) {
-	if err := cipherContext(ctx).Err(); err != nil {
-		return nil, err
-	}
-	aead, version, err := service.configuredCipher()
-	if err != nil {
-		return nil, err
-	}
-	authenticated, err := oneAssociatedData(associatedData)
-	if err != nil {
-		return nil, err
-	}
-	nonceSize := aead.NonceSize()
-	if len(ciphertext) < 1+nonceSize+aead.Overhead() ||
-		ciphertext[0] != version {
-		return nil, ErrInvalidCiphertext
-	}
-	nonce := ciphertext[1 : 1+nonceSize]
-	plaintext, err := aead.Open(
-		nil,
-		nonce,
-		ciphertext[1+nonceSize:],
-		authenticated,
-	)
-	if err != nil {
-		return nil, fmt.Errorf("%w: %v", ErrDecryption, err)
-	}
-	return plaintext, nil
-}
-
-func (service *CipherService) configuredCipher() (
-	stdcipher.AEAD,
-	byte,
-	error,
-) {
-	if service == nil {
-		return nil, 0, ErrNilService
-	}
-	service.mu.RLock()
-	defer service.mu.RUnlock()
-	if service.algorithm == "" {
-		return nil, 0, ErrAlgorithmRequired
-	}
-	if len(service.key) == 0 || service.aead == nil {
-		return nil, 0, ErrKeyRequired
-	}
-	return service.aead, algorithmVersion(service.algorithm), nil
-}
-
-func createAEAD(algorithm Algorithm, key []byte) (stdcipher.AEAD, error) {
-	switch algorithm {
-	case AES256GCM:
-		if len(key) != 32 {
-			return nil, fmt.Errorf(
-				"%w: %s requires 32 bytes, got %d",
-				ErrInvalidKeySize,
-				algorithm,
-				len(key),
-			)
-		}
-		block, err := aes.NewCipher(key)
-		if err != nil {
-			return nil, fmt.Errorf("cipher: create AES cipher: %w", err)
-		}
-		aead, err := stdcipher.NewGCM(block)
-		if err != nil {
-			return nil, fmt.Errorf("cipher: create AES-GCM cipher: %w", err)
-		}
-		return aead, nil
-	default:
-		return nil, fmt.Errorf("%w: %q", ErrUnsupportedAlgorithm, algorithm)
-	}
-}
-
-func algorithmVersion(algorithm Algorithm) byte {
-	switch algorithm {
-	case AES256GCM:
-		return aes256GCMVersion
-	default:
-		return 0
-	}
-}
-
-func normalizeAlgorithm(algorithm Algorithm) Algorithm {
-	return Algorithm(strings.ToLower(strings.TrimSpace(string(algorithm))))
-}
-
-func oneAssociatedData(values [][]byte) ([]byte, error) {
-	switch len(values) {
-	case 0:
-		return nil, nil
-	case 1:
-		return values[0], nil
-	default:
-		return nil, ErrAssociatedData
-	}
-}
-
-func cipherContext(ctx context.Context) context.Context {
-	if ctx == nil {
-		return context.Background()
-	}
-	return ctx
-}
+func (*Service) AES256GCM() AES256GCM                 { return AES256GCM{} }
+func (*Service) AES128GCM() AES128GCM                 { return AES128GCM{} }
+func (*Service) ChaCha20Poly1305() ChaCha20Poly1305   { return ChaCha20Poly1305{} }
+func (*Service) XChaCha20Poly1305() XChaCha20Poly1305 { return XChaCha20Poly1305{} }
+func (*Service) SHA256() SHA256                       { return SHA256{} }
+func (*Service) SHA384() SHA384                       { return SHA384{} }
+func (*Service) SHA512() SHA512                       { return SHA512{} }
+func (*Service) SHA512_256() SHA512_256               { return SHA512_256{} }
+func (*Service) SHA3_256() SHA3_256                   { return SHA3_256{} }
+func (*Service) SHA3_512() SHA3_512                   { return SHA3_512{} }
+func (*Service) BLAKE2b_256() BLAKE2b_256             { return BLAKE2b_256{} }
+func (*Service) BLAKE2b_512() BLAKE2b_512             { return BLAKE2b_512{} }
+func (*Service) Ed25519() Ed25519                     { return Ed25519{} }
+func (*Service) ECDSAP256SHA256() ECDSAP256SHA256     { return ECDSAP256SHA256{} }
+func (*Service) ECDSAP384SHA384() ECDSAP384SHA384     { return ECDSAP384SHA384{} }
+func (*Service) RSAPSSSHA256() RSAPSSSHA256           { return RSAPSSSHA256{} }
+func (*Service) RSAPKCS1v15SHA256() RSAPKCS1v15SHA256 { return RSAPKCS1v15SHA256{} }

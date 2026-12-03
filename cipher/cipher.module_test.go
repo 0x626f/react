@@ -6,8 +6,8 @@ import (
 	"github.com/0x626f/gioc"
 )
 
-func TestCipherModuleProvidesPrototypeServices(t *testing.T) {
-	module := Module()
+func TestRegisterProvidesOneSharedService(t *testing.T) {
+	module := Register()
 	container := gioc.NewContainer()
 	if err := container.AddModules(module); err != nil {
 		t.Fatal(err)
@@ -15,15 +15,24 @@ func TestCipherModuleProvidesPrototypeServices(t *testing.T) {
 	if err := container.Run(); err != nil {
 		t.Fatal(err)
 	}
-	first, err := gioc.Get[*CipherService](container, CipherServiceToken, module)
+	first, err := gioc.Get[*Service](container, ServiceToken, module)
 	if err != nil {
 		t.Fatal(err)
 	}
-	second, err := gioc.Get[*CipherService](container, CipherServiceToken, module)
+	second, err := gioc.Get[*Service](container, ServiceToken, module)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if first == second {
-		t.Fatal("prototype cipher resolutions returned the same service")
+	if first != second {
+		t.Fatal("the stateless service was built more than once")
+	}
+}
+
+// TestServiceTokenKeepsItsContainerName pins the token's string value: the
+// container's namespace is global, so renaming the Go identifier must not
+// rename the token.
+func TestServiceTokenKeepsItsContainerName(t *testing.T) {
+	if ServiceToken != "CipherService" {
+		t.Fatalf("ServiceToken = %q, want CipherService", ServiceToken)
 	}
 }

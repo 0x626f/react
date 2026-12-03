@@ -2,142 +2,95 @@ package cipher
 
 import (
 	"bytes"
-	"context"
-	"crypto/sha256"
 	"errors"
-	"slices"
+	"sync"
 	"testing"
 )
 
-func TestCipherServiceEncryptsWithAuthenticatedRandomNonces(t *testing.T) {
-	service := configuredCipherService(t, "test key")
-	plaintext := []byte("private-key-material")
-	associatedData := []byte("wallet-public-key")
-
-	first, err := service.Encrypt(context.Background(), plaintext, associatedData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	second, err := service.Encrypt(context.Background(), plaintext, associatedData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if bytes.Equal(first, plaintext) || bytes.Equal(first, second) {
-		t.Fatal("encryption did not produce randomized ciphertext")
-	}
-	decrypted, err := service.Decrypt(context.Background(), first, associatedData)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !bytes.Equal(decrypted, plaintext) {
-		t.Fatalf("decrypted data = %x, want %x", decrypted, plaintext)
-	}
-
-	tampered := slices.Clone(first)
-	tampered[len(tampered)-1] ^= 1
-	if _, err = service.Decrypt(context.Background(), tampered, associatedData); !errors.Is(
-		err,
-		ErrDecryption,
-	) {
-		t.Fatalf("tampered ciphertext error = %v", err)
-	}
-	if _, err = service.Decrypt(
-		context.Background(),
-		first,
-		[]byte("another wallet"),
-	); !errors.Is(
-		err,
-		ErrDecryption,
-	) {
-		t.Fatalf("different associated data error = %v", err)
-	}
-	if _, err = configuredCipherService(t, "wrong key").Decrypt(
-		context.Background(),
-		first,
-		associatedData,
-	); !errors.Is(err, ErrDecryption) {
-		t.Fatalf("different key error = %v", err)
+// TestServiceHandsOutEveryAlgorithm checks that each accessor returns the
+// implementation it is named after, by the key size and the version byte of
+// what it produces.
+func TestServiceHandsOutEveryAlgorithm(t *testing.T) {
+	service := newTestService(t)
+	for _, test := range []struct {
+		name      string
+		algorithm testAlgorithm
+		keySize   int
+		version   byte
+	}{
+		{"AES256GCM", service.AES256GCM(), 32, 1},
+		{"AES128GCM", service.AES128GCM(), 16, 2},
+		{"ChaCha20Poly1305", service.ChaCha20Poly1305(), 32, 3},
+		{"XChaCha20Poly1305", service.XChaCha20Poly1305(), 32, 4},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			if got := test.algorithm.KeySize(); got != test.keySize {
+				t.Fatalf("KeySize = %d, want %d", got, test.keySize)
+			}
+			sealed, err := test.algorithm.Encrypt(
+				t.Context(),
+				bytes.Repeat([]byte{7}, test.keySize),
+				[]byte("payload"),
+			)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if sealed[0] != test.version {
+				t.Fatalf("version byte = %d, want %d", sealed[0], test.version)
+			}
+		})
 	}
 }
 
-func TestCipherServiceCanSetKeyBeforeAlgorithm(t *testing.T) {
-	service := newCipher(t)
-	key := sha256.Sum256([]byte("test key"))
-	if err := service.SetKey(context.Background(), key[:]); err != nil {
-		t.Fatal(err)
+// TestServiceServesConcurrentRequestsWithDifferentAlgorithmsAndKeys is the
+// reason the service is stateless: no request configures or locks anything
+// another request uses. Run it with -race.
+func TestServiceServesConcurrentRequestsWithDifferentAlgorithmsAndKeys(t *testing.T) {
+	service := newTestService(t)
+	var group sync.WaitGroup
+	for worker := range 32 {
+		group.Go(func() {
+			algorithm := []testAlgorithm{
+				service.AES256GCM(),
+				service.AES128GCM(),
+				service.ChaCha20Poly1305(),
+				service.XChaCha20Poly1305(),
+			}[worker%4]
+			key := bytes.Repeat([]byte{byte(worker + 1)}, algorithm.KeySize())
+			plaintext := []byte{byte(worker), 1, 2, 3}
+			for range 50 {
+				sealed, err := algorithm.Encrypt(t.Context(), key, plaintext, []byte("ad"))
+				if err != nil {
+					t.Error(err)
+					return
+				}
+				opened, err := algorithm.Decrypt(t.Context(), key, sealed, []byte("ad"))
+				if err != nil || !bytes.Equal(opened, plaintext) {
+					t.Errorf("worker %d: decrypt = %x, %v", worker, opened, err)
+					return
+				}
+			}
+		})
 	}
-	clear(key[:])
-	if err := service.SetAlgorithm(context.Background(), AES256GCM); err != nil {
-		t.Fatal(err)
-	}
-	ciphertext, err := service.Encrypt(context.Background(), []byte("payload"))
+	group.Wait()
+}
+
+func TestServiceRejectsCiphertextOfAnotherAlgorithm(t *testing.T) {
+	service := newTestService(t)
+	key := bytes.Repeat([]byte{9}, 32)
+	sealed, err := service.ChaCha20Poly1305().Encrypt(t.Context(), key, []byte("payload"))
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err = service.Decrypt(context.Background(), ciphertext); err != nil {
-		t.Fatal(err)
+	for _, other := range []struct {
+		name      string
+		algorithm testAlgorithm
+	}{
+		{"AES256GCM", service.AES256GCM()},
+		{"XChaCha20Poly1305", service.XChaCha20Poly1305()},
+	} {
+		if _, err = other.algorithm.Decrypt(t.Context(), key, sealed); !errors.Is(err, ErrInvalidCiphertext) {
+			t.Fatalf("%s opened a ChaCha20-Poly1305 ciphertext: %v", other.name, err)
+		}
 	}
-}
-
-func TestCipherServiceValidatesConfiguration(t *testing.T) {
-	service := newCipher(t)
-	if _, err := service.Encrypt(context.Background(), []byte("payload")); !errors.Is(
-		err,
-		ErrAlgorithmRequired,
-	) {
-		t.Fatalf("unconfigured algorithm error = %v", err)
-	}
-	if err := service.SetAlgorithm(context.Background(), "unknown"); !errors.Is(
-		err,
-		ErrUnsupportedAlgorithm,
-	) {
-		t.Fatalf("unsupported algorithm error = %v", err)
-	}
-	if err := service.SetAlgorithm(context.Background(), AES256GCM); err != nil {
-		t.Fatal(err)
-	}
-	if err := service.SetKey(context.Background(), []byte("short")); !errors.Is(
-		err,
-		ErrInvalidKeySize,
-	) {
-		t.Fatalf("invalid key error = %v", err)
-	}
-	if err := service.SetKey(context.Background(), nil); !errors.Is(err, ErrKeyRequired) {
-		t.Fatalf("missing key error = %v", err)
-	}
-	key := sha256.Sum256([]byte("valid key"))
-	if err := service.SetKey(context.Background(), key[:]); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := service.Encrypt(
-		context.Background(),
-		[]byte("payload"),
-		[]byte("first"),
-		[]byte("second"),
-	); !errors.Is(err, ErrAssociatedData) {
-		t.Fatalf("multiple associated-data error = %v", err)
-	}
-}
-
-func configuredCipherService(t *testing.T, keyMaterial string) *CipherService {
-	t.Helper()
-	service := newCipher(t)
-	if err := service.SetAlgorithm(context.Background(), AES256GCM); err != nil {
-		t.Fatal(err)
-	}
-	key := sha256.Sum256([]byte(keyMaterial))
-	if err := service.SetKey(context.Background(), key[:]); err != nil {
-		t.Fatal(err)
-	}
-	return service
-}
-
-// newCipher builds a cipher as the container does.
-func newCipher(t *testing.T) *CipherService {
-	t.Helper()
-	service, err := NewCipherService(nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return service
 }

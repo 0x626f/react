@@ -2,31 +2,22 @@ package cipher
 
 import "github.com/0x626f/gioc"
 
-var (
-	CipherServiceToken = "CipherService"
-	ServiceToken       = CipherServiceToken
-)
+// ServiceToken resolves the *Service.
+const ServiceToken gioc.Token = "CipherService"
 
-// Module exposes a new configurable CipherService for every resolution.
-func Module() *gioc.Module {
-	return gioc.NewModule("CipherModule").
-		Provide(
-			cipherServiceProvider(),
-		)
-}
-
-func cipherServiceProvider() gioc.IProvider {
-	return gioc.FactoryProvider(
-		CipherServiceToken,
-		gioc.NewFactory(ServiceInjections, gioc.Prototype, NewCipherService),
-		true,
+// Register builds a non-global module that provides the *Service under
+// ServiceToken, exported to the modules that import it, so the caller composes
+// it with Import. The service is stateless, so it is a singleton shared by every
+// consumer. It has no options and no dependencies. Hasher, HMAC, Signer, Verifier and PasswordHasher are plain
+// values built with their New… constructors, not container values. A second
+// registration is rejected as a duplicate module.
+func Register() *gioc.Module {
+	return gioc.NewModule("CipherModule").Provide(
+		gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, NewService), true),
 	)
 }
 
-func ResolveCipherService(injections gioc.Injections) *CipherService {
-	return gioc.MustResolve[*CipherService](CipherServiceToken, injections)
-}
-
-func ResolveService(injections gioc.Injections) *CipherService {
-	return ResolveCipherService(injections)
+// ResolveService returns the *Service from the container behind injections.
+func ResolveService(injections gioc.Injections) *Service {
+	return gioc.MustResolve[*Service](ServiceToken, injections)
 }

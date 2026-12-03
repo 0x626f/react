@@ -116,7 +116,7 @@ module := application.Register(application.Options().WithName("orders").WithTag(
   (`reactrmq.Consumer`, `reactrmq.Producer`, `reactpostgres.Repository`,
   `config.Source`, `config.Provider`); pass them to the matching `With…`.
 - Modules without options (`outbox.Register[Tx]()`, `inbox.Register[Tx]()`,
-  `observability.Module()`, `cipher.Module()`) keep their plain constructors.
+  `cipher.Register()`, `observability.Module()`) take no arguments.
 
 ### Optional infrastructure resolves to nil
 
@@ -461,10 +461,31 @@ unit-of-work type, and test them against the "Store requirements" sections of
   (there is no built-in store: provide your own `lease.ILeaseStore`).
   Its holder identity is the application's ID and tag; with a nil store the registry is nil and guards nothing. `Release`,
   `Retain` and `Close` return store failures.
-- `cipher.Module()` resolves a new, unconfigured `*cipher.CipherService` per
-  consumer: call `SetAlgorithm(ctx, cipher.AES256GCM)` and `SetKey(ctx, key)`
-  (32 bytes) before `Encrypt`/`Decrypt`. Keys come from a secret source, never
-  from config files, fixtures or logs.
+- `cipher.Register()` provides the stateless `*cipher.Service`
+  (`cipher.ServiceToken`); `Import` the module where it is injected. The
+  service holds no key or algorithm and its accessors return stateless
+  algorithms, so concurrent requests may use different algorithms and keys with
+  no locking. The key is an argument of every call:
+  - encryption: `AES256GCM()`, `AES128GCM()`, `ChaCha20Poly1305()`,
+    `XChaCha20Poly1305()` give `Encrypt(ctx, key, plaintext, associatedData...)`
+    and `Decrypt(ctx, key, ciphertext, associatedData...)` (32-byte keys; 16 for
+    AES-128). `Decrypt` only opens its own algorithm's ciphertexts;
+  - hashing: `SHA256()`, `SHA384()`, `SHA512()`, `SHA512_256()`, `SHA3_256()`,
+    `SHA3_512()`, `BLAKE2b_256()`, `BLAKE2b_512()` give `Digest`,
+    `DigestReader`, `New`, `Size` and the keyed `HMAC`, `VerifyHMAC`, `NewHMAC`;
+  - signatures: `Ed25519()`, `ECDSAP256SHA256()`, `ECDSAP384SHA384()`,
+    `RSAPSSSHA256()`, `RSAPKCS1v15SHA256()` give `Sign(crypto.Signer, message)`
+    (pass a KMS or HSM backed signer to keep the key out of the process),
+    `Verify(publicKey, message, signature)`, `ParsePrivateKey` and
+    `ParsePublicKey`.
+
+  Keys come from a secret source, never from config files, fixtures or logs.
+  Test failures with `errors.Is` against `ErrInvalidTag`, `ErrInvalidSignature`,
+  `ErrInvalidKey`, `ErrDecryption`. MD5, SHA-1 and secp256k1 are not provided.
+- `service.PasswordHasher(cipher.PasswordOptions{})` validates the argon2id
+  cost settings once (zero fields take the RFC 9106 defaults) and returns an
+  immutable `*cipher.PasswordHasher` to share: `Hash`, `Verify`, `NeedsRehash`
+  (argon2id, with bcrypt accepted on verify; `ErrPasswordMismatch`).
 - `observability.Module()` provides the logger (from `react.LoggerConfigToken`)
   and a new `*observability.Service` per consumer. A service without a logger
   returns `observability.ErrNoLogger`; set it once with `SetLogger`. Enrich
