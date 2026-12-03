@@ -26,8 +26,12 @@ const ModuleConfigToken = gioc.Token("RmqModuleConfig")
 // ModuleConfig.DialTimeout is zero.
 const DefaultDialTimeout = 10 * time.Second
 
+// DefaultIdleConfirmChannels is the number of idle confirm-mode channels a
+// service keeps when ModuleConfig.IdleConfirmChannels is zero.
+const DefaultIdleConfirmChannels = 16
+
 // ProvideModuleConfig provides config under ModuleConfigToken, exported so
-// that rmq.Module can see it from a global configuration module.
+// that rmq.Register can see it from a global configuration module.
 func ProvideModuleConfig(config *ModuleConfig) gioc.IProvider {
 	return gioc.ValueProvider(ModuleConfigToken, config, true)
 }
@@ -50,6 +54,10 @@ type ModuleConfig struct {
 	// RetryCount and RetryDelay pace reconnection after the connection is lost.
 	RetryCount int            `env:"RMQ_CONNECTION_RETRY_COUNT" json:"retryCount,omitempty" yaml:"retryCount,omitempty" toml:"retryCount,omitempty"`
 	RetryDelay react.Duration `env:"RMQ_CONNECTION_RETRY_DELAY" json:"retryDelay,omitempty" yaml:"retryDelay,omitempty" toml:"retryDelay,omitempty"`
+	// IdleConfirmChannels caps the idle confirm-mode channels PublishConfirmed
+	// keeps for reuse; DefaultIdleConfirmChannels when zero. Busier moments
+	// open more channels and close the surplus once their publications end.
+	IdleConfirmChannels int `env:"RMQ_IDLE_CONFIRM_CHANNELS" json:"idleConfirmChannels,omitempty" yaml:"idleConfirmChannels,omitempty" toml:"idleConfirmChannels,omitempty"`
 }
 
 // Validate checks the configuration without contacting the broker.
@@ -81,6 +89,8 @@ func (config *ModuleConfig) Validate() error {
 		return react.InvalidField(ErrConfig, "retryCount", "must not be negative")
 	case config.RetryDelay < 0:
 		return react.InvalidField(ErrConfig, "retryDelay", "must not be negative")
+	case config.IdleConfirmChannels < 0:
+		return react.InvalidField(ErrConfig, "idleConfirmChannels", "must not be negative")
 	}
 	return nil
 }

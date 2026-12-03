@@ -28,8 +28,33 @@ type Service struct {
 	connectionInterruption chan Error
 	reconnectRequests      chan struct{}
 
+	// ready is closed while a connection is open and the topology registry is
+	// reapplied on it.
 	mu    sync.RWMutex
 	ready chan struct{}
+
+	// declareMu serializes Declare and the reapplication of the registry. It is
+	// held across broker calls so a declaration and a reapplication never
+	// interleave on one connection.
+	declareMu  sync.Mutex
+	registryMu sync.RWMutex
+	registry   map[string]snapshot
+	// unapplied are the owners the broker rejected at the last reapplication,
+	// true for a connection-level rejection; guarded by registryMu.
+	unapplied map[string]bool
+	// rejections are the last reported rejection of each unapplied owner, so
+	// a repeated one is not reported again; guarded by registryMu.
+	rejections map[string]string
+	statuses   endpointRegistry
+	// application is the application context: once it ends, waiting for a
+	// broker that is down stops, so shutdown does not hang on it.
+	application context.Context
+	// confirms are the idle channels of PublishConfirmed.
+	confirms confirmPool
+	// dial opens a connection; tests replace it.
+	dial func(context.Context, *ModuleConfig) (IConnection, error)
+	// open opens a channel without waiting for readiness; tests replace it.
+	open func() (IChannel, error)
 }
 
 func NewRmqService(injections gioc.Injections) (service *Service, err error) {
@@ -47,7 +72,14 @@ func NewRmqService(injections gioc.Injections) (service *Service, err error) {
 		service.Logger.Error("RabbitMQ configuration rejected: %s", err)
 		return nil, err
 	}
-	service.Ctx, service.Stop = context.WithCancel(service.Ctx)
+	// The service outlives the application context: at a signal that context
+	// ends before any shutdown hook runs, and consumers still drain, settle and
+	// publish during the pre-shutdown hooks. The service's own shutdown hook
+	// ends it.
+	applicationCtx := service.Ctx
+	service.application = applicationCtx
+	service.Ctx, service.Stop = context.WithCancel(context.WithoutCancel(applicationCtx))
+	service.endWithApplication(applicationCtx)
 	service.reconnectRequests = make(chan struct{}, 1)
 
 	if err = service.connect(); err != nil {
@@ -56,23 +88,49 @@ func NewRmqService(injections gioc.Injections) (service *Service, err error) {
 		return nil, err
 	}
 
+	if err = service.reapplyTopology(service.Ctx); err != nil {
+		service.Stop()
+		_ = service.closeConnection()
+		service.Logger.Error("RabbitMQ topology failed: %s", err)
+		return nil, err
+	}
+	service.markReady()
+	go service.repair()
+
 	workers.NewWorkerOnSignal(service.Ctx, func() error {
 		service.reconnect()
 		return nil
 	}, service.reconnectRequests).Run()
 
-	service.Lifecycle.AddHook(func() {
-		service.Stop()
-		if err := service.closeConnection(); err != nil && !errors.Is(err, amqp091.ErrClosed) {
-			service.Logger.Error("RabbitMQ connection close failed: %s", err)
-		}
-	})
+	service.Lifecycle.AddHook(service.shutdown)
 
 	return
 }
 
+// shutdown ends the service and closes its connection.
+func (service *Service) shutdown() {
+	service.Stop()
+	if err := service.closeConnection(); err != nil && !errors.Is(err, amqp091.ErrClosed) {
+		service.Logger.Error("RabbitMQ connection close failed: %s", err)
+	}
+}
+
+// endWithApplication shuts the service down with the application context
+// when the lifecycle runs no shutdown hooks: nothing else would end it. The
+// pre-shutdown drain of the endpoints is a hook too, so it does not run then,
+// and in-flight handlers lose their connection with the application context.
+func (service *Service) endWithApplication(application context.Context) {
+	if hooks, ok := service.Lifecycle.(interface{ ShutdownHooksEnabled() bool }); ok && !hooks.ShutdownHooksEnabled() {
+		context.AfterFunc(application, service.shutdown)
+	}
+}
+
 func (service *Service) connect() (err error) {
-	connection, err := Dial(service.Ctx, service.Config)
+	dial := service.dial
+	if dial == nil {
+		dial = func(ctx context.Context, config *ModuleConfig) (IConnection, error) { return Dial(ctx, config) }
+	}
+	connection, err := dial(service.Ctx, service.Config)
 	if err != nil {
 		return err
 	}
@@ -82,19 +140,26 @@ func (service *Service) connect() (err error) {
 	return nil
 }
 
+// setConnection makes connection current and closes the one it replaces. A
+// reconnect can follow a client-side error on a connection that is still
+// open; left open, it would keep its channels and their consumers.
 func (service *Service) setConnection(connection IConnection) {
 	interruption := make(chan Error)
 	connection.NotifyClose(interruption)
 
 	service.mu.Lock()
+	previous := service.connection
 	service.connection = connection
 	service.connectionInterruption = interruption
 	if service.ready == nil {
 		service.ready = make(chan struct{})
 	}
 	service.mu.Unlock()
-
-	service.markReady()
+	// The previous interruption is no longer current, so this close does
+	// not request another reconnect.
+	if previous != nil && previous != connection && !previous.IsClosed() {
+		_ = previous.Close()
+	}
 
 	workers.NewWorkerOnEvent(service.Ctx, func(Error) error {
 		if service.isCurrentInterruption(interruption) {
@@ -147,6 +212,12 @@ func (service *Service) reconnect() {
 			attempt++
 
 			if err := service.connect(); err != nil {
+				return err
+			}
+			// The registry is restored before publishing is ready again.
+			if err := service.reapplyTopology(service.Ctx); err != nil {
+				service.Logger.Error("RabbitMQ topology reapplication failed: %s", err)
+				_ = service.closeConnection()
 				return err
 			}
 
@@ -202,16 +273,12 @@ func (service *Service) ChannelContext(ctx context.Context) (channel IChannel, e
 		return nil, err
 	}
 
-	service.mu.RLock()
-	connection := service.connection
-	service.mu.RUnlock()
-
-	if connection == nil || connection.IsClosed() {
+	channel, err = service.openRaw()
+	if errors.Is(err, errConnectionLost) {
 		service.requestReconnect()
 		return nil, fmt.Errorf("rabbit connection is not ready")
 	}
-
-	return connection.Channel()
+	return channel, err
 }
 
 var _ react.IHealthChecker = (*Service)(nil)
@@ -250,8 +317,9 @@ func (service *Service) WaitReady() error {
 	return service.WaitReadyContext(service.Ctx)
 }
 
-// WaitReadyContext waits for a usable connection until either the caller or
-// the RMQ service lifecycle is cancelled.
+// WaitReadyContext waits for a usable connection until the caller or the RMQ
+// service is cancelled, or the application context ends while the connection
+// is still down. A ready connection is returned at once, also at shutdown.
 func (service *Service) WaitReadyContext(ctx context.Context) error {
 	if ctx == nil {
 		return fmt.Errorf("rabbit readiness context is required")
@@ -274,6 +342,17 @@ func (service *Service) WaitReadyContext(ctx context.Context) error {
 		return fmt.Errorf("rabbit connection is not initialized")
 	}
 
+	// A ready connection wins over every ending context: select would pick
+	// at random, and a healthy shutdown must keep publishing.
+	select {
+	case <-ready:
+		return nil
+	default:
+	}
+	var shutdown <-chan struct{}
+	if service.application != nil {
+		shutdown = service.application.Done()
+	}
 	select {
 	case <-ready:
 		return nil
@@ -281,6 +360,10 @@ func (service *Service) WaitReadyContext(ctx context.Context) error {
 		return ctx.Err()
 	case <-serviceCtx.Done():
 		return serviceCtx.Err()
+	case <-shutdown:
+		// The service outlives the application context so that consumers
+		// can drain, but a connection that is down is not waited for.
+		return fmt.Errorf("rabbit connection is not ready at shutdown: %w", service.application.Err())
 	}
 }
 
@@ -302,13 +385,21 @@ func (service *Service) markRestarting() bool {
 	return true
 }
 
+// markReady opens the gate to callers. The gate stays closed through the
+// topology reapplication, so a connection that dropped meanwhile had its
+// interruption ignored by requestReconnect; markReady therefore checks the
+// connection once the gate is open and requests the reconnect it missed.
 func (service *Service) markReady() {
 	service.mu.Lock()
-	defer service.mu.Unlock()
 	select {
 	case <-service.ready:
 	default:
 		close(service.ready)
+	}
+	connection := service.connection
+	service.mu.Unlock()
+	if connection != nil && connection.IsClosed() {
+		service.requestReconnect()
 	}
 }
 

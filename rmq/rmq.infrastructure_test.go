@@ -6,9 +6,11 @@ import (
 	"fmt"
 	"net"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/0x626f/gioc"
@@ -52,13 +54,14 @@ func TestModuleConfigValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, change := range map[string]func(*ModuleConfig){
-		"url":         func(config *ModuleConfig) { config.URL = "amqp://broker" },
-		"host":        func(config *ModuleConfig) { config.Host = "" },
-		"port":        func(config *ModuleConfig) { config.Port = 0 },
-		"password":    func(config *ModuleConfig) { config.Password = "" },
-		"dialTimeout": func(config *ModuleConfig) { config.DialTimeout = -1 },
-		"retryCount":  func(config *ModuleConfig) { config.RetryCount = -1 },
-		"retryDelay":  func(config *ModuleConfig) { config.RetryDelay = -1 },
+		"url":                 func(config *ModuleConfig) { config.URL = "amqp://broker" },
+		"host":                func(config *ModuleConfig) { config.Host = "" },
+		"port":                func(config *ModuleConfig) { config.Port = 0 },
+		"password":            func(config *ModuleConfig) { config.Password = "" },
+		"dialTimeout":         func(config *ModuleConfig) { config.DialTimeout = -1 },
+		"retryCount":          func(config *ModuleConfig) { config.RetryCount = -1 },
+		"retryDelay":          func(config *ModuleConfig) { config.RetryDelay = -1 },
+		"idleConfirmChannels": func(config *ModuleConfig) { config.IdleConfirmChannels = -1 },
 	} {
 		config := valid
 		change(&config)
@@ -111,7 +114,7 @@ func build(t *testing.T, config *ModuleConfig, logger react.ILogger) (*gioc.Cont
 		gioc.ValueProvider(react.LoggerToken, logger, true),
 	)
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, application.Register(application.NewOptions().WithName("test")), observability.ServiceModule(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Module()); err != nil {
+	if err := container.AddModules(values, application.Register(application.NewOptions().WithName("test")), observability.ServiceModule(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Register(Options())); err != nil {
 		t.Fatal(err)
 	}
 	return container, container.Run()
@@ -124,15 +127,6 @@ func TestWithoutConfigTheApplicationRunsWithoutRabbitMQ(t *testing.T) {
 	}
 	if service, err := gioc.Get[*Service](container, ServiceToken); err != nil || service != nil {
 		t.Fatalf("service %v: %v", service, err)
-	}
-	if consumer, err := gioc.Get[*ConsumerService](container, ConsumerServiceToken); err != nil || consumer != nil {
-		t.Fatalf("consumer %v: %v", consumer, err)
-	}
-	if producer, err := gioc.Get[*ProducerService](container, ProducerServiceToken); err != nil || producer != nil {
-		t.Fatalf("producer %v: %v", producer, err)
-	}
-	if Module() == Module() {
-		t.Fatal("Module returned a shared module")
 	}
 }
 
@@ -159,9 +153,9 @@ func TestWithDeadLetterQueue(t *testing.T) {
 	}
 }
 
-// confirmChannel fakes publisher confirms on top of blockingPublishChannel.
+// confirmChannel fakes publisher confirms on top of plainChannel.
 type confirmChannel struct {
-	blockingPublishChannel
+	plainChannel
 	confirmErr error
 	returned   bool
 	mandatory  bool
@@ -176,15 +170,132 @@ func (channel *confirmChannel) NotifyReturn(returns chan amqp091.Return) chan am
 }
 func (channel *confirmChannel) PublishWithDeferredConfirmWithContext(_ context.Context, _, _ string, mandatory, _ bool, _ amqp091.Publishing) (*amqp091.DeferredConfirmation, error) {
 	channel.mandatory = mandatory
-	return nil, nil
+	return &amqp091.DeferredConfirmation{}, nil
 }
 
 func TestPublishConfirmedReportsUnroutableAndUnsupported(t *testing.T) {
-	if err := publishConfirmed(context.Background(), &blockingPublishChannel{}, "x", &Publication{}); !errors.Is(err, ErrConfirmUnsupported) {
+	if _, err := confirmMode(&plainChannel{}); !errors.Is(err, ErrConfirmUnsupported) {
 		t.Fatalf("plain channel: %v", err)
 	}
 	failure := errors.New("confirm refused")
-	if err := publishConfirmed(context.Background(), &confirmChannel{confirmErr: failure}, "x", &Publication{}); !errors.Is(err, failure) {
+	if _, err := confirmMode(&confirmChannel{confirmErr: failure}); !errors.Is(err, failure) {
 		t.Fatalf("confirm error: %v", err)
+	}
+}
+
+func TestPublishConfirmedHonorsTheRouting(t *testing.T) {
+	for routing, mandatory := range map[Routing]bool{Mandatory: true, Discardable: false} {
+		t.Run(strconv.Itoa(int(routing)), func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				// The fake never confirms, so the publish ends at the
+				// deadline, after the flag reached the channel.
+				channel := &confirmChannel{}
+				ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+				defer cancel()
+				confirming, err := confirmMode(channel)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if err = confirming.publish(ctx, "x", NewPublication("x", routing, OutcomeMessage{})); !errors.Is(err, context.DeadlineExceeded) {
+					t.Fatalf("publish() = %v", err)
+				}
+				if channel.mandatory != mandatory {
+					t.Fatalf("published mandatory = %v, want %v", channel.mandatory, mandatory)
+				}
+			})
+		})
+	}
+}
+
+func TestAPublicationWithoutRoutingIsRefused(t *testing.T) {
+	service := fakeBroker(t, &fakeChannel{})
+	for name, publication := range map[string]*Publication{
+		"nil":             nil,
+		"no routing":      {Destination: "x"},
+		"unknown routing": NewPublication("x", Discardable+1, OutcomeMessage{}),
+	} {
+		t.Run(name, func(t *testing.T) {
+			if err := PublishConfirmed(t.Context(), service, "", publication); !errors.Is(err, ErrPublication) {
+				t.Fatalf("PublishConfirmed() = %v, want ErrPublication", err)
+			}
+		})
+	}
+}
+
+func TestConfirmPoolReusesSettledOpenChannelsOnly(t *testing.T) {
+	service := fakeBroker(t, nil)
+	opened := 0
+	service.open = func() (IChannel, error) {
+		opened++
+		return &confirmChannel{}, nil
+	}
+	take := func() *confirmed {
+		t.Helper()
+		channel, err := service.confirms.take(t.Context(), service)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return channel
+	}
+	first := take()
+	service.confirms.give(first, ErrUnroutable, DefaultIdleConfirmChannels)
+	if again := take(); again != first || opened != 1 {
+		t.Fatalf("a settled channel was not reused: opened %d", opened)
+	}
+	service.confirms.give(first, context.DeadlineExceeded, DefaultIdleConfirmChannels)
+	if !first.channel.IsClosed() {
+		t.Fatal("a channel with a pending confirmation was kept")
+	}
+	if take(); opened != 2 {
+		t.Fatalf("opened %d channels, want a new one after a timeout", opened)
+	}
+	lost := take()
+	service.confirms.give(lost, nil, DefaultIdleConfirmChannels)
+	_ = lost.channel.Close()
+	if take(); opened != 4 {
+		t.Fatalf("opened %d channels, want a new one for a closed idle one", opened)
+	}
+	service.Config = &ModuleConfig{IdleConfirmChannels: 3}
+	busy := make([]*confirmed, 0, 7)
+	for range cap(busy) {
+		busy = append(busy, take())
+	}
+	for _, channel := range busy {
+		service.confirms.give(channel, nil, service.idleConfirmChannels())
+	}
+	if idle := len(service.confirms.idle); idle != 3 {
+		t.Fatalf("kept %d idle channels, want the configured 3", idle)
+	}
+}
+
+func TestWasReturnedIgnoresAClosedListener(t *testing.T) {
+	returned := make(chan amqp091.Return, 1)
+	if wasReturned(returned) {
+		t.Fatal("an empty listener reported a return")
+	}
+	returned <- amqp091.Return{ReplyCode: 312}
+	if !wasReturned(returned) {
+		t.Fatal("a return was missed")
+	}
+	// amqp091 closes the listener when the connection drops after the ack.
+	close(returned)
+	if wasReturned(returned) {
+		t.Fatal("a closed listener reported a return")
+	}
+}
+
+func TestWaitReadyGivesUpWhenTheApplicationEndsWhileTheBrokerIsDown(t *testing.T) {
+	application, end := context.WithCancel(t.Context())
+	service := &Service{ready: make(chan struct{}), application: application}
+	service.Ctx = t.Context()
+	end()
+	if err := service.WaitReadyContext(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitReadyContext() = %v, want context.Canceled", err)
+	}
+	ready := make(chan struct{})
+	close(ready)
+	service.ready = ready
+	if err := service.WaitReadyContext(t.Context()); err != nil {
+		t.Fatalf("a ready connection was refused at shutdown: %v", err)
 	}
 }

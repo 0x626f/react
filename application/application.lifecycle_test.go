@@ -114,6 +114,15 @@ func TestDisabledShutdownHooksNeverRunButTheContextEnds(t *testing.T) {
 	}
 }
 
+func TestShutdownHooksEnabledReportsTheOption(t *testing.T) {
+	for _, enabled := range []bool{true, false} {
+		lifecycle := lifecycleOf(t, NewOptions().WithName("orders").WithShutdownHooks(enabled)).(*Lifecycle)
+		if got := lifecycle.ShutdownHooksEnabled(); got != enabled {
+			t.Fatalf("ShutdownHooksEnabled() = %v, want %v", got, enabled)
+		}
+	}
+}
+
 func TestSetupReturnsTheErrorWhenAHookPanicsDuringCleanup(t *testing.T) {
 	hooked := gioc.NewModule("Hooked").Global().Provide(
 		gioc.FactoryProvider("Hooked", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (int, error) {

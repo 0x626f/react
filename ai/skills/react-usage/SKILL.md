@@ -69,7 +69,7 @@ Everything crosses boundaries through **tokens** (`gioc.Token`, a string).
   `RedisServiceToken`, `RmqServiceToken`.
 - Package tokens live in their package (`reactpostgres.ConfigToken`,
   `reactredis.ConfigToken`, `reactredis.StreamsServiceToken`,
-  `reactrmq.ModuleConfigToken`, `reactrmq.ProducerServiceToken`, …).
+  `reactrmq.ModuleConfigToken`, `reactrmq.ServiceToken`, …).
 - Each react constructor exports its injection list
   (`reactredis.ServiceInjections`, `lease.RegistryInjections`, …). Read it to
   know which tokens a module needs before you add it.
@@ -368,13 +368,32 @@ var PostgresModule = reactpostgres.ForRepositories(
 
 ### RabbitMQ
 
-- `reactrmq.Module()` provides `*reactrmq.Service`, the consumer service and
-  producers from `reactrmq.ModuleConfigToken`.
+- `reactrmq.Register(...)` is the only entry point: it brings the shared
+  `*reactrmq.Service` (built from `reactrmq.ModuleConfigToken`) and the
+  endpoints. There is no `reactrmq.Module()`.
 - Declare topology with `reactrmq.NewExchange`, `NewQueue`, `Bind` and
   `service.CreateQueues`. `queue.WithDeadLetterQueue()` adds `<queue>.dlq`.
-- Use `producer.ProduceConfirmed(ctx, publication)` when a publication must
-  not be lost; handle `reactrmq.ErrUnroutable` and `reactrmq.ErrNacked` with
-  `errors.Is`.
+- Use `reactrmq.PublishConfirmed(ctx, service, exchange, publication)` when a
+  publication must not be lost; handle `reactrmq.ErrUnroutable` and `reactrmq.ErrNacked` with
+  `errors.Is`. Build publications with `reactrmq.NewPublication(destination,
+  routing, message)`: `reactrmq.Mandatory` fails an unroutable publication with
+  `ErrUnroutable`, `reactrmq.Discardable` lets the broker drop it.
+- Prefer typed endpoints: `reactrmq.Register(reactrmq.Options().WithConsumers(…).WithProducers(…))`
+  (call `Import` on the result for shared modules) with `Consumer`, `Producer`, `ConsumerSource` and
+  `ProducerSource`. They need `runtime.Register` in the graph, register with the
+  runtime service by their injection tokens and start in construction order.
+  Consumers return `Accepted`, `Retrying` or `Rejected` and run under a
+  `ConsumerPolicy` (`Concurrency`, `Prefetch`, timeouts, `Retry{Budget, Delay,
+  MaxDelay}`); topology is `Topology{Exchanges, Queues, Routes}` with no
+  `Queue.Bindings`. A producer is an `IProducer`; the legacy consumer and
+  producer services are removed.
+- In every `ConsumerPolicy`, give `Retry` a budget or a delay (a zero `Retry`
+  is invalid), declare a dead-letter route on the queue (`WithDeadLetterQueue`)
+  or set `DiscardRejected`, and set `DrainTimeout` or `HandlerTimeout` so a
+  stuck handler cannot hold shutdown. Delivery is at least once: make handlers
+  idempotent by `Message.ID`. Wire `Service.Readiness().Consumers` into the
+  readiness check, because a consumer whose queue is gone keeps the connection
+  healthy.
 
 ### Transactional outbox
 
@@ -382,7 +401,7 @@ Select one adapter: `outbox.ForFeature(outbox.Postgres, outbox.DefaultConfig())`
 with `outbox.ProvidePostgresConfig` and React's PostgreSQL module, or
 `outbox.Redis` with `outbox.ProvideRedisConfig` and React's Redis module.
 Resolve `*outbox.Service`, then `Register` each sink and its destinations.
-`outbox/rmq` provides a RabbitMQ sink. Delivery is at least once: consumers
+`outbox/rmq` provides a RabbitMQ sink (deprecated: write an `IOutboxSink` that calls your own RMQ producer). Delivery is at least once: consumers
 must deduplicate by record ID. For PostgreSQL, append in the domain's
 transaction with `postgresStore.Bind(tx)`, and run the store's migrations at
 deployment before processing starts. Read `outbox/README.md` before using it.

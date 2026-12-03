@@ -236,7 +236,7 @@ acknowledged and copied to `<stream><DeadLetterSuffix>` (default `:dead`).
 package main
 
 import (
-    "time"
+    "context"
 
     "github.com/0x626f/gioc"
     "github.com/0x626f/react/rmq"
@@ -251,55 +251,131 @@ var rabbitMQConfig = &rmq.ModuleConfig{
     VirtualHost: "operator",
 }
 
-func publish(container *gioc.Container) error {
-    producer, err := gioc.Get[*rmq.ProducerService](container, rmq.ProducerServiceToken)
-    if err != nil {
-        return err
+const EventsToken = gioc.Token("EventsProducer")
+
+type events struct{ broker *rmq.Service }
+
+func newEvents(values gioc.Injections) (rmq.IProducer, error) {
+    return &events{broker: gioc.MustResolve[*rmq.Service](rmq.ServiceToken, values)}, nil
+}
+
+func (producer *events) Topology() rmq.Topology {
+    return rmq.Topology{
+        Exchanges: rmq.Exchanges(rmq.NewExchange("events").SetKind("direct").SetDurable(true)),
+        Queues:    rmq.Queues(rmq.NewQueue("events.created").SetDurable(true)),
+        Routes:    rmq.Routes(&rmq.Route{Exchange: "events", Queue: "events.created", RoutingKey: "created"}),
     }
+}
 
-    exchange := rmq.NewExchange("events").SetKind("direct").SetDurable(true)
-    queue := rmq.NewQueue("events.created").SetDurable(true).SetBindings(
-        rmq.Bind(exchange, "created")...,
-    )
+func (producer *events) Publish(ctx context.Context, publication *rmq.Publication) error {
+    return rmq.PublishConfirmed(ctx, producer.broker, "events", publication)
+}
 
-    service, err := gioc.Get[*rmq.Service](container, rmq.ServiceToken)
-    if err != nil {
-        return err
-    }
-    if _, err = service.CreateQueues(queue); err != nil {
-        return err
-    }
+// Module is the only RabbitMQ entry point: Register brings the connection.
+func Module() *gioc.Module {
+    return rmq.Register(rmq.Options().
+        WithProducers(rmq.Producer(EventsToken, nil, newEvents)))
+}
 
-    producer.Bind(exchange)
-    producer.WithTimeout(5 * time.Second)
-
-    return producer.Produce(&rmq.Publication{
-        Destination: "created",
-        Message: amqp091.Publishing{
-            ContentType: "application/json",
-            Body:        []byte(`{"id":"example"}`),
-        },
-    })
+func created(ctx context.Context, producer rmq.IProducer) error {
+    return producer.Publish(ctx, rmq.NewPublication("created", rmq.Mandatory, amqp091.Publishing{
+        ContentType: "application/json",
+        Body:        []byte(`{"id":"example"}`),
+    }))
 }
 ```
 
-Provide `rmq.ModuleConfigToken` with `ProvideModuleConfig` or a config derivation before adding `rmq.Module()`.
+Provide `rmq.ModuleConfigToken` with `ProvideModuleConfig` or a config derivation, and import the result of `rmq.Register` (and `runtime.Register`).
 `ModuleConfig` takes either `url` (`amqp://` or `amqps://`) or the server fields
 (`host`, `port`, `user`, `password`, `virtualHost`, `tls`), plus `dialTimeout`,
-`retryCount` and `retryDelay`; it decodes from env, JSON, YAML or TOML and
+`retryCount`, `retryDelay` and `idleConfirmChannels`; it decodes from env, JSON, YAML or TOML and
 `Validate()` reports a `*react.FieldError`. Leave `virtualHost` empty to use
-RabbitMQ's default `/` virtual host. A nil config resolves the service, the
-consumer service and producers to nil: the application runs without RabbitMQ.
+RabbitMQ's default `/` virtual host. A nil config resolves the service to nil:
+the application runs without RabbitMQ, and an endpoint cannot be composed.
 
 - `rmq.Dial(ctx, config)` opens a connection whose TCP, TLS and AMQP handshakes
   are bounded by `ctx` and `dialTimeout`; `rmq.Probe(ctx, config)` dials and
   closes. `*rmq.Service` is a `react.IHealthChecker` too. `config.URI()`
   carries credentials and is never logged; failures go to `react.ILogger`.
-- `producer.ProduceConfirmed(ctx, publication)` publishes as mandatory on its
-  own channel and waits for the broker: `rmq.ErrUnroutable` when no queue took
-  it, `rmq.ErrNacked` when the broker refused it.
+- `rmq.PublishConfirmed(ctx, service, exchange, publication)` publishes on a
+  pooled confirm-mode channel, one publication per channel at a
+  time, and waits for the broker. A `rmq.Mandatory` publication nobody routes
+  fails with `rmq.ErrUnroutable`; a `rmq.Discardable` one to an exchange without
+  a bound queue succeeds once confirmed. `rmq.ErrNacked` means the broker
+  refused it. A timeout or lost connection after the send leaves acceptance
+  uncertain: retry.
 - `queue.WithDeadLetterQueue()` dead-letters rejected and expired messages into
-  `<queue>.dlq` through the default exchange; `CreateQueues` declares both.
+  `<queue>.dlq` through the default exchange; the topology declares both.
+
+### Typed RabbitMQ endpoints
+
+See the [RabbitMQ guide](rmq/README.md) for the full reference.
+
+`rmq.Register(rmq.Options()...)` builds `RmqModule` (`rmq.ModuleToken`), a
+non-global module of consumers and producers and the package's only entry
+point; a container holds one, and it brings the shared connection. Import `runtime.Register` too: each endpoint registers with the `runtime.ConfigurationService` when GIOC
+constructs it, depends on the tokens of its injection list and starts at once,
+so a producer starts before the services that inject it and a consumer after the
+collaborators its handler uses. A start failure fails composition.
+
+```go
+broker := rmq.Register(rmq.Options().
+    WithConsumers(rmq.Consumer(DocumentConsumerToken, DocumentConsumerInjections, NewDocumentConsumer)).
+    WithProducers(rmq.Producer(ReportProducerToken, ReportProducerInjections, NewReportProducer))).
+    Import(DocumentsConfigModule())
+```
+
+- `rmq.IConsumer` has `Topology()`, `Queue()`, `Policy()` and
+  `Handle(ctx, rmq.Message) (rmq.Disposition, error)`; `rmq.IProducer` has
+  `Topology()` and `Publish`. `rmq.ConsumerSource` and `rmq.ProducerSource`
+  enumerate endpoints that depend on settings, at each start.
+- `Topology` is self-contained (`Exchanges`, `Queues`, `Routes`; leave
+  `Queue.Bindings` empty). `*rmq.Service.Declare(ctx, owner, topology)` merges it
+  into a connection registry that is reapplied after every reconnect, before
+  publishing is ready again. Equivalent repeats merge; a conflict fails with
+  `rmq.ErrTopologyConflict` naming both owners. Nothing is ever deleted.
+  Publishing to a registered exchange while the registry is not applied fails
+  with the retryable `rmq.ErrTopologyNotReady`.
+- `rmq.ConsumerPolicy`: `Concurrency` handlers read one stream with `Prefetch`
+  (default `Concurrency`); `HandlerTimeout` and `DrainTimeout` of zero mean no
+  deadline (set one of them, or the runtime stop duration, so a stuck handler
+  cannot hold shutdown; handlers see their context cancelled when the drain
+  gives up); `Retry{Budget, Delay, MaxDelay}` needs a budget or a delay. The
+  queue must declare a dead-letter route unless the policy sets
+  `DiscardRejected`. Delivery is at least once: handlers are idempotent. `Disposition` is `Accepted`,
+  `Retrying` (the Retry outcome; `rmq.Retry` is the legacy type) or `Rejected`.
+  Endpoints stop through a pre-shutdown hook, so consumers drain before the
+  connection closes; `*rmq.Service` outlives the application context, so they
+  still publish while draining. `Service.Readiness()` (connection, topology,
+  and `Consumers`: every running consumer subscribed) and `Service.Endpoints()`
+  report readiness and per-endpoint state and counts, and the observability service gets
+  structured records with stable `code` values.
+  An error with `Accepted`, a panic or an unknown outcome retries. A failing
+  message never restarts the connection. Zero budget never gives up; zero delay
+  publishes a confirmed copy to the back of the queue; a positive delay to
+  `<queue>.retry`, which dead-letters back (RabbitMQ expires only the head of a
+  queue, so the delay is a minimum). The count travels in the
+  `x-react-retry-count` header, and the first route in
+  `x-react-original-exchange` and `x-react-original-routing-key`, which
+  `Message` reads back. An exhausted budget or `Rejected` dead-letters through
+  the queue's dead-letter route.
+- `Service.Consume(ctx, queue, policy)` is the subscription underneath: a stream
+  that survives reconnects; on stop, intake ends before the channel closes.
+- **Breaking:** `rmq.Module()` is removed: `rmq.Register` is the only entry point and
+  brings the shared connection; `Options.Name` and `Options.Imports` are gone (call `Import` on the result),
+  options are built with `rmq.Options()` and `With…` methods, and the module is
+  always `RmqModule`, one per container. The legacy `ConsumerService`, `ProducerService`,
+  `ConsumerConfig`, `IncomeMessage` and their tokens are removed; use endpoints.
+  `rmq.IProducer` is the producer contract (proposed as `rmq.IProvider`).
+  Publications are built with `rmq.NewPublication(destination, routing, message)`
+  and state their `rmq.Routing` (`rmq.Mandatory` or `rmq.Discardable`); one
+  without it fails with `rmq.ErrPublication`. The `Mandatary`, `Mandatory` and
+  `Immediate` fields and the `Publication` setters are removed, and
+  `PublishConfirmed` no longer forces mandatory routing.
+  `Subscription.Close` takes a context. Endpoint tokens must not contain `[`
+  or `]`.
+  `outbox/rmq` is deprecated: deliver outbox records from an `IOutboxSink` that
+  calls one of your producers.
 
 ## PostgreSQL Example
 
@@ -465,7 +541,8 @@ PostgreSQL 16/17/18, Redis 7.2/8.10, and RabbitMQ 4.2.9/4.3.5.
 The storage-independent outbox, adapters, worker pool, operational APIs, and
 production guidance are documented in [outbox/README.md](outbox/README.md).
 
-`outbox/rmq` delivers records to RabbitMQ: `outboxrmq.Module(config)` routes
+`outbox/rmq` (deprecated: see [Typed RabbitMQ endpoints](#typed-rabbitmq-endpoints))
+delivers records to RabbitMQ: `outboxrmq.Module(config)` routes
 each destination to an exchange and routing key (the message type by default)
 and provides a `*outboxrmq.Sink` that counts a record as delivered only once
 the broker confirmed it. An unrouted destination is terminal; an unroutable
@@ -579,14 +656,22 @@ github.com/0x626f/react
 │   ├── redis.streams.service.go  # StreamsService, NewStreamsService
 │   └── redis.streams.types.go  # StreamsStart, StreamsConsumerConfig, StreamsMessage
 ├── rmq/
+│   ├── README.md  # RabbitMQ guide
 │   ├── rmq.config.go  # ErrConfig, ProvideModuleConfig, ModuleConfig, Dial, …
-│   ├── rmq.consumer.service.go  # ConsumerServiceInjections, ConsumerService, NewConsumerService
+│   ├── rmq.consumer.endpoint.go  # consumerEndpoint: start, drain, settle
+│   ├── rmq.delivery.go  # Delivery: Ack, Reject, Retry
 │   ├── rmq.interfaces.go  # IConnection, IChannel
-│   ├── rmq.module.go  # Module
-│   ├── rmq.producer.confirm.go  # ErrUnroutable, ErrNacked, ErrConfirmUnsupported, PublishConfirmed
-│   ├── rmq.producer.service.go  # ProducerServiceInjections, ProducerService, NewProducerService
+│   ├── rmq.register.go # Register and the global connection module it imports
+│   ├── rmq.policy.go  # ConsumerPolicy, RetryPolicy
+│   ├── rmq.producer.confirm.go  # ErrUnroutable, ErrNacked, ErrConfirmUnsupported, PublishConfirmed, confirm channel pool
+│   ├── rmq.producer.endpoint.go  # producerEndpoint: declare at start
+│   ├── rmq.register.go  # Options, Register, Consumer, Producer, ConsumerSource, ProducerSource
+│   ├── rmq.registry.go  # Service.Declare, Readiness, topology reapplication and repair
 │   ├── rmq.service.go  # ServiceInjections, Service, NewRmqService
-│   └── rmq.types.go  # Args, Error, ChannelProvider, OutcomeMessage, …
+│   ├── rmq.status.go  # EndpointStatus, EndpointKind, Service.Endpoints, error codes, structured reports
+│   ├── rmq.subscription.go  # Service.Consume, Subscription
+│   ├── rmq.topology.go  # Topology, Route, Exchanges, Queues, Routes
+│   └── rmq.types.go  # Args, Publication, IConsumer, IProducer, sources, Message, Disposition, errors, …
 ├── react.artifacts.go  # shared cross-package tokens
 ├── react.errors.go  # FieldError, InvalidField
 └── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration

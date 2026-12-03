@@ -1,10 +1,13 @@
 package rmq
 
 import (
+	"context"
+	"errors"
 	"fmt"
+	"maps"
+	"math"
 	"slices"
 	"strconv"
-	"sync"
 	"time"
 
 	"github.com/rabbitmq/amqp091-go"
@@ -13,83 +16,27 @@ import (
 type Args = amqp091.Table
 type Error = *amqp091.Error
 
-type ChannelProvider func() (IChannel, error)
 type OutcomeMessage = amqp091.Publishing
-type MessageHandler func(message IncomeMessage) error
 
-type IncomeMessage amqp091.Delivery
-
-type Retry struct {
-	Count  int
-	Reason string
-}
-
-func (message IncomeMessage) Ack(multiple bool) error {
-	return ((amqp091.Delivery)(message)).Ack(multiple)
-}
-
-func (message IncomeMessage) Reject(requeue bool) error {
-	return ((amqp091.Delivery)(message)).Reject(requeue)
-}
-
-func (message IncomeMessage) Nack(multiple, requeue bool) error {
-	return ((amqp091.Delivery)(message)).Nack(multiple, requeue)
-}
-
-func (message IncomeMessage) RetryState() Retry {
-	return readXDeath(message.Headers)
-}
-
-func (message IncomeMessage) Retry(multiple, requeue bool) (Retry, error) {
-	retry := message.RetryState()
-	return retry, message.Nack(multiple, requeue)
-}
-
-func readXDeath(headers Args) Retry {
-	retry := Retry{Count: 0}
-	deaths, ok := headers["x-death"].([]any)
-	if !ok {
-		return retry
-	}
-
-	for _, raw := range deaths {
-		death, ok := raw.(Args)
-		if !ok {
-			continue
-		}
-
-		if reason, _ := death["reason"].(string); reason == "expired" {
-			continue
-		}
-
-		if retry.Reason == "" {
-			retry.Reason, _ = death["reason"].(string)
-		}
-		if count := readPositiveInt(death["count"]); count > 0 {
-			retry.Count += count
-		}
-	}
-
-	return retry
-}
-
+// readPositiveInt is value as an integer, zero when it is negative or not a
+// number: a foreign header must not grant a message more retries.
 func readPositiveInt(value any) int {
+	var number int64
 	switch x := value.(type) {
 	case int:
-		return x
+		number = int64(x)
 	case int32:
-		return int(x)
+		number = int64(x)
 	case int64:
-		return int(x)
+		number = x
 	case string:
-		n, err := strconv.Atoi(x)
+		parsed, err := strconv.ParseInt(x, 10, 64)
 		if err != nil {
 			return 0
 		}
-		return n
-	default:
-		return 0
+		number = parsed
 	}
+	return int(max(min(number, math.MaxInt32), 0))
 }
 
 type Queue struct {
@@ -161,49 +108,6 @@ func (queue *Queue) SetDLQ(exchange *Exchange, key string) *Queue {
 	return queue
 }
 
-func (queue *Queue) DeriveDLQ(suffix ...string) *Queue {
-	key := "retry"
-	if len(suffix) > 0 {
-		key = suffix[0]
-	}
-
-	var ttl any
-	if queue.Args != nil {
-		ttl = queue.Args["x-message-ttl"]
-		delete(queue.Args, "x-message-ttl")
-	}
-
-	exchange := &Exchange{
-		Name:       queue.Name + fmt.Sprintf(".%s.exchange", key),
-		Kind:       "direct",
-		Durable:    queue.Durable,
-		AutoDelete: queue.AutoDelete,
-		NoWait:     queue.NoWait,
-	}
-
-	dlq := &Queue{
-		Name:       queue.Name + fmt.Sprintf(".%s.queue", key),
-		Durable:    queue.Durable,
-		AutoDelete: queue.AutoDelete,
-		Exclusive:  queue.Exclusive,
-		NoWait:     queue.NoWait,
-		Bindings:   Bind(exchange, key),
-	}
-
-	if ttl != nil {
-		dlq.SetArgs(Args{"x-message-ttl": ttl})
-	}
-
-	if len(queue.Bindings) > 0 {
-		dlq.SetDLQ(queue.Bindings[0].Exchange, queue.Bindings[0].Key)
-	}
-
-	queue.SetDLQ(exchange, key)
-	queue.derived = append(queue.derived, dlq)
-
-	return queue
-}
-
 // WithDeadLetterQueue dead-letters rejected and expired messages of the queue
 // into its own <name><suffix> queue (".dlq" without a suffix) through the
 // default exchange. CreateQueues declares the dead-letter queue with the
@@ -220,7 +124,7 @@ func (queue *Queue) WithDeadLetterQueue(suffix ...string) *Queue {
 	return queue
 }
 
-// DeadLetterQueues are the queues WithDeadLetterQueue and DeriveDLQ added.
+// DeadLetterQueues are the queues WithDeadLetterQueue added.
 func (queue *Queue) DeadLetterQueues() []*Queue { return slices.Clone(queue.derived) }
 
 func (queue *Queue) ensureArgs() {
@@ -305,90 +209,45 @@ func (exchange *Exchange) SetArgs(args Args) *Exchange {
 	return exchange
 }
 
-type Consumer struct {
-	Queue     *Queue
-	Handler   MessageHandler
-	Tag       string
-	AutoAck   bool
-	Exclusive bool
-	NoLocal   bool
-	NoWait    bool
-	Args      Args
+// Routing says what the broker does with a publication no queue takes. Its
+// zero value is invalid, so every publication states it.
+type Routing uint8
 
-	mu     sync.Mutex
-	active bool
-}
+const (
+	// Mandatory makes the broker return a publication no queue takes:
+	// PublishConfirmed fails with ErrUnroutable. Produce does not wait for
+	// the broker, so it never sees the return.
+	Mandatory Routing = iota + 1
+	// Discardable lets the broker drop a publication no queue takes; a
+	// confirmed publication still succeeds.
+	Discardable
+)
 
-func (consumer *Consumer) SetQueue(queue *Queue) *Consumer {
-	consumer.Queue = queue
-	return consumer
-}
-
-func (consumer *Consumer) SetHandler(handler MessageHandler) *Consumer {
-	consumer.Handler = handler
-	return consumer
-}
-
-func (consumer *Consumer) SetTag(tag string) *Consumer {
-	consumer.Tag = tag
-	return consumer
-}
-
-func (consumer *Consumer) SetAutoAck(autoAck bool) *Consumer {
-	consumer.AutoAck = autoAck
-	return consumer
-}
-
-func (consumer *Consumer) SetExclusive(exclusive bool) *Consumer {
-	consumer.Exclusive = exclusive
-	return consumer
-}
-
-func (consumer *Consumer) SetNoLocal(noLocal bool) *Consumer {
-	consumer.NoLocal = noLocal
-	return consumer
-}
-
-func (consumer *Consumer) SetNoWait(noWait bool) *Consumer {
-	consumer.NoWait = noWait
-	return consumer
-}
-
-func (consumer *Consumer) SetArgs(args Args) *Consumer {
-	consumer.Args = args
-	return consumer
-}
-
+// Publication is one message to publish. Build it with NewPublication, which
+// takes every property; a publication without a Routing fails to publish
+// with ErrPublication.
 type Publication struct {
+	// Destination is the routing key; on the default exchange, the queue.
 	Destination string
-	Mandatary   bool
-	Immediate   bool
+	Routing     Routing
 	Message     OutcomeMessage
 }
 
-func (publication *Publication) SetDestination(destination string) *Publication {
-	publication.Destination = destination
-	return publication
+// NewPublication is a publication of message to destination with routing.
+func NewPublication(destination string, routing Routing, message OutcomeMessage) *Publication {
+	return &Publication{Destination: destination, Routing: routing, Message: message}
 }
 
-func (publication *Publication) SetMandatary(mandatary bool) *Publication {
-	publication.Mandatary = mandatary
-	return publication
-}
-
-func (publication *Publication) SetMandatory(mandatory bool) *Publication {
-	publication.Mandatary = mandatory
-	return publication
-}
-
-func (publication *Publication) SetImmediate(immediate bool) *Publication {
-	publication.Immediate = immediate
-	return publication
-}
-
-func (publication *Publication) SetMessage(message OutcomeMessage) *Publication {
-	publication.Message = message
-	return publication
+// validate rejects a missing publication or one without a known Routing.
+func (publication *Publication) validate() error {
+	if publication == nil {
+		return fmt.Errorf("%w: publication is required", ErrPublication)
+	}
+	switch publication.Routing {
+	case Mandatory, Discardable:
+		return nil
+	}
+	return fmt.Errorf("%w: routing %d is neither Mandatory nor Discardable", ErrPublication, publication.Routing)
 }
 
 func Bind(exchange *Exchange, keys ...string) (bindings []*Binding) {
@@ -406,4 +265,142 @@ func MultiBind(bindings ...[]*Binding) (result []*Binding) {
 		result = append(result, binding...)
 	}
 	return
+}
+
+var (
+	// ErrTopology rejects an invalid topology: an unnamed resource, a route to
+	// a resource the topology does not declare, or a descriptor declared twice
+	// with different properties.
+	ErrTopology = errors.New("rmq: invalid topology")
+	// ErrTopologyConflict reports a resource that two owners declared with
+	// different properties. The error names both owners.
+	ErrTopologyConflict = errors.New("rmq: topology conflict")
+	// ErrTopologyNotReady reports a publication to a registered exchange while
+	// the registry is not applied on the current connection. It is retryable.
+	ErrTopologyNotReady = errors.New("rmq: topology is not ready")
+	// ErrPolicy rejects an invalid ConsumerPolicy.
+	ErrPolicy = errors.New("rmq: invalid consumer policy")
+	// ErrEndpoint rejects an invalid endpoint registration or an endpoint that
+	// cannot start, such as two consumers of one queue in a source.
+	ErrEndpoint = errors.New("rmq: invalid endpoint")
+	// ErrPublication rejects a publication without a Routing.
+	ErrPublication = errors.New("rmq: invalid publication")
+)
+
+const (
+	// RetryCountHeader carries the number of retries a message has had. The
+	// endpoint increments it on each retry copy, so it survives reconnects.
+	RetryCountHeader = "x-react-retry-count"
+	// OriginalExchangeHeader and OriginalRoutingKeyHeader carry the exchange
+	// and routing key a message was first published with. A retry copy goes
+	// through the default exchange, so Message reads them from these headers
+	// to show the handler the original route.
+	OriginalExchangeHeader   = "x-react-original-exchange"
+	OriginalRoutingKeyHeader = "x-react-original-routing-key"
+)
+
+// IConsumer is a queue consumer. Values are plain: their constructors inject
+// what they need, and the registration reads Topology, Queue and Policy at each
+// managed start.
+type IConsumer interface {
+	Topology() Topology
+	// Queue is the subscribed queue; it must be declared in Topology.
+	Queue() string
+	Policy() ConsumerPolicy
+	// Handle processes one message. An error with Accepted is treated as
+	// Retrying.
+	Handle(ctx context.Context, message Message) (Disposition, error)
+}
+
+// IProducer is a producer: the value a producer token resolves.
+type IProducer interface {
+	Topology() Topology
+	Publish(ctx context.Context, publication *Publication) error
+}
+
+// IConsumerSource enumerates consumers whose number depends on settings. It is
+// a singleton resolved once; Consumers is called at each managed start. The
+// values it returns are plain and never registered in GIOC.
+type IConsumerSource interface {
+	Consumers(ctx context.Context) ([]IConsumer, error)
+}
+
+// IProducerSource enumerates producers whose number depends on settings.
+type IProducerSource interface {
+	Producers(ctx context.Context) ([]IProducer, error)
+}
+
+// Disposition is the outcome of handling a message.
+type Disposition int
+
+const (
+	// Accepted acknowledges the message.
+	Accepted Disposition = iota + 1
+	// Retrying consumes the retry budget and delivers the message again,
+	// after the policy's delay. It is the Retry outcome; the name differs
+	// because Retry is the legacy retry-state type of this package.
+	Retrying
+	// Rejected dead-letters the message without retrying it.
+	Rejected
+)
+
+// String returns the lower-case name of the disposition.
+func (disposition Disposition) String() string {
+	switch disposition {
+	case Accepted:
+		return "accepted"
+	case Retrying:
+		return "retrying"
+	case Rejected:
+		return "rejected"
+	}
+	return "unknown(" + strconv.Itoa(int(disposition)) + ")"
+}
+
+// Message is one delivery as a handler sees it. Body and Headers are copies.
+// Exchange and RoutingKey are the route the message was first published
+// with, also on a retry copy.
+type Message struct {
+	ID          string
+	Type        string
+	ContentType string
+	Body        []byte
+	Headers     Args
+	Exchange    string
+	RoutingKey  string
+	Queue       string
+	Redelivered bool
+	Timestamp   time.Time
+	// RetryCount is the number of retries so far, read from RetryCountHeader.
+	RetryCount int
+}
+
+func newMessage(delivery *amqp091.Delivery, queue string) Message {
+	headers := make(Args, len(delivery.Headers))
+	maps.Copy(headers, delivery.Headers)
+	exchange, routingKey := originalRoute(delivery)
+	return Message{
+		ID:          delivery.MessageId,
+		Type:        delivery.Type,
+		ContentType: delivery.ContentType,
+		Body:        slices.Clone(delivery.Body),
+		Headers:     headers,
+		Exchange:    exchange,
+		RoutingKey:  routingKey,
+		Queue:       queue,
+		Redelivered: delivery.Redelivered,
+		Timestamp:   delivery.Timestamp,
+		RetryCount:  readPositiveInt(delivery.Headers[RetryCountHeader]),
+	}
+}
+
+// originalRoute is the exchange and routing key delivery was first published
+// with: the retry headers when it is a retry copy, otherwise its own route.
+func originalRoute(delivery *amqp091.Delivery) (string, string) {
+	exchange, retried := delivery.Headers[OriginalExchangeHeader].(string)
+	routingKey, keyed := delivery.Headers[OriginalRoutingKeyHeader].(string)
+	if !retried || !keyed {
+		return delivery.Exchange, delivery.RoutingKey
+	}
+	return exchange, routingKey
 }

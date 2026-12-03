@@ -152,14 +152,6 @@ func TestServiceInjections(t *testing.T) {
 	assertInjection(t, ServiceInjections, ModuleConfigToken)
 	assertInjection(t, ServiceInjections, react.ApplicationLifecycleToken)
 	assertInjection(t, ServiceInjections, react.LoggerToken)
-
-	assertInjection(t, ConsumerServiceInjections, ServiceToken)
-	assertInjection(t, ConsumerServiceInjections, react.ApplicationLifecycleToken)
-	assertInjection(t, ConsumerServiceInjections, react.LoggerToken)
-
-	assertInjection(t, ProducerServiceInjections, ServiceToken)
-	assertInjection(t, ProducerServiceInjections, react.ApplicationLifecycleToken)
-	assertInjection(t, ProducerServiceInjections, react.LoggerToken)
 }
 
 func assertInjection(t *testing.T, injections []gioc.Token, token gioc.Token) {

@@ -1,6 +1,10 @@
 // Package rmq delivers outbox records to RabbitMQ: each destination routes to
 // an exchange and routing key, and a record counts as delivered only once the
 // broker confirmed it (publisher confirms, mandatory routing).
+//
+// Deprecated: its routes are fixed when the module is built and it bypasses
+// endpoint topology. Deliver records from a sink that calls a producer
+// registered with rmq.Register, which keeps the topology ordering.
 package rmq
 
 import (
@@ -127,8 +131,12 @@ func publication(route Route, record outbox.Record) *reactrmq.Publication {
 	if contentType == "" {
 		contentType = "application/json"
 	}
-	return &reactrmq.Publication{Destination: key, Message: amqp091.Publishing{
+	routing := reactrmq.Mandatory
+	if route.Optional {
+		routing = reactrmq.Discardable
+	}
+	return reactrmq.NewPublication(key, routing, amqp091.Publishing{
 		MessageId: string(record.ID), Type: record.MessageType, ContentType: contentType,
 		DeliveryMode: amqp091.Persistent, Headers: headers, Body: slices.Clone(record.Payload),
-	}}
+	})
 }

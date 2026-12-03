@@ -107,6 +107,13 @@ func (lifecycle *Lifecycle) add(tier *[]ShutDownHook, hook ShutDownHook) {
 	}
 }
 
+// ShutdownHooksEnabled reports whether Shutdown runs the registered hooks. A
+// resource that would otherwise end only in a hook ends with the application's
+// context when it is false.
+func (lifecycle *Lifecycle) ShutdownHooksEnabled() bool {
+	return lifecycle.shutdownHooksEnabled
+}
+
 // DeriveContext returns a context that ends with the application's context.
 func (lifecycle *Lifecycle) DeriveContext() (context.Context, context.CancelFunc) {
 	return context.WithCancel(lifecycle.ctx)
