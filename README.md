@@ -690,7 +690,7 @@ github.com/0x626f/react
 ├── react.artifacts.go  # shared cross-package tokens
 ├── react.errors.go  # FieldError, InvalidField
 ├── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration
-└── react.values.go  # IsNil
+└── react.values.go  # IsNil, Zero, New
 ```
 
 Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
