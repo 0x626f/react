@@ -252,9 +252,9 @@ duplicate or root-colliding projection token fails composition.
 
 ```go
 type AppConfig struct {
-	Log      *observability.LoggerConfig `json:"log"`
-	Postgres *reactpostgres.Config       `json:"postgres"`
-	Redis    *reactredis.Config          `json:"redis"`
+	Log      *observability.LoggerConfig `json:"log" yaml:"log" toml:"log"`
+	Postgres *reactpostgres.Config       `json:"postgres" yaml:"postgres" toml:"postgres"`
+	Redis    *reactredis.Config          `json:"redis" yaml:"redis" toml:"redis"`
 }
 
 func (config *AppConfig) Validate() error { … } // config.IConfig; called once
@@ -273,17 +273,17 @@ var ConfigModule = config.Register(config.Options[*AppConfig]().
 
 - Listed dotenv files set process environment variables. Gota maps the resulting
   environment to fields tagged `env`. JSON, YAML and TOML files then overlay the
-  configuration in source order; each is normalized to JSON and matched to
-  fields by `json` tag, and an unknown field, a duplicate key or a second
-  document fails the load. Missing dotenv files are skipped. `FileOnly`
-  uses just the structured files.
+  configuration in source order, each decoded by its gota codec: keys match
+  the `json`, `yaml` or `toml` tag of the file's format, so tag file fields
+  with all three, and keys that match no field are ignored. Missing dotenv
+  files are skipped. `FileOnly` uses just the structured files.
 - `config.Source(path, true)` resolves a relative path against the directory of
   the running executable (not the Go file, and not `go run`'s temporary
   directory). Unmarked relative paths use the working directory and absolute
   paths are used as given. `Load` and `Into` take no base directory.
 - Infrastructure configs carry `env` tags (`POSTGRES_URL`, `REDIS_URL`,
   `RMQ_URL` and others), lower-camel file keys and durations as strings
-  or integer nanoseconds (`react.Duration`). They take a URL or server fields. Their validators return
+  (`react.Duration`; JSON and TOML also take integer nanoseconds). They take a URL or server fields. Their validators return
   a `*react.FieldError` that matches the package sentinel through `errors.Is`.
 - Gota allocates nested struct pointers during environment decoding. For an
   optional connection, check the connection settings in its provider and

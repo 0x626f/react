@@ -37,17 +37,25 @@ files.
 running executable. Unmarked relative paths use the working directory, and
 absolute paths are used as given.
 
-Every structured file is normalized to JSON and decoded by the fields' `json`
-names, so one policy covers all three formats:
+Each structured file is decoded with the gota codec of its format, straight
+into `T`:
 
-- An unknown field, at any depth, fails the load.
-- A duplicate key fails the load in YAML and TOML (at any depth), and a JSON
-  file or YAML stream with a second document fails it too.
-- An empty YAML or TOML file changes nothing; an empty JSON file fails.
-- `react.Duration` takes text (`"5s"`) or an integer number of nanoseconds, and
-  always encodes as text.
+| Format | Codec | Keys match |
+| --- | --- | --- |
+| JSON | `gota/json` (sonic) | `json` tags |
+| YAML | `gota/yaml` (yaml.v3) | `yaml` tags, else the lowercased field name |
+| TOML | `gota/toml` (go-toml v2) | `toml` tags, else the field name |
 
-Decode failures wrap `ErrDecode`. Define application-specific value checks in `Validate() error`, which
+Tag every file field with `json`, `yaml` and `toml`, as the infrastructure
+configs do. Keys that match no field are ignored. YAML decodes an unquoted
+scalar into a string field as written (`password: 12345` loads `"12345"`),
+and a YAML file is read up to its first document. TOML is typed: a string
+field takes a TOML string. `react.Duration` takes text (`"5s"`) in every
+format, and an integer number of nanoseconds in JSON and TOML.
+
+Decode failures wrap `ErrDecode`. An environment failure names the variables
+that are required and unset or do not decode, but never their values. Define
+application-specific value checks in `Validate() error`, which
 the registration module calls once after applying all sources. Use duration
 strings such as `"5s"` and `"250ms"` for `react.Duration`.
 
@@ -75,7 +83,7 @@ import (
 const RequestTimeoutToken gioc.Token = "ReportsRequestTimeout"
 
 type ProcessConfig struct {
-	RequestTimeout react.Duration `env:"REPORTS_REQUEST_TIMEOUT" json:"requestTimeout"`
+	RequestTimeout react.Duration `env:"REPORTS_REQUEST_TIMEOUT" json:"requestTimeout" yaml:"requestTimeout" toml:"requestTimeout"`
 }
 
 func (config *ProcessConfig) Validate() error {
@@ -166,5 +174,5 @@ from `application.DeriveConfig` into `WithProviders(config.Provider(token, fn)â€
 the Go file calling `Register`, and `Load` and `Into` no longer take a base
 directory.
 
-Tag file fields with `json`: YAML and TOML keys are now matched by the `json`
-name, and a key that matches no field fails the load instead of being ignored.
+Structured files are still decoded by the gota codecs: keep the `json`, `yaml`
+and `toml` tags of file fields.

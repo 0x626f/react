@@ -36,9 +36,8 @@ type IHealthChecker interface {
 }
 
 // Duration is a time.Duration written as text ("30s", "1m30s") in JSON, YAML,
-// TOML and environment configuration. JSON, and so every structured file that
-// application/config reads, also accepts an integer number of nanoseconds.
-// It always encodes as text.
+// TOML and environment configuration. JSON and TOML also accept an integer
+// number of nanoseconds; YAML takes text only. It always encodes as text.
 type Duration time.Duration
 
 // Value is the duration as a time.Duration.

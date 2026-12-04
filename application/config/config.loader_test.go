@@ -77,6 +77,32 @@ func TestResourcePathAndFormat(t *testing.T) {
 	}
 }
 
+func TestLoadNamesFailingEnvironmentVariablesWithoutTheirValues(t *testing.T) {
+	type credentials struct {
+		Token string `env:"CONFIG_TEST_TOKEN" required:"true"`
+	}
+	type failing struct {
+		Port        int            `env:"CONFIG_TEST_PORT"`
+		Timeout     react.Duration `env:"CONFIG_TEST_TIMEOUT"`
+		Name        string         `env:"CONFIG_TEST_NAME"`
+		Credentials credentials
+	}
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_PORT", "secret-port")
+	t.Setenv("CONFIG_TEST_TIMEOUT", "5s")
+	t.Setenv("CONFIG_TEST_NAME", "named")
+	t.Setenv("CONFIG_TEST_TOKEN", "")
+
+	_, err := loadBase[failing](t.TempDir())
+	if !errors.Is(err, ErrDecode) {
+		t.Fatalf("load error = %v; want %v", err, ErrDecode)
+	}
+	want := "config: decode environment variables CONFIG_TEST_PORT, CONFIG_TEST_TOKEN: config: invalid input"
+	if err.Error() != want {
+		t.Fatalf("load error = %q; want %q", err, want)
+	}
+}
+
 func TestLoadUsesEnvironmentWithNoSources(t *testing.T) {
 	clearEnvironment(t)
 	t.Setenv("CONFIG_TEST_NAME", "from-process")
@@ -143,26 +169,52 @@ func TestLoadOverlaysLaterFilesUsingGota(t *testing.T) {
 	}
 }
 
-func TestStructuredFilesAcceptIntegerNanosecondsAndDurationText(t *testing.T) {
+func TestStructuredFilesDecodeDurationTextAndJSONOrTOMLIntegerNanoseconds(t *testing.T) {
 	base := t.TempDir()
 	writeSource(t, base, "integer.json", `{"timeout":1500000000}`)
-	writeSource(t, base, "integer.yaml", "timeout: 2000000000")
 	writeSource(t, base, "integer.toml", "timeout = 250000000")
+	writeSource(t, base, "text.json", `{"timeout":"2s"}`)
 	writeSource(t, base, "text.yaml", "timeout: 1m30s")
+	writeSource(t, base, "text.toml", `timeout = "5ms"`)
 	for file, want := range map[string]time.Duration{
 		"integer.json": 1500 * time.Millisecond,
-		"integer.yaml": 2 * time.Second,
 		"integer.toml": 250 * time.Millisecond,
+		"text.json":    2 * time.Second,
 		"text.yaml":    90 * time.Second,
+		"text.toml":    5 * time.Millisecond,
 	} {
 		loaded := &settings{}
 		if err := DecodeFile(filepath.Join(base, file), loaded); err != nil || loaded.Timeout.Value() != want {
 			t.Errorf("%s timeout = %v, %v; want %v", file, loaded.Timeout.Value(), err, want)
 		}
 	}
-	writeSource(t, base, "fraction.json", `{"timeout":1.5}`)
-	if err := DecodeFile(filepath.Join(base, "fraction.json"), &settings{}); !errors.Is(err, ErrDecode) {
-		t.Fatalf("fractional duration error = %v; want %v", err, ErrDecode)
+	for file, contents := range map[string]string{
+		"fraction.json": `{"timeout":1.5}`,
+		"integer.yaml":  "timeout: 2000000000",
+	} {
+		writeSource(t, base, file, contents)
+		if err := DecodeFile(filepath.Join(base, file), &settings{}); !errors.Is(err, ErrDecode) {
+			t.Errorf("%s error = %v; want %v", file, err, ErrDecode)
+		}
+	}
+}
+
+func TestDecodeFileMatchesEachFormatsTagsAndIgnoresUnknownKeys(t *testing.T) {
+	type scalars struct {
+		Password string `json:"password" yaml:"password" toml:"password"`
+		Version  string `json:"version" yaml:"version" toml:"version"`
+		Date     string `json:"date" yaml:"date" toml:"date"`
+	}
+	base := t.TempDir()
+	writeSource(t, base, "scalars.json", `{"password":"12345","version":"1.10","date":"2024-01-01","legacy":true}`)
+	writeSource(t, base, "scalars.yaml", "password: 12345\nversion: 1.10\ndate: 2024-01-01\nlegacy: true\n")
+	writeSource(t, base, "scalars.toml", "password = \"12345\"\nversion = \"1.10\"\ndate = \"2024-01-01\"\nlegacy = true\n")
+	want := scalars{Password: "12345", Version: "1.10", Date: "2024-01-01"}
+	for _, file := range []string{"scalars.json", "scalars.yaml", "scalars.toml"} {
+		var got scalars
+		if err := DecodeFile(filepath.Join(base, file), &got); err != nil || got != want {
+			t.Errorf("%s = %+v, %v; want %+v", file, got, err, want)
+		}
 	}
 }
 

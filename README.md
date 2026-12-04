@@ -587,7 +587,6 @@ POSTGRES_TEST_URL='postgres://postgres:postgres@localhost/react?sslmode=disable'
 github.com/0x626f/react
 ├── application/
 │   ├── config/
-│   │   ├── config.decode.go  # decoding policy for JSON, YAML and TOML
 │   │   ├── config.errors.go  # ErrProvider, ErrDuplicate, ErrType, ErrFormat, ErrDecode
 │   │   ├── config.loader.go  # Load, Into, DecodeFile
 │   │   ├── config.module.go  # Register, ResolveConfig
