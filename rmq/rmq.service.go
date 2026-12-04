@@ -385,7 +385,7 @@ func (service *Service) retryWait(attempt int) time.Duration {
 		step *= 2
 	}
 	step = min(step, ceiling)
-	return step - rand.N(step/2+1)
+	return step - rand.N(step/2+1) // #nosec G404 -- reconnect jitter, not a secret.
 }
 
 // Channel opens a channel on the consumer connection after waiting for

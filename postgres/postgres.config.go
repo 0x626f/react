@@ -13,7 +13,7 @@ import (
 
 // ConfigToken resolves the *Config; a nil config means the application runs
 // without PostgreSQL.
-var ConfigToken = "PostgresConfig"
+var ConfigToken = "PostgresConfig" // #nosec G101 -- a container token, not a credential.
 
 // DefaultConnectTimeout bounds opening the pool and its first ping when
 // Config.ConnectTimeout is zero.

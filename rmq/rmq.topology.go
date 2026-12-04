@@ -210,7 +210,7 @@ func (route Route) same(other Route) bool {
 
 // sameArgs reports whether two argument tables hold the same values. An
 // integer compares by value whatever its Go type: SetMessageTTL stores an
-// int32, a hand-written table often an int, and the broker sees one number.
+// int64, a hand-written table often an int, and the broker sees one number.
 func sameArgs(left, right Args) bool { return maps.EqualFunc(left, right, sameArg) }
 
 func sameArg(left, right any) bool {

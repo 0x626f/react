@@ -94,9 +94,13 @@ func (queue *Queue) AddBindings(bindings ...*Binding) *Queue {
 	return queue
 }
 
+// SetMessageTTL sets x-message-ttl to ttl in whole milliseconds. The value is
+// sent as a 64-bit integer, so a TTL above 2^31-1 ms (about 24.8 days) keeps
+// its value instead of wrapping negative; RabbitMQ accepts up to 2^32-1 ms and
+// rejects a larger or negative TTL when it declares the queue.
 func (queue *Queue) SetMessageTTL(ttl time.Duration) *Queue {
 	queue.ensureArgs()
-	queue.Args["x-message-ttl"] = int32(ttl / time.Millisecond)
+	queue.Args["x-message-ttl"] = ttl.Milliseconds()
 	return queue
 }
 

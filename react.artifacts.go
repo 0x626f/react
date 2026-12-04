@@ -32,7 +32,7 @@ const (
 	LoggerConfigToken gioc.Token = "LoggerConfig"
 	// ObservabilityServiceToken resolves a new *observability.Service, without
 	// a logger, for each consumer.
-	ObservabilityServiceToken gioc.Token = "ObservabilityService"
+	ObservabilityServiceToken gioc.Token = "ObservabilityService" // #nosec G101 -- a container token, not a credential.
 )
 
 // Resource leases, provided by react/application/lease; the application supplies
@@ -53,7 +53,7 @@ const (
 // that infrastructure.
 const (
 	// PostgresDataSourceToken resolves the *pgxext.DataSource.
-	PostgresDataSourceToken gioc.Token = "PostgresDataSource"
+	PostgresDataSourceToken gioc.Token = "PostgresDataSource" // #nosec G101 -- a container token, not a credential.
 	// PostgresPoolToken resolves the *pgxpool.Pool of the data source.
 	PostgresPoolToken gioc.Token = "PostgresPool"
 	// RedisServiceToken resolves the *redis.Service.

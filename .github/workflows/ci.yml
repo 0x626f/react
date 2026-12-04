@@ -15,7 +15,7 @@ concurrency:
 
 jobs:
   check:
-    name: Format, vet, vulnerabilities and unit tests
+    name: Format, vet, vulnerabilities, security analysis and unit tests
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -37,6 +37,9 @@ jobs:
         run: go vet ./...
       - name: Known vulnerabilities
         run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+      # Findings that are false positives carry an inline `#nosec Gxxx -- reason`.
+      - name: Security analysis
+        run: go run github.com/securego/gosec/v2/cmd/gosec@latest -quiet ./...
       - name: Unit tests with the race detector
         run: go test -count=1 -race ./...
 

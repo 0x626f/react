@@ -223,7 +223,7 @@ func (hasher *PasswordHasher) Verify(
 		parameters.time,
 		parameters.memory,
 		parameters.threads,
-		uint32(len(parameters.key)),
+		uint32(len(parameters.key)), // #nosec G115 -- the key is a decoded argon2 hash, far below 4 GiB.
 	)
 	if subtle.ConstantTimeCompare(derived, parameters.key) != 1 {
 		return ErrPasswordMismatch
@@ -271,7 +271,7 @@ func (hasher *PasswordHasher) NeedsRehash(encoded string) bool {
 		parameters.memory != hasher.options.Memory ||
 		parameters.threads != hasher.options.Threads ||
 		len(parameters.salt) != hasher.options.SaltLength ||
-		uint32(len(parameters.key)) != hasher.options.KeyLength
+		uint32(len(parameters.key)) != hasher.options.KeyLength // #nosec G115 -- the key is a decoded argon2 hash, far below 4 GiB.
 }
 
 func isBcrypt(encoded string) bool {
@@ -328,6 +328,7 @@ func parseArgon2(encoded string) (argon2Parameters, error) {
 	if memory == 0 || time == 0 || threads == 0 || memory < 8*threads {
 		return invalid("cost parameters out of range")
 	}
+	// #nosec G115 -- parseCostField bounds memory and time to 32 bits and threads to 8.
 	parameters.memory, parameters.time, parameters.threads =
 		uint32(memory), uint32(time), uint8(threads)
 

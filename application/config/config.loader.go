@@ -80,7 +80,7 @@ func loadInto(target any, base string, fileOnly bool, sources []Resource) error 
 			continue
 		}
 		path := source.Path(base)
-		data, err := os.ReadFile(path)
+		data, err := os.ReadFile(path) // #nosec G304 -- the application names its own configuration files.
 		if errors.Is(err, os.ErrNotExist) {
 			continue
 		}
@@ -255,7 +255,7 @@ func DecodeFile(path string, target any) error {
 	if err != nil {
 		return err
 	}
-	data, err := os.ReadFile(path)
+	data, err := os.ReadFile(path) // #nosec G304 -- the caller names its own configuration file.
 	if err != nil {
 		return fmt.Errorf("config: read %s: %w", path, err)
 	}

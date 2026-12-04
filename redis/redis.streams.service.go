@@ -93,7 +93,7 @@ type streamsSubscription struct {
 	config     StreamsConsumerConfig
 	messages   chan StreamsMessage
 	workers    int
-	remaining  atomic.Int32
+	remaining  atomic.Int64
 
 	// scheduleMu guards nextReclaim and nextTrim, which the subscription's
 	// readers share.
@@ -315,7 +315,7 @@ func (service *StreamsService) Consume(
 		nextReclaim: now.Add(service.config.ReclaimInterval),
 		nextTrim:    now.Add(service.config.TrimInterval),
 	}
-	subscription.remaining.Store(int32(consumerConfig.ConsumerCount))
+	subscription.remaining.Store(int64(consumerConfig.ConsumerCount))
 
 	service.mu.Lock()
 	if service.stopping || service.ctx.Err() != nil {
