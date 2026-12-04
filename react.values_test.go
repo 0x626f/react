@@ -1,17 +1,20 @@
 package react
 
-import "testing"
+import (
+	"testing"
+	"unsafe"
+)
 
 func TestIsNilTellsNilValuesFromValues(t *testing.T) {
 	var pointer *int
 	var function func()
 	number := 1
-	for name, value := range map[string]any{"untyped nil": nil, "nil pointer": pointer, "nil func": function, "nil map": map[string]int(nil), "nil slice": []int(nil)} {
+	for name, value := range map[string]any{"untyped nil": nil, "nil pointer": pointer, "nil func": function, "nil map": map[string]int(nil), "nil slice": []int(nil), "nil unsafe pointer": unsafe.Pointer(nil)} {
 		if !IsNil(value) {
 			t.Errorf("%s was not reported nil", name)
 		}
 	}
-	for name, value := range map[string]any{"pointer": &number, "int": 0, "empty slice": []int{}, "string": ""} {
+	for name, value := range map[string]any{"pointer": &number, "int": 0, "empty slice": []int{}, "string": "", "unsafe pointer": unsafe.Pointer(&number)} {
 		if IsNil(value) {
 			t.Errorf("%s was reported nil", name)
 		}
