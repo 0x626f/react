@@ -9,10 +9,19 @@ create `.agents`, `.claude`, `.codex` or similar directories.
 
 If you are reading this file because another project depends on
 `github.com/0x626f/react` (for example from the Go module cache), you are not
-changing this repository: read
-[ai/skills/react-usage/SKILL.md](ai/skills/react-usage/SKILL.md) in full and
-apply it to the code you write in that project. The rest of this file governs
-changes to react itself.
+changing this repository. Instead:
+
+1. read [ai/skills/react-usage/SKILL.md](ai/skills/react-usage/SKILL.md) in
+   full: the guideline for consuming react (packages, registration, options,
+   naming, project layout);
+2. pick the feature skill whose trigger keywords match the task from the
+   [skill catalog](ai/skills/README.md) (`react-bootstrap`, `react-services`,
+   `react-rest`, `react-outbox-inbox`, `react-rmq`, `react-postgres`,
+   `react-redis`, `react-cipher`) and read it;
+3. check every symbol against the pinned version with `go doc`, and apply the
+   skills to the code you write in that project.
+
+The rest of this file governs changes to react itself.
 
 ## Required part of every change: the go-style rule
 
@@ -39,10 +48,22 @@ examples, the README and other documentation.
 Also required when the change touches them:
 
 - a package's `Register` function or its options type: read and apply
-  [ai/skills/module-options/SKILL.md](ai/skills/module-options/SKILL.md);
-- documentation, the README package tree or the
-  [react-usage](ai/skills/react-usage/SKILL.md) skill: update them in the same
-  change (go-style section 9).
+  section 6 of [ai/skills/react-usage/SKILL.md](ai/skills/react-usage/SKILL.md)
+  ("Writing a `Register`"), with its checklist. Apply it to a package only when
+  the task says so; it is not yet applied repository-wide. In the same change,
+  update the package README (its entry-point table and every example, written
+  with the builder chain, never a struct literal), the root README example and
+  package layout, and `react-usage` section 5 when a builder, helper or
+  sentinel it lists changes. A removed `Module()`, an exported options field
+  or an `Imports` option is a breaking change: mark the commit `!` and list it
+  with its migration;
+- a package's public surface or behavior: update its README, the README
+  package tree and the consumer skill that lists the package in the
+  [skill catalog](ai/skills/README.md) (and `react-usage` when the
+  composition model, tokens or registrations change) in the same change
+  (go-style section 9);
+- a skill: keep the format the catalog describes, and add a new skill to
+  the catalog with its trigger keywords.
 
 Keep the code clean. When a convention requires a new name, **rename the
 declaration and every use in the same change; never add an alias, wrapper,

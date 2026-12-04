@@ -16,4 +16,9 @@ shim for the old name; report the rename as a breaking change with its
 migration.
 
 When a change touches a package's `Register` function or its options, also
-apply the [module-options](ai/skills/module-options/SKILL.md) skill.
+apply section 6 ("Writing a `Register`") of the
+[react-usage](ai/skills/react-usage/SKILL.md) skill.
+
+Every skill, with its trigger keywords, is listed in the
+[skill catalog](ai/skills/README.md). A change to a package's public surface
+also updates the consumer skill (`react-*`) that covers it.

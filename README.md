@@ -659,6 +659,19 @@ POSTGRES_TEST_URL='postgres://postgres:postgres@localhost/react?sslmode=disable'
 
 ```text
 github.com/0x626f/react
+├── AGENTS.md  # agent rules; the entry point for agents reading react as a dependency
+├── ai/skills/
+│   ├── README.md  # skill catalog: trigger keywords and where to start
+│   ├── go-style/  # Go style, for every change to react
+│   ├── react-usage/  # the guideline for consuming react, and Register design; read first in a consumer
+│   ├── react-bootstrap/  # new service or migration: application, config, observability
+│   ├── react-services/  # base services, runtime, hooks, leases
+│   ├── react-rest/  # REST APIs
+│   ├── react-outbox-inbox/  # transactional outbox and inbox
+│   ├── react-rmq/  # RabbitMQ consumers and producers
+│   ├── react-postgres/  # PostgreSQL and repositories
+│   ├── react-redis/  # Redis and Redis Streams
+│   └── react-cipher/  # encryption, hashing, signatures, passwords
 ├── application/
 │   ├── config/
 │   │   ├── config.errors.go  # ErrProvider, ErrDuplicate, ErrType, ErrFormat, ErrDecode
@@ -792,6 +805,14 @@ github.com/0x626f/react
 Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
 `*.fixtures_test.go`; suites that need live infrastructure use `*.integration_test.go`
 and skip without their environment variables. Agents follow [AGENTS.md](AGENTS.md).
+
+## AI Agents
+
+Agents working in a project that depends on react start at
+[AGENTS.md](AGENTS.md): it sends them to the
+[react-usage](ai/skills/react-usage/SKILL.md) guideline and the
+[skill catalog](ai/skills/README.md), which maps trigger keywords (REST,
+outbox, RabbitMQ, bootstrap, migration, …) to a feature skill.
 
 ## License
 

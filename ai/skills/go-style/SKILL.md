@@ -1,6 +1,6 @@
 ---
 name: go-style
-description: Apply and review the owner's general Go source style, the conventions of the Operator backend, in any Go repository (the fiberext, gioc, gota, ingress, pgxext and react libraries, and services). Use for every change to Go code — writing, restructuring, naming files, splitting packages, writing tests, or reviewing. It covers file naming and layout, declarations, standard-library-first code (slices, maps, cmp, strings, iterators, sync, context, testing), public API compatibility, errors, concurrency, tests and documentation. It does not decide product architecture.
+description: Apply and review the owner's general Go source style, the conventions of the Operator backend, in any Go repository (the fiberext, gioc, gota, ingress, pgxext and react libraries, and services, including projects that consume react). Use for every change to Go code — writing, restructuring, naming files, splitting packages, writing tests, or reviewing. It covers file naming and layout, declarations, standard-library-first code (slices, maps, cmp, strings, iterators, sync, context, testing), public API compatibility, errors, concurrency, tests and documentation. Triggers: any Go change, Go review, refactor, rename, file naming, package layout, imports, receivers, errors, sentinel, tests, table tests, standard library, slices, maps, iterators, go fix, gofmt. Not for product architecture or for which react package to use (react-usage).
 ---
 
 # Go style
@@ -319,7 +319,7 @@ violation, the same as a misplaced import.
 ### Keep the code clean
 
 - **Never keep a name alive with an alias or a wrapper.** When a convention (this
-  skill, `module-options`, a review) requires a new name for an exported type,
+  skill, react-usage's `Register` rules, a review) requires a new name for an exported type,
   function, constant, variable, token or interface, rename the declaration
   itself and update every use in the repository in the same change. Don't leave
   `type Old = New`, `const Old = New`, `var Old = New`, a forwarding function,

@@ -1,675 +1,529 @@
 ---
 name: react-usage
-description: Use github.com/0x626f/react as a dependency in another Go service. Use when adding react to a project, composing a process from its gioc modules (application shell, config, observability, PostgreSQL, Redis, RabbitMQ, REST, outbox, cipher, leases), writing services or repositories that are injected by its tokens, or debugging a react-based container that fails to build. It covers installation, module composition, configuration, base services, the runtime, optional infrastructure, and what to verify. It does not cover changing react itself; for that, follow the repository's AGENTS.md.
+description: The guideline for consuming github.com/0x626f/react from another Go project, the entry point to its feature skills, and the design rules for any package's Register function and RegisterOptions. Use when a project imports or will import react, when choosing which react package solves a need, when composing gioc modules from react's Register functions, Options() builders and typed provider helpers, when writing or reviewing a Register, RegisterOptions, Options() or With methods (in react or in a consumer's feature package), when naming the project's own tokens, modules, constructors and files, or when a react-based container fails to build. Triggers: react, 0x626f/react, gioc module, token, Register, RegisterOptions, Options(), With builder, functional options, module name, typed provider helper, Import, Resolve helper, composition error, which react package, consumer conventions. Other changes to react itself follow AGENTS.md and go-style; the feature skills (react-bootstrap, react-services, react-rest, react-outbox-inbox, react-rmq, react-postgres, react-redis, react-cipher) cover each area in depth.
 ---
 
 # Using react in another project
 
 `github.com/0x626f/react` is a set of composable application modules built on
 the `github.com/0x626f/gioc` dependency-injection container. A consumer
-service is one gioc graph: react's modules provide infrastructure under shared
-tokens, and the service's own modules resolve those tokens.
+service is **one gioc graph**: react's modules provide infrastructure under
+shared tokens, and the service's own feature modules resolve those tokens.
 
-React's `AGENTS.md` points here, so an agent that scans the dependency (in
-the module cache, `$(go env GOMODCACHE)/github.com/0x626f/react@<version>/`)
-finds this file. Read the copy that matches the version the consumer pins.
+This skill is the guideline every consumer change follows: how to read react,
+which package to use when, how to call its registrations, and how to name and
+lay out the project's own code. The feature skills build on it; read this one
+in full first. Section 6, how to write a `Register` and its options, also
+binds changes to react itself.
 
-## 1. Ground truth before writing code
+## 1. Navigate react from the dependency
 
-- The source of truth is the version pinned in the consumer's `go.mod`, not
-  memory and not this file. Before using any symbol, check it:
+React's `AGENTS.md` sends agents here. In a consumer project, react lives in
+the module cache:
 
-  ```sh
-  go doc -short github.com/0x626f/react/<package>
-  go doc github.com/0x626f/react/<package> <Symbol>
-  ```
+```sh
+REACT=$(go list -m -f '{{.Dir}}' github.com/0x626f/react)   # the pinned version
+ls "$REACT"/ai/skills                                        # this skill and the feature skills
+go doc -short github.com/0x626f/react/<package>              # the exported surface
+go doc github.com/0x626f/react/<package> <Symbol>            # one symbol, with its contract
+```
 
-  Some README examples in react lag the code (for example `observability.Module`
-  takes no arguments). When the README and `go doc` disagree, `go doc` wins.
-- Read the package docs for the parts you use. `outbox` and `inbox` have their
-  own `README.md` with delivery and atomicity rules; read them in full before
-  using either.
-- Match the consumer's `go` directive to react's (`go 1.26` or later). Don't
-  pin a different `gioc` version from the one react requires; let `go mod tidy`
-  choose it.
+Read in this order, and stop when the task is covered:
+
+1. this skill;
+2. the feature skill whose keywords match the task
+   ([catalog](../README.md));
+3. the package's `README.md` (`$REACT/<package>/README.md`) for the full
+   reference: every field, default and error;
+4. `go doc` for each symbol you use. **The code of the pinned version wins**
+   over every document, including this one.
+
+`outbox/README.md` and `inbox/README.md` carry delivery and atomicity rules
+that are part of the contract: read them in full before using either package.
+For gioc itself (providers, scopes, visibility, its errors) read
+`ai/skills/gioc-usage/SKILL.md` in the gioc module
+(`go list -m -f '{{.Dir}}' github.com/0x626f/gioc`).
+
+The consumer's own code follows the [go-style](../go-style/SKILL.md) skill
+too: it is the style react's examples are written in, and section 7 below
+applies it to a consumer project.
 
 ## 2. Installation
 
 ```sh
-go get github.com/0x626f/react@<version>   # a tag, for example v0.3.0
+go get github.com/0x626f/react@<version>   # a tag
 go mod tidy
 ```
 
-Import only the subpackages you use. Infrastructure packages collide with
-driver names, so alias them:
+- Match the consumer's `go` directive to react's (`go 1.26` or later).
+- Don't pin a `gioc` version different from the one react requires; let
+  `go mod tidy` choose it.
+- Import only the packages you use. Alias the infrastructure packages, whose
+  names collide with their drivers, and keep the alias the same everywhere:
 
 ```go
 import (
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
+	"github.com/0x626f/react/application/config"
 	"github.com/0x626f/react/application/runtime"
 	"github.com/0x626f/react/observability"
 	reactpostgres "github.com/0x626f/react/postgres"
 	reactredis "github.com/0x626f/react/redis"
 	reactrmq "github.com/0x626f/react/rmq"
+	"github.com/0x626f/react/rest"
 )
 ```
 
-## 3. The composition model
+## 3. Which package, when
 
-Everything crosses boundaries through **tokens** (`gioc.Token`, a string).
+| Need | Package | Entry point | Skill |
+| --- | --- | --- | --- |
+| A process: name, instance ID, signals, lifetime context, shutdown hooks | `application` | `application.Register(application.Options()…)`, `application.Setup(root)` | react-bootstrap |
+| Typed configuration from env, dotenv, JSON, YAML, TOML | `application/config` | `config.Register(config.Options[T]()…)` | react-bootstrap |
+| The logger and per-service structured logging | `observability` | `observability.Module()` | react-bootstrap |
+| A service with the app's context, logger and its own config | `application` | embed `application.BaseService` / `BaseConfigurableService[T]` | react-services |
+| Services started in dependency order, with configuration editable at run time | `application/runtime` | `runtime.Register(nil)` + `runtime.ProvideConfigurationStore(store)` | react-services |
+| One instance at a time owns a resource (partition, job, leader) | `application/lease` | `lease.Register(lease.Options[S]()…)` + your `lease.IStore` | react-services |
+| An HTTP API | `rest` | `rest.Register(rest.Options()…)`, one per container | react-rest |
+| Publish an event in the same transaction as a business write | `outbox` | `outbox.Register[Tx]()` + your `IStore[Tx]` and `ISink` | react-outbox-inbox |
+| Apply a received message at most once | `inbox` | `inbox.Register[Tx]()` + your `IStore[Tx]` | react-outbox-inbox |
+| RabbitMQ consumers and producers | `rmq` | `reactrmq.Register(reactrmq.Options()…)`, one per container | react-rmq |
+| PostgreSQL pool, data source and repositories | `postgres` | `reactpostgres.Register(reactpostgres.Options()…)` | react-postgres |
+| Redis key-value helpers, Redis Streams | `redis` | `reactredis.Register(nil)` or `Options().WithStreams(true)` | react-redis |
+| Encryption, hashing, HMAC, signatures, password hashing | `cipher` | `cipher.Register()` | react-cipher |
 
-- Shared tokens live in package `react` (`react.artifacts.go`):
+Use a react package instead of a hand-rolled equivalent whenever the table has
+one: its shutdown ordering, nil-infrastructure behavior and composition
+checks are what the other packages rely on. Don't add a second HTTP server,
+broker connection, pool or signal handler beside react's.
+
+## 4. The composition model
+
+Everything crosses module boundaries through **tokens** (`gioc.Token`, a
+string).
+
+- **Shared tokens** live in package `react` (`react.artifacts.go`):
   `ApplicationNameToken`, `ApplicationIdToken`, `ApplicationTagToken`,
   `ApplicationContextToken`, `ApplicationLifecycleToken`,
   `ApplicationConfigToken`, `LoggerToken`, `LoggerConfigToken`,
-  `ObservabilityServiceToken`, `LeaseStoreToken`,
+  `ObservabilityServiceToken`, `LeaseStoreToken`, `LeaseConfigToken`,
   `LeaseRegistryToken`, `PostgresDataSourceToken`, `PostgresPoolToken`,
   `RedisServiceToken`, `RmqServiceToken`.
-- Package tokens live in their package (`reactpostgres.ConfigToken`,
+- **Package tokens** live in their package: `reactpostgres.ConfigToken`,
   `reactredis.ConfigToken`, `reactredis.StreamsServiceToken`,
-  `reactrmq.ModuleConfigToken`, `reactrmq.ServiceToken`, …).
-- Each react constructor exports its injection list
-  (`reactredis.ServiceInjections`, `lease.RegistryInjections`, …). Read it to
-  know which tokens a module needs before you add it.
-- A module that other modules resolve by token must be `Global()` or be
-  imported by the module that needs it, and the provider must be **exported**
+  `reactrmq.ModuleConfigToken`, `reactrmq.ServiceToken`,
+  `runtime.ConfigurationServiceToken`, `rest.ConfigToken`, `rest.ServerToken`,
+  `outbox.StoreToken`, `outbox.SinkToken`, `outbox.ConfigToken`,
+  `outbox.ServiceToken`, `inbox.StoreToken`, `inbox.ConfigToken`,
+  `inbox.ServiceToken`, `cipher.ServiceToken`.
+- **Injection lists**: each react constructor exports the tokens it needs
+  (`reactredis.ServiceInjections`, `lease.RegistryInjections`,
+  `outbox.ServiceInjections`, `rest.ServerInjections`, …). Read the list of a
+  module before adding it, and provide every token on it.
+- **Visibility**: a module that other modules resolve by token is `Global()`
+  or imported by the module that needs it, and its provider is **exported**
   (the last argument of `gioc.ValueProvider`/`gioc.FactoryProvider` is
   `true`). Since gioc v0.4.0 a global module hides its non-exported providers
-  from other modules and doesn't pass on its imports. For the full gioc rules,
-  read `ai/skills/gioc-usage/SKILL.md` in the gioc module.
-- Resolve a react value inside a factory with the package's typed helper,
-  which wraps `gioc.MustResolve` and panics when the token is not provided.
-  Prefer it to `gioc.MustResolve[T](Token, values)`:
+  and does not pass on its imports, and imports are not transitive.
+- **Build each module once.** Two calls of one `Register` make two modules of
+  the same name and fail composition with `gioc.ErrDuplicateModule`; keep the
+  `*gioc.Module` in a variable and import that value wherever it is needed.
+- **Resolving inside a constructor**: prefer the package's typed helper, which
+  wraps `gioc.MustResolve` and panics when the token is not provided:
   - `application`: `ResolveName`, `ResolveId`, `ResolveTag`,
     `ResolveContext`, `ResolveLifecycle`;
   - `application/config`: `ResolveConfig[T]` (default token only; a
     `WithToken` or projection token resolves with `gioc.MustResolve`);
-  - `application/lease`: `ResolveRegistry[S]`, `ResolveStore`;
   - `application/runtime`: `ResolveConfigurationService`;
+  - `application/lease`: `ResolveRegistry[S]`, `ResolveStore`;
   - `observability`: `ResolveService`, `ResolveLogger`, `ResolveLoggerConfig`;
-  - `cipher`: `ResolveService`;
-  - `postgres`: `ResolveDataSource`, `ResolvePool` (nil without a Config);
-  - `redis` (`reactredis`): `ResolveService`, `ResolveStreamsService`;
-  - `rmq` (`reactrmq`): `ResolveService`;
-  - `outbox`, `inbox`: `ResolveService[Tx]`.
+  - `postgres`: `ResolveDataSource`, `ResolvePool`;
+  - `redis`: `ResolveService`, `ResolveStreamsService`;
+  - `rmq`: `ResolveService`;
+  - `rest`: `ResolveServer`;
+  - `outbox`, `inbox`: `ResolveService[Tx]`;
+  - `cipher`: `ResolveService`.
 
-  Resolve other values with
-  `gioc.MustResolve[T](token, values)` (or
-  `gioc.Resolve` when a missing value is acceptable). Resolve from outside the
+  Resolve anything else with `gioc.MustResolve[T](token, values)` (or
+  `gioc.Resolve` when a missing value is acceptable), and from outside the
   graph with `gioc.Get[T](container, token)`.
-- Name the consumer's own tokens as `gioc.Token` constants
-  (`const OrdersToken gioc.Token = "Orders"`) and keep them in the consumer's
-  `<module>.types.go`.
 
-### Registration and options
+## 5. Registrations, options and builders
 
-Every module that takes configuration has **one** entry point,
-`<package>.Register(options)`, and builds its options with `<package>.Options()`
-plus `With…` methods. The options type is `RegisterOptions` (generic ones carry
-the type parameter: `config.Options[T]()`, `lease.Options[S]()`).
+Every react package that takes configuration has **one** entry point,
+`<package>.Register(options)`, and builds its options with
+`<package>.Options()` and `With…` methods. Generic packages carry the type
+parameter on both (`config.Options[T]()`, `lease.Options[S]()`).
 
 ```go
 module := application.Register(application.Options().WithName("orders").WithTag("prod"))
 ```
 
-- Options have private fields; never write a struct literal or a functional
-  option. `With…` returns the same pointer for chaining. A scalar builder
-  replaces (`WithName`, `WithToken`); a list builder appends in call order
-  (`WithSources`, `WithProviders`, `WithConsumers`, `WithRepositories`). A boolean
-  takes its value: `WithShutdownHooks(false)`.
-- `Register(nil)` is `Register(Options())`: the documented defaults. A
-  registration reads the options when called, so changing them afterwards has
-  no effect.
-- Options never validate and never carry modules. A bad value (a missing name,
-  a negative duration, an empty or duplicate token, a nil constructor) fails
-  **composition** with the package's sentinel (`application.ErrBootstrap`,
-  `runtime.ErrInvalid`, `lease.ErrOptions`, `rmq.ErrEndpoint`, `postgres.ErrInvalid`,
-  …); nothing panics. Check composition errors with `errors.Is`.
-- Dependencies from other modules arrive through `Import` on the result:
-  `reactrmq.Register(opts).Import(settingsModule)`.
-- Registrations of one kind use typed helpers that return opaque values
-  (`reactrmq.Consumer`, `reactrmq.Producer`, `reactpostgres.Repository`,
-  `config.Source`, `config.Provider`); pass them to the matching `With…`.
-- Modules without options (`outbox.Register[Tx]()`, `inbox.Register[Tx]()`,
-  `cipher.Register()`, `observability.Module()`) take no arguments.
+- **Builders, never literals.** Options have private fields: never write a
+  struct literal or a functional option. Each `With…` returns the same
+  pointer for chaining.
+- **Scalar builders replace** (`WithName`, `WithToken`, `WithPrefix`);
+  **list builders append** in call order (`WithSources`, `WithProviders`,
+  `WithConsumers`, `WithProducers`, `WithRepositories`, `WithControllers`,
+  `WithHandlers`); **a boolean takes its value** (`WithShutdownHooks(false)`,
+  `WithStreams(true)`).
+- **Nil is the default.** `Register(nil)` is `Register(Options())`.
+  `Register` reads the options when called; changing them afterwards has no
+  effect, so build them in one chain.
+- **No options, no argument.** `outbox.Register[Tx]()`, `inbox.Register[Tx]()`,
+  `cipher.Register()` and `observability.Module()` take none.
+- **Dependencies arrive through `Import` on the result**, never through
+  options: `reactrmq.Register(opts).Import(settingsModule)`,
+  `rest.Register(opts).Import(ordersModule)`.
+- **Registrations of one kind use typed helpers** that return opaque values;
+  pass them to the matching `With…`:
 
-### Optional infrastructure resolves to nil
+  | Helper | Builder |
+  | --- | --- |
+  | `config.Source(path, relative)`, `config.Provider(token, project)` | `WithSources`, `WithProviders` |
+  | `reactpostgres.Repository(token, constructor)`, `reactpostgres.WithRepository(token, factory, injections...)` | `WithRepositories` |
+  | `reactrmq.Consumer`, `reactrmq.ConsumerSource` | `WithConsumers` |
+  | `reactrmq.Producer`, `reactrmq.ProducerSource` | `WithProducers` |
+  | `rest.Controller`, `rest.Middleware`, `rest.Guard`, `rest.Interceptor` | `WithControllers`, `WithMiddlewares`, `WithGuards`, `WithInterceptors` |
+  | `rest.AccessLog`, `rest.RequestId`, `rest.CORS`, `rest.Helmet`, `rest.NewHandler` | `WithHandlers` |
+
+  Each takes `(token, injections, constructor)` where it builds a value; the
+  constructor is a `gioc.Constructor[T]`, `func(gioc.Injections) (T, error)`.
+- **Ports are provided with `Provide*` helpers** from a global module:
+  `runtime.ProvideConfigurationStore`, `outbox.ProvideStore[Tx]`,
+  `outbox.ProvideSink`, `outbox.ProvideConfig`, `inbox.ProvideStore[Tx]`,
+  `inbox.ProvideConfig`, `reactpostgres.ProvideConfig`,
+  `reactredis.ProvideConfig`, `reactredis.ProvideStreamsConfig`,
+  `reactrmq.ProvideModuleConfig`, `rest.ProvideConfig`. Values loaded from
+  configuration are projected with `config.Provider(<token>, …)` instead.
+- **Invalid input fails composition, never panics.** A missing name, a
+  negative duration, an empty or duplicate token or a nil constructor makes
+  `application.Setup` (or `container.Run`) return an error wrapping the
+  package sentinel. Check it with `errors.Is`:
+
+  | Package | Composition sentinels |
+  | --- | --- |
+  | `application` | `ErrBootstrap` |
+  | `application/config` | `ErrProvider`, `ErrDuplicate`, `ErrType`, `ErrFormat`, `ErrDecode` |
+  | `application/runtime` | `ErrInvalid`, `ErrCycle` |
+  | `application/lease` | `ErrOptions` |
+  | `postgres` | `ErrConfig`, `ErrInvalid` |
+  | `redis` | `ErrConfig` |
+  | `rmq` | `ErrConfig`, `ErrEndpoint` |
+  | `rest` | `ErrRegistration`, `ErrRoute`, `ErrConfig`, `ErrServer` |
+  | `outbox`, `inbox` | `ErrInvalid` |
+
+  A second registration of a one-per-container module (`rest`, `rmq`,
+  `outbox`, `inbox`) fails as a duplicate module (`gioc.ErrDuplicateModule`).
+
+## 6. Writing a `Register`
+
+Section 5 is the caller's side of the contract; this is the author's. React
+holds every package that builds a gioc module to it, and a consumer's feature
+package that takes options follows it too. The reference implementations are
+react's `application`, `application/runtime` and `application/config`
+(`application/application.options.go`, `application.module.go`).
+
+### The entry point
+
+```go
+// Register builds <what the module provides>. Nil options are the defaults of
+// Options().
+func Register(options *RegisterOptions) *gioc.Module
+```
+
+- **Exactly one function returns the package's module.** No `Module()` beside
+  `Register`, no second constructor that builds the same providers.
+- **Nothing to configure, no options:** `Register()` takes no arguments
+  (`outbox.Register[Tx]()`, `cipher.Register()`). Don't add an empty
+  `RegisterOptions` as a placeholder; add the type, `Options()` and the `With`
+  methods together with the first real option.
+- `options` is a pointer, and nil means `Options()`: start with
+  `if options == nil { options = Options() }`.
+- The builder is named exactly `Options`, so the type is `RegisterOptions`
+  (Go forbids a function and a type with one name). A package with other
+  option types names them `<Thing>Options`; the builder is still `Options()`.
+- `Register` returns `*gioc.Module` only: failures surface at composition,
+  never as a second return value or a panic.
+- `Register` reads the options when it is called, into locals or providers,
+  and keeps no reference to them.
+- A generic package carries the type parameter on both: `Register[T](options
+  *RegisterOptions[T])`, `Options[T]()`.
+- Keep an unexported `register(options, dependencies…)` when tests must
+  substitute a collaborator (a fake broker or store); `Register` calls it
+  with the real one.
+
+### The options type
+
+```go
+// RegisterOptions describe the module Register builds. Create them with
+// Options and configure them with the With methods; each returns the options
+// for chaining.
+type RegisterOptions struct {
+	token    gioc.Token
+	timeout  time.Duration
+	disabled bool
+	sources  []Source
+}
+
+// Options returns empty RegisterOptions. Defaults: <every default, stated here>.
+func Options() *RegisterOptions { return &RegisterOptions{} }
+
+// WithTimeout sets <property, unit>, replacing any set before; default <…>.
+func (options *RegisterOptions) WithTimeout(timeout time.Duration) *RegisterOptions {
+	options.timeout = timeout
+	return options
+}
+```
+
+- **Private fields only**: an exported field cannot be validated, renamed or
+  given a default later without a breaking change.
+- `Options()` takes no arguments, cannot fail, and **documents every
+  default**. A required value is set with a `With` method and checked in
+  `Register`.
+- **The zero value is the default.** A flag whose default is `true` is stored
+  inverted (`noShutdownHooks`, set by `WithShutdownHooks(enabled bool)`), so
+  `&RegisterOptions{}` and `Options()` agree.
+- Builders are `With<Property>`, with a pointer receiver named `options`;
+  they mutate and return the options. A boolean takes its value
+  (`WithFileOnly(fileOnly bool)`), never a `WithX()`/`WithoutX()` pair. Each
+  doc states the property, its unit and its default.
+- **Scalars replace** ("replacing any set before"); **lists append** in call
+  order ("appends"). Clone a slice or map the builder keeps
+  (`slices.Clone`, `maps.Clone`).
+- **Never:** an exported options struct with fields, functional options
+  (`func(*RegisterOptions)`), options passed by value, required arguments on
+  `Options()`, or an `Imports`/`Modules`/`Dependencies` option.
+
+### Composition
+
+- Dependencies arrive through `Import` on the returned module, never through
+  options. Say in the `Register` doc which modules the constructors resolve
+  from, so the caller knows where `Import` goes.
+- A module others inject from is **global** or exports its providers; a group
+  of endpoints is **non-global**. State which in the `Register` doc, with what
+  is exported and what stays private.
+- Several registrations that share one expensive resource (a connection)
+  import one package-level global module (`sync.OnceValue`), instead of an
+  options flag.
+
+### Validation and failure
+
+- Options and builders never validate or return errors.
+- `Register` (or the providers it builds) validates and **fails
+  composition**: it returns a module whose one provider returns an error
+  wrapping the package sentinel (`ErrInvalid`, `ErrBootstrap`, declared in
+  `<package>.errors.go`), with every problem collected by `errors.Join`.
+- Never panic, never log and continue, never fall back silently for a value
+  the caller set: a negative duration, an empty or duplicate token or a nil
+  constructor is an error naming what is wrong.
+- Defaults come only from the documented zero state, applied in `Register`
+  (`cmp.Or(options.token, DefaultToken)`), never in the builders.
+
+### Module identity
+
+- The module's name is `<Subject>Module` (`"RedisModule"`,
+  `"OrdersModule"`); a name derived from an option keeps the suffix before
+  the bracket (`"RuntimeModule[" + token + "]"`). This covers every
+  `gioc.NewModule` call, private helpers and example fixtures included.
+- The name is the literal in the `gioc.NewModule` call inside `Register`:
+  **never a variable, constant or exported token**. When the package allows
+  one registration per container, the `Register` doc says a second one fails
+  as a duplicate module.
+- Tokens of provided values are exported constants in `<package>.types.go`
+  (or `<package>.tokens.go`), named `…Token`. Providers other modules inject
+  are exported; everything else stays private.
+
+### Typed provider helpers
+
+When options accept registrations, each kind gets a builder function that
+returns an opaque value:
+
+```go
+type ConsumerProvider struct{ registration } // unexported fields only
+
+func Consumer(token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[IConsumer]) *ConsumerProvider
+```
+
+- The helper captures its own error (an empty token, a nil constructor) in
+  the value; `Register` reports it with the others. It never panics and never
+  returns an error.
+- A nil helper value is one more composition error, not a crash: give the
+  type a nil-safe accessor.
+
+### Tests
+
+In `<package>.options_test.go` and the test file of `Register`:
+
+- each `With` returns the same pointer and replaces or appends as documented;
+- `Register(nil)` composes like `Register(Options())`;
+- changing the options after `Register` leaves the module unchanged;
+- a table of invalid inputs, each failing composition with the package
+  sentinel and none panicking;
+- `Options()` produces every documented default.
+
+Make each test fail without the change before trusting it.
+
+### Checklist for a `Register`
+
+- [ ] One exported `Register(*RegisterOptions)` (or `Register()` with nothing
+      to configure) returns the module, named `<Subject>Module` as a literal.
+- [ ] `RegisterOptions` has private fields; `Options()` and `With…` return
+      `*RegisterOptions`; defaults are the zero value and listed on `Options()`.
+- [ ] Nil options work, and `Register` keeps no reference to the options.
+- [ ] No modules, imports or exported fields in options; callers use `Import`.
+- [ ] Scalars replace and lists append, and the docs say which.
+- [ ] Invalid input fails composition with the package sentinel; nothing panics.
+- [ ] Tests cover builders, nil options, aliasing, the failure table and defaults.
+
+## 7. Conventions for the consumer's own code
+
+The consumer mirrors react's style, so react's examples, errors and skills
+read the same way as the project's code.
+
+### Feature packages and files
+
+One package per feature (`orders`, `billing`), named by the domain noun.
+Files are lowercase, dot-qualified, named by role (go-style section 2):
+
+```text
+orders/
+├── orders.types.go           tokens, interfaces, constants
+├── orders.errors.go          sentinel errors (ErrNotFound …)
+├── orders.config.go          the feature's config type and Validate
+├── orders.module.go          Register: the feature's gioc module
+├── orders.service.go         the domain service
+├── orders.repository.go      persistence
+├── orders.controller.go      REST controller and its enhancers
+├── orders.consumer.go        rmq consumers; orders.producer.go for producers
+├── orders.outbox.go          outbox store and sink; orders.inbox.go for the inbox store
+└── orders.service_test.go    tests mirror production files
+```
+
+The process itself lives in `cmd/<name>/main.go` with the root module in
+`app/app.module.go` (or beside `main.go` for a single binary); see
+react-bootstrap.
+
+### Names
+
+- **Tokens** are `gioc.Token` constants in `<feature>.types.go`. The Go name
+  never repeats the package (`orders.ServiceToken`, not
+  `orders.OrdersServiceToken`); the **string value is prefixed**, because the
+  container's namespace is global: `ServiceToken gioc.Token = "OrdersService"`.
+- **Injection lists** are exported next to their constructor:
+  `var ServiceInjections = gioc.Inject(RepositoryToken, react.LoggerToken)`.
+- **Constructors** are `New<Type>(values gioc.Injections) (<T>, error)`.
+  They start with `values.Require(<Type>Injections...)`, resolve every
+  dependency once into private fields, and return a ready value.
+- **Interfaces** start with `I` and the role (`IRepository`, `IPublisher`),
+  and are declared where a real consumer needs them.
+- **Module names** are `<Subject>Module` (`"OrdersModule"`), written as the
+  literal in the `gioc.NewModule` call, never kept in a variable or exported.
+- **The feature's entry point is `Register`**, as in react: `Register()` when
+  it has nothing to configure, `Register(options)` with an `Options()` builder
+  (section 6) when it does. Unexported helpers build sub-modules
+  (`storageModule()`). Some package READMEs name short example modules
+  `Module()`; a project uses `Register`.
+- **Sentinel errors** are `ErrName` with a package-prefixed message
+  (`errors.New("orders: not found")`) in `<feature>.errors.go`; wrap with
+  `%w`; callers use `errors.Is`.
+- **Receivers** are descriptive (`service`, `repository`, `controller`),
+  never one letter. Context comes first.
+
+### A feature package
+
+```go
+// orders.types.go
+const (
+	ServiceToken    gioc.Token = "OrdersService"
+	RepositoryToken gioc.Token = "OrdersRepository"
+)
+
+// orders.service.go
+type Service struct {
+	repository *Repository
+	logger     react.ILogger
+}
+
+var ServiceInjections = gioc.Inject(RepositoryToken, react.LoggerToken)
+
+func NewService(values gioc.Injections) (*Service, error) {
+	values.Require(ServiceInjections...)
+	repository := gioc.MustResolve[*Repository](RepositoryToken, values)
+	if repository == nil {
+		return nil, errors.New("orders: PostgreSQL is required") // optional infrastructure, section 8
+	}
+	return &Service{repository: repository, logger: observability.ResolveLogger(values)}, nil
+}
+
+// orders.module.go
+
+// Register builds the orders module. It exports ServiceToken; the repository
+// comes from the application's PostgreSQL registration.
+func Register() *gioc.Module {
+	return gioc.NewModule("OrdersModule").Provide(
+		gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, NewService), true),
+	)
+}
+```
+
+The application root imports it and gives react's typed registrations the
+feature's helpers (`reactpostgres.Repository(orders.RepositoryToken,
+orders.NewRepository)`, `rest.Controller(orders.ControllerToken, …)`): the
+feature package exports what it registers, the root composes it once.
+
+## 8. Optional infrastructure resolves to nil
 
 PostgreSQL, Redis and RabbitMQ are optional: when their config value is nil,
-the service, data source, pool, repositories, streams, lease store, producers
-and consumers resolve to **nil** and the application runs without them. Code
-that resolves them must handle nil explicitly (skip the feature, or fail the
-constructor with a clear error when the feature is required). Never call a
-method on a resolved infrastructure value before checking it.
+their service, data source, pool, repositories, streams, producers and
+consumers resolve to **nil** and the application runs without them. Code that
+resolves them handles nil explicitly: skip the feature, or fail the
+constructor with a clear error when the feature is required. Never call a
+method on a resolved infrastructure value before checking it
+(`react.IsNil(value)` also catches a typed nil inside an interface).
 
-## 4. Two ways to start a process
+## 9. Shutdown and health
 
-### a. Full application shell (preferred for services)
+- `application.Setup(root).Run()` waits for a signal, then runs the
+  pre-shutdown hooks (drains: the REST server, runtime services, rmq
+  endpoints, outbox, inbox) and then the close hooks (pools, clients,
+  connections). React's modules register their own hooks: don't close a
+  resolved pool, client or connection yourself, and add no hook for the
+  outbox, inbox, runtime services or REST server.
+- Your own close work goes in `lifecycle.AddHook`; your own drain work in
+  `AddPreShutdownHook` (react-services).
+- Infrastructure values implement `react.IHealthChecker` (`Probe(ctx)`).
+  Probe each non-nil dependency with a bounded context and combine failures
+  with `errors.Join`.
 
-`application.Setup(root)` builds one root module once; `Run` blocks until the
-context ends (`os.Interrupt` and `SIGTERM` by default), then runs the shutdown
-hooks. It starts nothing: services start themselves from their constructors
-(section 6). The root module imports `application.Register` and the domain:
-
-```go
-var Root = gioc.NewModule("OrdersModule").Global().Import(
-	application.Register(application.Options().
-		WithName("orders").
-		WithId(instanceID). // react.ApplicationIdToken; generated as application-id-<uuid> when unset
-		WithTag("prod")),   // react.ApplicationTagToken; generated as application-tag-<uuid> when unset
-	ConfigModule,           // config.Register, section 5
-	observability.Module(), // logger + per-consumer observability services
-	reactpostgres.Register(reactpostgres.Options(). // section 7
-		WithRepositories(reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository))),
-	DomainModule,
-)
-
-process, err := application.Setup(Root)
-if err != nil {
-	log.Fatal(err)
-}
-if err = process.Run(); err != nil {
-	log.Fatal(err)
-}
-```
-
-An unset ID or tag is generated (`application-id-<uuid>`,
-`application-tag-<uuid>`, once per `Register` module). Because `Register` always
-provides both tokens, a configuration projection must not provide them too.
-
-The domain module is `Global()`, imports `runtime.Register` and registers its
-services from their constructors (section 6):
-
-```go
-var DomainModule = gioc.NewModule("OrdersModule").Global().
-	Import(runtime.Register(nil)).
-	Provide(
-		runtime.ProvideConfigurationStore(OrdersSettingsStore), // required by runtime.Register
-		gioc.FactoryProvider(OrdersWorkerToken, gioc.NewFactory(
-			gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken),
-			gioc.Singleton,
-			func(values gioc.Injections) (*OrdersWorker, error) {
-				services := runtime.ResolveConfigurationService(values)
-				ctx := gioc.MustResolve[context.Context](react.ApplicationContextToken, values)
-				worker := &OrdersWorker{settings: &Settings{BatchSize: 100}}
-				if err := services.Register(OrdersWorkerToken, worker, worker.settings); err != nil {
-					return nil, err
-				}
-				return worker, services.Start(OrdersWorkerToken, ctx)
-			},
-		), true),
-	)
-```
-
-- `Setup` fails with `application.ErrBootstrap` when the root is missing or
-  does not import `Register`. A failed construction still runs the shutdown
-  hooks.
-- `Run` may be called once.
-
-### b. Bare container (tools, tests, small workers)
-
-Add `application.Register` and the modules you need, then wait on the
-lifecycle:
-
-```go
-container := gioc.NewContainer()
-err := container.AddModules(
-	gioc.NewModule("ConfigModule").Global().Provide(
-		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.INFO}, true),
-	),
-	application.Register(application.Options().
-		WithName("worker").
-		WithInterruptionSignals(os.Interrupt, syscall.SIGTERM)),
-	observability.LoggerModule(),
-)
-if err == nil {
-	err = container.Run()
-}
-if err != nil {
-	log.Fatal(err)
-}
-lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken)
-if err != nil {
-	log.Fatal(err)
-}
-lifecycle.Await()
-_ = lifecycle.Shutdown()
-```
-
-The caller owns shutdown in a bare container: without `lifecycle.Shutdown()`,
-the hooks never run and infrastructure is not closed.
-
-## 5. Configuration
-
-`config.Register(config.Options[T]()…)` from
-`github.com/0x626f/react/application/config` returns a global `Config[<T>]`
-module. `T` implements `config.IConfig` (`Validate() error`) and is a struct or
-a pointer to one; use `Register[*AppConfig]` when `Validate` has a pointer
-receiver. The module provides a single `T` under `react.ApplicationConfigToken`
-(or `WithToken`). It validates the merged value once, before any token is
-published, and then runs the projections added with `WithProviders`. An empty,
-duplicate or root-colliding projection token fails composition.
-
-```go
-type AppConfig struct {
-	Log      *observability.LoggerConfig `json:"log" yaml:"log" toml:"log"`
-	Postgres *reactpostgres.Config       `json:"postgres" yaml:"postgres" toml:"postgres"`
-	Redis    *reactredis.Config          `json:"redis" yaml:"redis" toml:"redis"`
-}
-
-func (config *AppConfig) Validate() error { … } // config.IConfig; called once
-
-var ConfigModule = config.Register(config.Options[*AppConfig]().
-	WithSources(
-		config.Source(".env", true),
-		config.Source("config.yaml", true),
-	).
-	WithProviders(
-		config.Provider(react.LoggerConfigToken, func(config *AppConfig) (any, error) { return config.Log, nil }),
-		config.Provider(reactpostgres.ConfigToken, func(config *AppConfig) (any, error) { return config.Postgres, nil }),
-		config.Provider(reactredis.ConfigToken, func(config *AppConfig) (any, error) { return config.Redis, nil }),
-	))
-```
-
-- Precedence, lowest to highest: `env` default tags, then JSON, YAML and TOML
-  files in source order, then listed dotenv files, then the process
-  environment, which wins, even when a variable is set to an empty value. An
-  empty variable of a field with a `default` tag takes the default, which a
-  structured file still replaces.
-  Dotenv values are decoded into fields tagged `env` and never enter the
-  process environment. Each structured file is decoded by its gota codec: keys match
-  the `json`, `yaml` or `toml` tag of the file's format, so tag file fields
-  with all three, and keys that match no field are ignored. Missing dotenv
-  files are skipped. `WithFileOnly(true)` uses just the structured files.
-- `config.Source(path, true)` resolves a relative path against the directory of
-  the running executable (not the Go file, and not `go run`'s temporary
-  directory). Unmarked relative paths use the working directory and absolute
-  paths are used as given. `Load` and `Into` take no base directory.
-- Infrastructure configs carry `env` tags (`POSTGRES_URL`, `REDIS_URL`,
-  `RMQ_URL` and others), lower-camel file keys and durations as strings
-  (`react.Duration`; JSON and TOML also take integer nanoseconds). They take a URL or server fields. Their validators return
-  a `*react.FieldError` that matches the package sentinel through `errors.Is`.
-- Gota allocates nested struct pointers during environment decoding. For an
-  optional connection, check the connection settings in its provider and
-  return a typed nil when it is disabled. For fixed values, use
-  `reactpostgres.ProvideConfig`, `reactredis.ProvideConfig` or
-  `reactrmq.ProvideModuleConfig`.
-- Keep configuration values out of logs. URLs and passwords may carry
-  credentials.
-
-## 6. Dynamic services and configuration (`application/runtime`)
-
-`runtime.Register(runtime.Options()...)` provides one
-`*runtime.ConfigurationService` (`runtime.ConfigurationServiceToken`; the runtime
-tokens live in `application/runtime`, not in `react`). A service
-that follows editable configuration implements `runtime.IDynamicService` and
-its configuration implements `config.IConfig`:
-
-```go
-type Settings struct {
-	BatchSize int `json:"batchSize"`
-}
-
-func (settings *Settings) Validate() error {
-	if settings.BatchSize <= 0 {
-		return errors.New("orders settings: batchSize must be positive")
-	}
-	return nil
-}
-
-func (worker *OrdersWorker) Start(ctx context.Context) error { return nil }
-func (worker *OrdersWorker) Stop(ctx context.Context) error  { return nil }
-
-// Update runs while the worker is stopped: true and nil when the new
-// configuration is in effect, otherwise false and the reason.
-func (worker *OrdersWorker) Update(ctx context.Context, value config.IConfig) (bool, error) {
-	settings, ok := value.(*Settings)
-	if !ok {
-		return false, errors.New("orders: unexpected configuration type")
-	}
-	worker.settings = settings
-	return true, nil
-}
-```
-
-In its constructor the service resolves its injections, registers itself with
-its initial configuration and the tokens of the services it depends on, and
-starts:
-
-- `services.Register(key, service, initial, dependencies...)`: `key` and the
-  dependencies are `gioc.Token`s. A dependency cycle fails with
-  `runtime.ErrCycle`. When the store holds a configuration for `key`, it is
-  applied through `Update` and replaces `initial`.
-- `services.Start(key, ctx)`: starts the dependencies that are not running,
-  dependencies first, then the service. `services.Stop(key, ctx)` stops the
-  running dependents first. Neither is automatic: `Process.Run` starts nothing.
-- `services.Update(key, value)`: validates `value`, stops the running
-  dependents (reverse dependency order) and the service, calls its `Update`,
-  saves with the store and starts them again. It returns `true, nil` when the
-  service was updated and saved, `true, err` when it was updated but the save
-  or a restart failed, and `false, err` otherwise (the services it stopped
-  start again). Updates, starts and stops run one at a time.
-- `services.Status(key)`: `runtime.Running`, `Stopped`, `Updating` or `Failed`,
-  for health endpoints. It never waits.
-- Configurations live in a `runtime.IConfigurationStore` (`Load(ctx, key)`,
-  `Save(ctx, key, value)`) that the parent module provides with
-  `runtime.ProvideConfigurationStore(store)`. There is no built-in store: composition fails
-  without one. `Load` returns `nil, nil` when nothing is stored.
-- `WithServiceStartDuration`, `WithServiceStopDuration` and
-  `WithServiceUpdateDuration` bound each call; zero leaves the parent context's
-  deadline. The runtime maps no errors to codes.
-- A service's `Start`, `Stop` and `Update` must not call the
-  `ConfigurationService`: the calls are serialized and would wait for themselves.
-
-## 7. Services and repositories
-
-### Base services
-
-Embed `application.BaseService`, or `application.BaseConfigurableService[T]`
-for a service with its own config, and build it by injection:
-
-```go
-var QuotesInjections = application.InjectFromBase(QuotesConfigToken)
-
-type Quotes struct {
-	application.BaseConfigurableService[*QuotesConfig]
-}
-
-func NewQuotes(injections gioc.Injections) (*Quotes, error) {
-	service := &Quotes{}
-	service.Bootstrap(QuotesToken, QuotesConfigToken, injections)
-	return service, nil
-}
-```
-
-`Bootstrap` gives the service `Ctx` (ends with the application), `Stop`,
-`Lifecycle`, `Logger` and its own `Observability` service. `Observability` is
-nil, with a warning, when the logger isn't an `*author.Logger`; check it
-before use. The injection list must include `application.BaseServiceInjections`;
-`InjectFromBase` appends them.
-
-### PostgreSQL
-
-```go
-var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithRepositories(
-	reactpostgres.Repository(OrdersRepositoryToken, NewOrdersRepository), // func(*pgxext.DataSource) *OrdersRepository
-	reactpostgres.WithRepository(AuditRepositoryToken, NewAuditRepository,
-		reactpostgres.DataSourceToken, react.LoggerToken), // func(gioc.Injections) (T, error)
-))
-```
-
-- Needs `reactpostgres.ConfigToken`, `react.LoggerToken`, the application
-  context and lifecycle. It opens and pings the pool within `connectTimeout`
-  and closes it on shutdown.
-- The config takes `url` or the server fields; a `user` or `password` next to
-  `url` is a validation error. Set `statementTimeout` and
-  `idleInTransactionTimeout` so the server cancels a runaway statement and
-  ends a session left idle in a transaction. Zero keeps the server's setting;
-  when set, each is at least 1ms.
-- Repositories take `*pgxext.DataSource` (a `react.IHealthChecker`); the raw
-  `*pgxpool.Pool` is under `react.PostgresPoolToken`. Use `pgxext` for queries
-  and transactions; check its `go doc` for the pinned version.
-- Without a config, repositories are nil (section 3).
-
-### Redis
-
-- `reactredis.Register(nil)` provides `*reactredis.Service` (`ServiceToken`) from
-  `reactredis.ConfigToken`. The config names one deployment: `url`, `host`
-  and `port`, `addresses` with `cluster`, or `addresses` with `masterName`
-  (Sentinel, with `sentinelUser` and `sentinelPassword`). With `url`, setting
-  `tls`, `user`, `password`, `database`, `cluster`, `masterName` or the
-  Sentinel credentials is a validation error naming the field; use
-  `rediss://` for TLS. `Config.NewClient()` builds a client you own and close.
-- Every helper (`Set`, `Get`, `Scan`, `Add`, `Delete`, …) takes `ctx` first.
-  `Scan(ctx, pattern, count)` returns a lazy `iter.Seq2[string, error]`; in
-  cluster mode it scans every primary.
-- `reactredis.Register(reactredis.Options().WithStreams(true))` adds the streams
-  service. It also needs `reactredis.ProvideStreamsConfig(&config)` (start from
-  `reactredis.DefaultStreamsConfig()`).
-- Streams consumers acknowledge each message with `streams.Ack` after the work
-  succeeds; skip `Ack` to retry. Requesting more consumers than the remaining
-  `WorkerCount` returns `ErrStreamsWorkerCapacity`. Cancel the `Consume`
-  context to release its workers.
-- `Consume` channels are unbuffered: each reader holds at most `BatchSize`
-  fetched entries and keeps them fresh every `RefreshInterval` (zero means a
-  third of `ReclaimAfter`, and it must be below it) until the receiver takes
-  them. Set `TrimInterval` to delete entries every group acknowledged (zero
-  trims nothing). `MaximumStreamLength` is a capacity cap that may drop
-  unacknowledged entries, not retention.
-- In cluster mode a stream name needs a hash tag (`{orders}`), or `Consume`
-  fails with `ErrStreamsHashTag`. A reader that stops leaves the group only
-  when it owns no pending entry.
-- The streams service closes in the close tier (`AddHook`), after the
-  pre-shutdown hooks stopped the services that consume its channels.
-
-### RabbitMQ
-
-- `reactrmq.Register(...)` is the only entry point: it brings the shared
-  `*reactrmq.Service` (built from `reactrmq.ModuleConfigToken`) and the
-  endpoints. A container holds one registration.
-- Declare topology with `reactrmq.NewExchange`, `NewQueue` and `Bind` in the
-  endpoint's `Topology()` (or `service.Declare(ctx, …)`); `CreateQueues(ctx, …)`
-  is not reapplied on reconnect. `queue.WithDeadLetterQueue()` adds `<queue>.dlq`.
-- Use `reactrmq.PublishConfirmed(ctx, service, exchange, publication)` when a
-  publication must not be lost; handle `reactrmq.ErrUnroutable`, `reactrmq.ErrNacked` and
-  `reactrmq.ErrBlocked` (a resource alarm blocks publishing) with
-  `errors.Is`. Build publications with `reactrmq.NewPublication(destination,
-  routing, message)`: `reactrmq.Mandatory` fails an unroutable publication with
-  `ErrUnroutable`, `reactrmq.Discardable` lets the broker drop it.
-- Prefer typed endpoints: `reactrmq.Register(reactrmq.Options().WithConsumers(…).WithProducers(…))`
-  (call `Import` on the result for shared modules) with the helpers `Consumer`, `Producer`, `ConsumerSource` and
-  `ProducerSource`. They need `runtime.Register` in the graph, register with the
-  runtime service by their injection tokens and start in construction order.
-  Consumers return `Accepted`, `Retrying` or `Rejected` and run under a
-  `ConsumerPolicy` (`Concurrency`, `Prefetch`, timeouts, `Retry{Budget, Delay,
-  MaxDelay}`); topology is `Topology{Exchanges, Queues, Routes}` with no
-  `Queue.Bindings`. A producer is an `IProducer`.
-- In every `ConsumerPolicy`, give `Retry` a budget or a delay (a zero `Retry`
-  is invalid), declare a dead-letter route on the queue (`WithDeadLetterQueue`)
-  or set `DiscardRejected`, and set `DrainTimeout` or `HandlerTimeout` so a
-  stuck handler cannot hold shutdown. Delivery is at least once: make handlers
-  idempotent by `Message.ID`. Wire `Service.Readiness().Consumers` into the
-  readiness check, because a consumer whose queue is gone keeps the connection
-  healthy.
-
-### REST
-
-- `rest.Register(rest.Options()…)` is the only entry point and a container
-  holds one: give every controller to one `WithControllers` (feature packages
-  export their `rest.Controller(token, injections, constructor)` providers) and
-  `Import` the modules their constructors resolve from. A global module
-  provides `rest.ProvideConfig(&rest.Config{…})`; the server also needs the
-  application module and `react.LoggerToken`.
-- Request IDs and the access log are opt-in handlers:
-  `WithHandlers(rest.AccessLog(nil), rest.RequestId(nil), …)`. `RequestId`
-  keeps a valid inbound `X-Request-Id` (`WithHeader` changes it) or generates
-  one, echoes it, and puts it in the request's `ctx` under
-  `observability.RequestIdCtxKey` (`WithContextKey` changes it): log with that
-  `ctx`, not `context.Background()`. `AccessLog` logs method, route pattern,
-  status, duration and request ID at `WithLevel` (default `author.INFO`).
-- `WithHandlers` takes `*rest.Handler`: mount CORS and security headers with
-  `WithHandlers(rest.Helmet(nil), rest.CORS(rest.NewCORSConfig().WithAllowOrigins(…)))`
-  and other fiber middleware with `rest.NewHandler(handler)`. An invalid
-  config fails composition with `rest.ErrRegistration`, not a panic.
-- A controller implements only `Resources() []*rest.Resource`. Each resource
-  is a path with endpoints, one per method, each a handler function (a method
-  value of the controller) of the signature `func(ctx, request)
-  (rest.IResponse, error)`:
-  `rest.NewResource("/users/{id:int}").WithEndpoint(rest.Get(controller.find)).WithEndpoint(rest.Delete(controller.remove))`.
-  `rest.Endpoint(rest.MethodPut, handler)` serves any method; there is no
-  routing inside a handler. Paths use `{id}`, `{id:int}`, `{year?}` and a last
-  `{*path}`, never fiber's `:id` or `*`. Route metadata (roles, cache hints)
-  goes in `Resource.WithValue`, read by guards and interceptors through
-  `request.Resource().Value(key)`. There are no decorators and no reflection.
-- A resource lists what applies to all of its endpoints, and an endpoint what
-  applies to its method alone (`rest.Delete(h).WithGuards(admin)`):
-  `WithMiddlewares`, `WithGuards`, `WithInterceptors`, `WithFilters` on both.
-  Resource's stages wrap the endpoint's; the endpoint's filters answer first.
-  Inject enhancers that need services into the controller's constructor.
-  Options carry global middlewares, guards and interceptors (`rest.Middleware`,
-  `rest.Guard`, `rest.Interceptor`); global guards run before the resource's
-  and endpoint's, and read `request.Operation().Value(k)` or
-  `request.Resource().Value(k)` for public marks. There are no global filters.
-- Return `*rest.Exception` (`rest.NotFound(msg)`, `rest.NewException(status,
-  msg)`) for client errors; any other error is a logged 500. Map domain errors
-  to responses with an `IExceptionFilter` (`Resource.WithFilters`, one shared
-  filter value) rather than in every handler.
-- Decode input with `rest.Body[T]`, `rest.Query[T]` and `rest.Params[T]`,
-  `T` a struct or a pointer to one; give `T` a `Validate() error` method and pass `rest.IPipe[T]` values to
-  normalize it. Their errors are already the right answer: return them as is.
-  A pipe rejects input with `rest.BadRequest(…)`; any other pipe error is a
-  logged 500, so pipes may do I/O without leaking its errors.
-- When paths overlap, the most specific wins (`/users/me` over
-  `/users/{id:int}` over `/users/{id}`); paths equal but for names,
-  constraints, `?` or letter case (fiber matches case-insensitively) conflict
-  with `rest.ErrRoute`. Constraint arguments are checked at composition
-  (`{id:min(1)}`, not `{id:min}`; a `regex` must compile), and so are nil
-  enhancers on a resource.
-- Response headers replace a handler's under the same name and repeat as
-  separate lines (`WithHeader("Set-Cookie", …)` twice); `Vary` adds to the
-  handlers' (CORS's `Origin`). A panic answers 500 keeping only the headers
-  the handlers set before the pipeline.
-- Controllers and enhancers are singletons serving concurrent requests. The
-  server binds during construction (a taken port fails composition with
-  `rest.ErrServer`). The module drains it from a pre-shutdown hook
-  (`Server.Drain`, bounded by `Config.ShutdownTimeout`): it refuses new
-  requests, cancels the rest and waits `Config.AbortTimeout`, streamed bodies
-  included; `rest.ErrAbandoned` reports handlers that ignored their context.
-  It closes undrained only with the application context when shutdown hooks
-  are disabled. `readTimeout` defaults to 30s (negative disables it) and
-  `idleTimeout` to 120s. `writeTimeout` defaults to none (zero or negative):
-  set it only when no endpoint streams. Set `Config.RequestTimeout` to bound
-  handlers (503 on expiry) and honor `ctx` in them; a `SendStream` body keeps
-  its `ctx` until that deadline, so set it above the longest stream. `rest.ServerToken` resolves the `*rest.Server`
-  (`Address`, `Routes`, `Probe`); tests use `Config{Host: "127.0.0.1"}` (port 0)
-  and call `server.Address()`.
-
-### Transactional outbox and inbox
-
-React ships contracts and services; it ships no store, no sink, no table and no
-conformance suite. Implement `outbox.IStore[Tx]`, `outbox.ISink`
-and `inbox.IStore[Tx]` over your own tables, where `Tx` is your
-unit-of-work type, and test them against the "Store requirements" sections of
-`outbox/README.md` and `inbox/README.md`.
-
-- Import `outbox.Register[Tx]()` and `inbox.Register[Tx]()` once each, with
-  `runtime.Register` in the application. Neither takes options.
-- Provide each port under its token from a **global** module
-  (`outbox.StoreToken`, `outbox.SinkToken`,
-  `inbox.StoreToken`, or the `Provide*` helpers), exactly once. Project
-  the configs with `config.Provider(outbox.ConfigToken, …)` and
-  `config.Provider(inbox.ConfigToken, …)`.
-- Inject `outbox.ServiceToken` and `inbox.ServiceToken` where you
-  need `Append`, `Replay` or `Accept`. A dynamic service that calls them
-  declares those tokens as dependency keys.
-- Compose a `MessageId` once from what makes the fact unique
-  (`outbox.JoinMessageId`, `outbox.DeriveMessageId`); never a random value per
-  attempt. The same id travels to the receiver's inbox.
-- The sink's `Dependencies()` lists the runtime keys of the services it
-  delivers through, and the sink must inject those services so that they are
-  registered before the outbox.
-- The runtime starts both services and stops them at shutdown, before the
-  infrastructure closes: add no hook for them.
-- `outbox.Config.Retry.Budget` 0 means `DefaultRetryBudget` (10 attempts); a
-  negative budget retries without limit. `Retention` 0 means
-  `DefaultRetention` (7 days); a negative one keeps records forever.
-- `inbox.Config.Window` 0 means `DefaultWindow` (14 days); a negative one
-  keeps receipts forever. `Accept` requires `ProducedAt` unless the window is
-  negative.
-- Delivery is at least once and unordered, neither per destination nor per
-  key: a receiver that needs order restores it. `inbox.ErrExpired` means
-  "possibly applied": dead-letter the message, never drop it. Read
-  `outbox/README.md` and `inbox/README.md` before using either.
-
-### Leases, cipher, observability
-
-- `lease.Register(lease.Options[S]().WithKey(…))` gives a
-  `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
-  (there is no built-in store: provide your own `lease.IStore`).
-  Its holder identity is the application's ID and tag; a missing store or empty instance ID fails composition with
-  `lease.ErrOptions`. The registry refreshes on the application lifecycle and
-  releases at shutdown (`WithLifecycle(false)` opts out); a lease's context
-  ends at its expiry (`lease.ErrExpired`). Send `lease.FenceOf(ctx)` with
-  downstream writes so they can reject a stale holder. `Release`,
-  `Retain` and `Close` return store failures.
-- `cipher.Register()` provides the stateless `*cipher.Service`
-  (`cipher.ServiceToken`); `Import` the module where it is injected. The
-  service holds no key or algorithm and its accessors return stateless
-  algorithms, so concurrent requests may use different algorithms and keys with
-  no locking. The key is an argument of every call:
-  - encryption: `AES256GCM()`, `AES128GCM()`, `ChaCha20Poly1305()`,
-    `XChaCha20Poly1305()` give `Encrypt(ctx, key, plaintext, associatedData...)`
-    and `Decrypt(ctx, key, ciphertext, associatedData...)` (32-byte keys; 16 for
-    AES-128). `Decrypt` only opens its own algorithm's ciphertexts; for key
-    rotation, `algorithm.Keyring(cipher.KeyringOptions{Keys, Primary, Unkeyed})`
-    gives `Encrypt`/`Decrypt` carrying an authenticated key ID, plus
-    `NeedsRotation` (`ErrUnknownKey`);
-  - hashing: `SHA256()`, `SHA384()`, `SHA512()`, `SHA512_256()`, `SHA3_256()`,
-    `SHA3_512()`, `BLAKE2b_256()`, `BLAKE2b_512()` give `Digest`,
-    `DigestReader`, `New`, `Size` and the keyed `HMAC`, `VerifyHMAC`, `NewHMAC`;
-  - signatures: `Ed25519()`, `ECDSAP256SHA256()`, `ECDSAP384SHA384()`,
-    `RSAPSSSHA256()`, `RSAPKCS1v15SHA256()` give `Sign(crypto.Signer, message)`
-    (pass a KMS or HSM backed signer to keep the key out of the process),
-    `Verify(publicKey, message, signature)`, `ParsePrivateKey` and
-    `ParsePublicKey`.
-
-  Keys come from a secret source, never from config files, fixtures or logs.
-  Test failures with `errors.Is` against `ErrInvalidTag`, `ErrInvalidSignature`,
-  `ErrInvalidKey`, `ErrDecryption`. MD5, SHA-1 and secp256k1 are not provided.
-- `service.PasswordHasher(cipher.PasswordOptions{})` validates the argon2id
-  cost settings once (zero fields take the RFC 9106 defaults) and returns an
-  immutable `*cipher.PasswordHasher` to share: `Hash`, `Verify`, `NeedsRehash`
-  (argon2id, with bcrypt accepted on verify; `ErrPasswordMismatch`). Hash and
-  Verify wait for one of `MaxConcurrent` slots (default GOMAXPROCS); when ctx
-  ends first they return `ErrPasswordHasherBusy`.
-- `observability.Module()` provides the logger (from `react.LoggerConfigToken`)
-  and a new `*observability.Service` per consumer. A service without a logger
-  returns `observability.ErrNoLogger`; set it once with `SetLogger`. Enrich
-  records through the context (`WithTraceId`, `WithCorrelationId`,
-  `WithAttribute`), not by formatting identifiers into the message.
-
-## 8. Shutdown and health
-
-- Register resource close work with `lifecycle.AddHook`; work that must finish
-  before resources close (draining workers) with `AddPreShutdownHook`. Each
-  group runs in reverse registration order, so register a resource after the
-  resources it depends on. All hooks together are bounded by
-  `application.Options().WithShutdownTimeout` (default 25s). `WithCloseTimeout`
-  keeps part of it for the close hooks (zero means a fifth, 5s by default);
-  the pre-shutdown hooks get the rest. If they overrun it, the close hooks
-  start anyway and get what is left, at least the close timeout. A negative
-  close timeout, or one not below the shutdown timeout, fails composition
-  with `ErrBootstrap`. `lifecycle.Shutdown()` returns an error
-  (`ErrShutdownTimeout`, hook panics).
-  The rest server, runtime services and lease registry stop themselves.
-- React's infrastructure modules close their own clients and pools: don't close
-  a resolved pool, client or connection yourself.
-- Infrastructure services implement `react.IHealthChecker` (`Probe(ctx)`).
-  Health endpoints probe each non-nil dependency with a bounded context and
-  combine failures with `errors.Join`.
-
-## 9. Testing in the consumer
+## 10. Testing in the consumer
 
 - Unit tests build a small graph with `gioc.ValueProvider` fakes under react's
-  tokens, or construct components directly. Leave infrastructure configs nil
-  so nothing dials a network.
-- Provide small map-backed fakes: a `lease.IStore` under
-  `react.LeaseStoreToken` and a `runtime.IConfigurationStore` through
-  `runtime.ProvideConfigurationStore`.
+  tokens, or call constructors directly. Leave infrastructure configs nil so
+  nothing dials a network.
+- Provide small map-backed fakes for the ports react does not ship: a
+  `runtime.IConfigurationStore`, a `lease.IStore`, outbox and inbox stores.
 - Integration tests against real PostgreSQL, Redis or RabbitMQ are gated by an
-  environment variable (for example `<PROJECT>_POSTGRES_TEST_URL`) and skip,
-  naming it, when it is absent.
+  environment variable (`<PROJECT>_POSTGRES_TEST_URL`) and skip, naming it,
+  when it is absent.
+- Use the standard `testing` package, `t.Context()` and `errors.Is`
+  (go-style section 8).
 
-## 10. Checklist
+## 11. Checklist
 
-- [ ] Every symbol used exists in the pinned react version (`go doc`).
-- [ ] Every module's required tokens are provided (check its `…Injections`).
-- [ ] Modules resolved by token are `Global()` or imported where needed, and
-      their providers are exported.
+- [ ] Every react symbol used exists in the pinned version (`go doc`).
+- [ ] The matching feature skill and package README were read.
+- [ ] Every module's injection list is provided; modules resolved by token
+      are `Global()` or imported, and their providers exported.
+- [ ] Options are built with `Options()` and `With…`; dependencies come
+      through `Import`; nothing writes an options literal.
+- [ ] One `rest`, `rmq`, `outbox` and `inbox` registration per container.
+- [ ] Tokens, constructors, injection lists, modules and files follow
+      section 7; a feature package with options passes the section 6
+      checklist.
 - [ ] Nil infrastructure is handled wherever it is resolved.
-- [ ] Config file paths resolve as intended (`Source(path, true)` is executable-relative).
 - [ ] No credentials, keys or full config values in logs, errors or fixtures.
-- [ ] Shutdown hooks are enabled; resources aren't closed twice.
+- [ ] Shutdown hooks are enabled; nothing react owns is closed twice.
 - [ ] `go build ./...`, `go vet ./...` and `go test ./...` pass.
