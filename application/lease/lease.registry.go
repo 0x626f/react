@@ -50,8 +50,8 @@ type hold[S comparable] struct {
 
 // RegistryInjections are the dependencies of a Registry: its ILeaseStore and
 // RegisterOptions, and the application's name, instance ID and tag. Every one is
-// required: an application that sets no ID or tag, so provides neither token,
-// fails composition naming the missing one.
+// required; application.Register always provides the ID and tag, generating
+// them when they are not set.
 var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
 
 // NewRegistry builds the registry of this application instance. Invalid

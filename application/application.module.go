@@ -15,9 +15,10 @@ import (
 
 // Register builds the global application module: the lifetime context
 // (react.ApplicationContextToken) and Lifecycle with its shutdown hooks
-// (react.ApplicationLifecycleToken), the name, and the instance ID and tag when
-// set. An unset ID or tag provides no token, so a module that injects it fails
-// composition naming it. A missing name fails composition. Nil options are the
+// (react.ApplicationLifecycleToken), the name, and the instance ID and tag. An
+// ID or tag not set with WithId or WithTag is generated once per module, as
+// "application-id-<uuid>" and "application-tag-<uuid>", so both tokens are
+// always provided. A missing name fails composition. Nil options are the
 // defaults of Options. Dynamic services come from runtime.Register.
 func Register(options *RegisterOptions) *gioc.Module {
 	if options == nil {
