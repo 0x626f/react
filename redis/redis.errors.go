@@ -2,11 +2,10 @@ package redis
 
 import "errors"
 
-// ErrConfig rejects an invalid Redis configuration; the error is a
-// *react.FieldError naming the field.
-var ErrConfig = errors.New("redis: invalid configuration")
-
 var (
+	// ErrConfig rejects an invalid Redis configuration; the error is a
+	// *react.FieldError naming the field.
+	ErrConfig = errors.New("redis: invalid configuration")
 	// ErrStreamsClosed reports an operation attempted after the streams
 	// service started shutting down.
 	ErrStreamsClosed = errors.New("redis: streams service is closed")

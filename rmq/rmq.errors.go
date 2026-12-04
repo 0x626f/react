@@ -2,11 +2,10 @@ package rmq
 
 import "errors"
 
-// ErrConfig rejects an invalid RabbitMQ configuration; the error is a
-// *react.FieldError naming the field.
-var ErrConfig = errors.New("rmq: invalid configuration")
-
 var (
+	// ErrConfig rejects an invalid RabbitMQ configuration; the error is a
+	// *react.FieldError naming the field.
+	ErrConfig = errors.New("rmq: invalid configuration")
 	// ErrUnroutable reports a confirmed publication the broker could not route
 	// to any queue; it was returned, not delivered.
 	ErrUnroutable = errors.New("rmq: publication was not routed to a queue")
@@ -14,9 +13,6 @@ var (
 	ErrNacked = errors.New("rmq: publication was not confirmed by the broker")
 	// ErrConfirmUnsupported reports a channel without publisher confirms.
 	ErrConfirmUnsupported = errors.New("rmq: channel does not support publisher confirms")
-)
-
-var (
 	// ErrTopology rejects an invalid topology: an unnamed resource, a route to
 	// a resource the topology does not declare, or a descriptor declared twice
 	// with different properties.
