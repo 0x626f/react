@@ -54,7 +54,7 @@ func (clock *testClock) Advance(duration time.Duration) {
 
 // failingStore fails every call while down is set.
 type failingStore struct {
-	ILeaseStore
+	IStore
 	down bool
 }
 
@@ -64,18 +64,18 @@ func (store *failingStore) Take(ctx context.Context, key string, holder Holder, 
 	if store.down {
 		return false, errDown
 	}
-	return store.ILeaseStore.Take(ctx, key, holder, ttl)
+	return store.IStore.Take(ctx, key, holder, ttl)
 }
 
 func (store *failingStore) Holder(ctx context.Context, key string) (Holder, bool, error) {
 	if store.down {
 		return Holder{}, false, errDown
 	}
-	return store.ILeaseStore.Holder(ctx, key)
+	return store.IStore.Holder(ctx, key)
 }
 
 // newRegistry builds a registry as the container would.
-func newRegistry(store ILeaseStore, options *RegisterOptions[platform], service string, id, tag *string) (*Registry[platform], error) {
+func newRegistry(store IStore, options *RegisterOptions[platform], service string, id, tag *string) (*Registry[platform], error) {
 	return NewRegistry[platform](gioc.Injections{
 		{Token: react.LeaseStoreToken, Instance: store},
 		{Token: react.LeaseConfigToken, Instance: options},
@@ -96,7 +96,7 @@ func registries(t *testing.T) fixture {
 	t.Helper()
 	clock := &testClock{now: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)}
 	memory := &memoryStore{Now: clock.Now}
-	store := &failingStore{ILeaseStore: memory}
+	store := &failingStore{IStore: memory}
 	options := Options[platform]().WithKey(platformKey).WithClock(clock.Now)
 	first, err := newRegistry(store, options, "token-ramp", new("ramp-a"), new("prod"))
 	if err != nil {
@@ -284,7 +284,7 @@ func TestLeaseRetainReleasesRemovedResources(t *testing.T) {
 func TestModuleProvidesTheRegistry(t *testing.T) {
 	container := gioc.NewContainer()
 	identity := gioc.NewModule("LeaseIdentity").Global().Provide(
-		gioc.ValueProvider[ILeaseStore](react.LeaseStoreToken, &memoryStore{}, true),
+		gioc.ValueProvider[IStore](react.LeaseStoreToken, &memoryStore{}, true),
 		gioc.ValueProvider(react.ApplicationNameToken, "token-ramp", true),
 		gioc.ValueProvider(react.ApplicationIdToken, new("ramp-a"), true),
 		gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
@@ -347,7 +347,7 @@ func TestOptionsSetTheTimingsAndKeepTheDefaultsOtherwise(t *testing.T) {
 
 // hookedStore runs beforeTake before every Take and can fail every Drop.
 type hookedStore struct {
-	ILeaseStore
+	IStore
 	beforeTake func()
 	failDrop   bool
 	failTake   bool
@@ -362,7 +362,7 @@ func (store *hookedStore) Take(ctx context.Context, key string, holder Holder, t
 	if store.failTake {
 		return false, errDown
 	}
-	taken, err := store.ILeaseStore.Take(ctx, key, holder, ttl)
+	taken, err := store.IStore.Take(ctx, key, holder, ttl)
 	return taken, err
 }
 
@@ -370,11 +370,11 @@ func (store *hookedStore) Drop(ctx context.Context, key, applicationID string) (
 	if store.failDrop {
 		return false, errDown
 	}
-	return store.ILeaseStore.Drop(ctx, key, applicationID)
+	return store.IStore.Drop(ctx, key, applicationID)
 }
 
 func TestReleaseReportsAnUnreachableStoreButStopsHolding(t *testing.T) {
-	store := &hookedStore{ILeaseStore: &memoryStore{}}
+	store := &hookedStore{IStore: &memoryStore{}}
 	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -412,7 +412,7 @@ func TestRefreshMustBeShorterThanTheTTLNamesBothValues(t *testing.T) {
 }
 
 func TestModuleUsesTheApplicationIdentity(t *testing.T) {
-	store := gioc.NewModule("Store").Global().Provide(gioc.ValueProvider[ILeaseStore](react.LeaseStoreToken, &memoryStore{}, true))
+	store := gioc.NewModule("Store").Global().Provide(gioc.ValueProvider[IStore](react.LeaseStoreToken, &memoryStore{}, true))
 	build := func(options *application.RegisterOptions) error {
 		container := gioc.NewContainer()
 		if err := container.AddModules(application.Register(options), store, Register(Options[platform]().WithKey(platformKey))); err != nil {
@@ -429,7 +429,7 @@ func TestModuleUsesTheApplicationIdentity(t *testing.T) {
 }
 
 func TestRefreshAllAsksAnUnreachableStoreOnlyOncePerPass(t *testing.T) {
-	store := &hookedStore{ILeaseStore: &memoryStore{}}
+	store := &hookedStore{IStore: &memoryStore{}}
 	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -496,7 +496,7 @@ func releaseDuringTake(t *testing.T, registry *Registry[platform], store *hooked
 
 func TestAReleaseDuringHoldRunsAfterItAndLeavesNoLease(t *testing.T) {
 	memory := &memoryStore{}
-	store := &hookedStore{ILeaseStore: memory}
+	store := &hookedStore{IStore: memory}
 	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)
@@ -514,7 +514,7 @@ func TestAReleaseDuringHoldRunsAfterItAndLeavesNoLease(t *testing.T) {
 
 func TestAReleaseDuringARefreshRunsAfterItAndLeavesNoLease(t *testing.T) {
 	memory := &memoryStore{}
-	store := &hookedStore{ILeaseStore: memory}
+	store := &hookedStore{IStore: memory}
 	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
 	if err != nil {
 		t.Fatal(err)

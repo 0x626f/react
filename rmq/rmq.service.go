@@ -57,7 +57,10 @@ type Service struct {
 	open func() (IChannel, error)
 }
 
-func NewRmqService(injections gioc.Injections) (service *Service, err error) {
+// NewService builds the RabbitMQ service from ServiceInjections, connects it
+// and applies the declared topology. It returns nil without a ModuleConfig, and
+// fails on an invalid configuration, a failed connection or a failed topology.
+func NewService(injections gioc.Injections) (service *Service, err error) {
 	injections.Require(ServiceInjections...)
 
 	service = &Service{}

@@ -38,7 +38,7 @@ const (
 // Resource leases, provided by react/application/lease; the application supplies
 // the shared store.
 const (
-	// LeaseStoreToken resolves the lease.ILeaseStore the registry keeps leases in.
+	// LeaseStoreToken resolves the lease.IStore the registry keeps leases in.
 	LeaseStoreToken gioc.Token = "LeaseStore"
 	// LeaseConfigToken resolves the registry's *lease.RegisterOptions[S].
 	LeaseConfigToken gioc.Token = "LeaseConfig"

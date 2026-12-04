@@ -475,7 +475,7 @@ unit-of-work type, and test them against the "Store requirements" sections of
 
 - `lease.Register(lease.Options[S]().WithKey(…))` gives a
   `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
-  (there is no built-in store: provide your own `lease.ILeaseStore`).
+  (there is no built-in store: provide your own `lease.IStore`).
   Its holder identity is the application's ID and tag; with a nil store the registry is nil and guards nothing. `Release`,
   `Retain` and `Close` return store failures.
 - `cipher.Register()` provides the stateless `*cipher.Service`
@@ -524,7 +524,7 @@ unit-of-work type, and test them against the "Store requirements" sections of
 - Unit tests build a small graph with `gioc.ValueProvider` fakes under react's
   tokens, or construct components directly. Leave infrastructure configs nil
   so nothing dials a network.
-- Provide small map-backed fakes: a `lease.ILeaseStore` under
+- Provide small map-backed fakes: a `lease.IStore` under
   `react.LeaseStoreToken` and a `runtime.IConfigurationStore` through
   `runtime.ProvideConfigurationStore`.
 - Integration tests against real PostgreSQL, Redis or RabbitMQ are gated by an

@@ -23,9 +23,9 @@ type Holder struct {
 	Since          time.Time `json:"since"`
 }
 
-// ILeaseStore keeps leases shared by every instance of a service, for example in
+// IStore keeps leases shared by every instance of a service, for example in
 // Redis. Each call is atomic.
-type ILeaseStore interface {
+type IStore interface {
 	// Take creates the lease of key for holder, or extends holder's own, so it
 	// expires after ttl. A new lease records holder as it is given (Since
 	// included); an existing one of the same ApplicationID keeps its Since and

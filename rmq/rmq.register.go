@@ -69,7 +69,7 @@ func Register(options *RegisterOptions) *gioc.Module {
 // Without a ModuleConfig the service resolves nil.
 var connectionModule = sync.OnceValue(func() *gioc.Module {
 	return gioc.NewModule("RmqConnectionModule").Global().
-		Provide(gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, NewRmqService), true))
+		Provide(gioc.FactoryProvider(ServiceToken, gioc.NewFactory(ServiceInjections, gioc.Singleton, NewService), true))
 })
 
 // register is Register with the connection module given; a nil connection

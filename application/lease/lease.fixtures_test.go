@@ -20,7 +20,7 @@ type memoryLease struct {
 	expires time.Time
 }
 
-var _ ILeaseStore = (*memoryStore)(nil)
+var _ IStore = (*memoryStore)(nil)
 
 func (store *memoryStore) now() time.Time {
 	if store.Now == nil {

@@ -597,7 +597,7 @@ github.com/0x626f/react
 │   │   ├── lease.module.go  # Register, ResolveRegistry, ResolveStore
 │   │   ├── lease.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry
-│   │   └── lease.types.go  # defaults, Holder, ILeaseStore, ConflictError
+│   │   └── lease.types.go  # defaults, Holder, IStore, ConflictError
 │   ├── runtime/
 │   │   ├── runtime.errors.go  # ErrInvalid, ErrCycle, ErrUnknown, ErrRejected
 │   │   ├── runtime.module.go  # Register, ResolveConfigurationService
@@ -682,7 +682,7 @@ github.com/0x626f/react
 │   ├── rmq.producer.endpoint.go  # producerEndpoint: declare at start
 │   ├── rmq.register.go  # Register, the connection module, Consumer, Producer, ConsumerSource, ProducerSource
 │   ├── rmq.registry.go  # Service.Declare, Readiness, topology reapplication and repair
-│   ├── rmq.service.go  # ServiceInjections, Service, NewRmqService, ResolveService
+│   ├── rmq.service.go  # ServiceInjections, Service, NewService, ResolveService
 │   ├── rmq.status.go  # EndpointStatus, EndpointKind, Service.Endpoints, error codes, structured reports
 │   ├── rmq.subscription.go  # Service.Consume, Subscription
 │   ├── rmq.topology.go  # Topology, Route, Exchanges, Queues, Routes

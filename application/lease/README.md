@@ -5,11 +5,11 @@ resources such as report partitions. A `Registry[S]` maps each comparable
 resource value to a store key and associates its hold with an application
 instance. Holders renew their keys until they release them or the keys expire.
 
-`ILeaseStore` defines atomic acquisition, holder lookup, and ownership-checked
+`IStore` defines atomic acquisition, holder lookup, and ownership-checked
 release. The package has no built-in store: provide one under
 `react.LeaseStoreToken`, backed by storage that every instance shares, for
 example a Redis hash per key built on the client of `reactredis.Service`. Tests
-use a small map-backed `ILeaseStore`.
+use a small map-backed `IStore`.
 
 ## Register a partition registry
 
@@ -57,7 +57,7 @@ default to `DefaultTTL`, `DefaultRefresh` and `DefaultCallTimeout`, and
 `WithClock` defaults to `time.Now`. The refresh interval must be shorter than the
 TTL, and durations must not be negative. Invalid options fail composition with
 `ErrOptions` even when no store or instance ID is provided, and so does a
-`react.LeaseStoreToken` value that is not an `ILeaseStore`.
+`react.LeaseStoreToken` value that is not an `IStore`.
 
 The registry resolves to nil when the store resolves nil or the instance ID is
 the empty string. Applications that require exclusive ownership should check for nil

@@ -16,7 +16,7 @@ import (
 // Registry holds this instance's leases. A nil Registry guards nothing: every
 // resource is available, which is the behavior without a shared store.
 type Registry[S comparable] struct {
-	store   ILeaseStore
+	store   IStore
 	key     func(S) (string, error)
 	self    Holder
 	ttl     time.Duration
@@ -48,14 +48,14 @@ type hold[S comparable] struct {
 	expires time.Time
 }
 
-// RegistryInjections are the dependencies of a Registry: its ILeaseStore and
+// RegistryInjections are the dependencies of a Registry: its IStore and
 // RegisterOptions, and the application's name, instance ID and tag. Every one is
 // required; application.Register always provides the ID and tag, generating
 // them when they are not set.
 var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
 
 // NewRegistry builds the registry of this application instance. Invalid
-// RegisterOptions fail with ErrOptions, and a store that is not an ILeaseStore fails,
+// RegisterOptions fail with ErrOptions, and a store that is not an IStore fails,
 // before anything else is checked. An empty instance ID or a nil store
 // (react.LeaseStoreToken resolves nil) then gives a nil Registry, which guards
 // nothing.
@@ -74,11 +74,11 @@ func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error)
 	if err != nil {
 		return nil, err
 	}
-	var store ILeaseStore
+	var store IStore
 	if !react.IsNil(stored) {
 		var ok bool
-		if store, ok = stored.(ILeaseStore); !ok {
-			return nil, fmt.Errorf("%w: %s provides %T, not an ILeaseStore", ErrOptions, react.LeaseStoreToken, stored)
+		if store, ok = stored.(IStore); !ok {
+			return nil, fmt.Errorf("%w: %s provides %T, not an IStore", ErrOptions, react.LeaseStoreToken, stored)
 		}
 	}
 	id := gioc.MustResolve[*string](react.ApplicationIdToken, injections)

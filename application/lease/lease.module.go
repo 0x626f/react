@@ -29,8 +29,8 @@ func ResolveRegistry[S comparable](injections gioc.Injections) *Registry[S] {
 	return gioc.MustResolve[*Registry[S]](react.LeaseRegistryToken, injections)
 }
 
-// ResolveStore returns the ILeaseStore the application provides as
+// ResolveStore returns the IStore the application provides as
 // react.LeaseStoreToken. It panics when the token is not provided.
-func ResolveStore(injections gioc.Injections) ILeaseStore {
-	return gioc.MustResolve[ILeaseStore](react.LeaseStoreToken, injections)
+func ResolveStore(injections gioc.Injections) IStore {
+	return gioc.MustResolve[IStore](react.LeaseStoreToken, injections)
 }
