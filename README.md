@@ -690,8 +690,8 @@ github.com/0x626f/react
 │   └── rmq.types.go  # Args, Publication, IConsumer, IProducer, sources, Message, Disposition, …
 ├── react.artifacts.go  # shared cross-package tokens
 ├── react.errors.go  # FieldError, InvalidField
-├── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration
-└── react.utils.go  # IsNil
+├── react.nil.go  # IsNil
+└── react.types.go  # ILogger, ILifecycle, IHealthChecker, Duration
 ```
 
 Tests mirror their production filenames (`<file>_test.go`). Shared fakes live in
