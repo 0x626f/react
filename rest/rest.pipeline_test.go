@@ -1,0 +1,303 @@
+package rest
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/0x626f/fiberext"
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
+)
+
+// rolesKey is the resource value guards read the required role from.
+type rolesKey struct{}
+
+// principalKey is the request value the authentication middleware sets.
+type principalKey struct{}
+
+func TestPipelineRunsGlobalThenControllerStagesInNestOrder(t *testing.T) {
+	trace := &trace{}
+	stage := func(name string) MiddlewareFunc {
+		return func(ctx context.Context, request IRequest, next Next) (IResponse, error) {
+			trace.add(name + ":before")
+			response, err := next(ctx)
+			trace.add(name + ":after")
+			return response, err
+		}
+	}
+	guard := func(name string) GuardFunc {
+		return func(context.Context, IRequest) (bool, error) {
+			trace.add(name)
+			return true, nil
+		}
+	}
+	resource := NewResource("/orders").
+		WithMiddlewares(stage("resource-middleware")).
+		WithGuards(guard("first-guard"), guard("second-guard")).
+		WithInterceptors(InterceptorFunc(stage("resource-interceptor")))
+	harness := mustCompose(t, Options().
+		WithMiddlewares(
+			Middleware("FirstMiddleware", nil, value[IMiddleware](stage("first-middleware"))),
+			Middleware("SecondMiddleware", nil, value[IMiddleware](stage("second-middleware"))),
+		).
+		WithInterceptors(Interceptor("GlobalInterceptor", nil, value[IInterceptor](InterceptorFunc(stage("global-interceptor"))))).
+		WithControllers(static("Orders", MethodGet, resource, func(context.Context, IRequest) (IResponse, error) {
+			trace.add("controller")
+			return OK("orders"), nil
+		})))
+
+	harness.call(t, http.MethodGet, "/orders", "").expect(t, http.StatusOK, "orders")
+	want := []string{
+		"first-middleware:before", "second-middleware:before", "resource-middleware:before",
+		"first-guard", "second-guard",
+		"global-interceptor:before", "resource-interceptor:before",
+		"controller",
+		"resource-interceptor:after", "global-interceptor:after",
+		"resource-middleware:after", "second-middleware:after", "first-middleware:after",
+	}
+	if stages := trace.all(); !slices.Equal(stages, want) {
+		t.Fatalf("stages = %v, want %v", stages, want)
+	}
+}
+
+func TestPipelineGuardsReadResourceValuesAndRequestValues(t *testing.T) {
+	authenticate := MiddlewareFunc(func(ctx context.Context, request IRequest, next Next) (IResponse, error) {
+		if role, ok := strings.CutPrefix(request.Header("Authorization"), "Role "); ok {
+			request.SetValue(principalKey{}, role)
+		}
+		return next(ctx)
+	})
+	authorize := GuardFunc(func(_ context.Context, request IRequest) (bool, error) {
+		role, _ := request.Value(principalKey{}).(string)
+		if role == "" {
+			return false, Unauthorized("sign in first")
+		}
+		required, _ := request.Resource().Value(rolesKey{}).(string)
+		return required == "" || role == required, nil
+	})
+	harness := mustCompose(t, Options().
+		WithMiddlewares(Middleware("Authenticate", nil, value[IMiddleware](authenticate))).
+		WithControllers(static("Admin", MethodGet, NewResource("/admin").WithGuards(authorize).WithValue(rolesKey{}, "admin"), func(_ context.Context, request IRequest) (IResponse, error) {
+			return OK("hello " + request.Value(principalKey{}).(string)), nil
+		})))
+
+	harness.call(t, http.MethodGet, "/admin", "").expect(t, http.StatusUnauthorized, `{"statusCode":401,"message":"sign in first"}`)
+	harness.call(t, http.MethodGet, "/admin", "", "Authorization", "Role user").expect(t, http.StatusForbidden, `{"statusCode":403,"message":"Forbidden"}`)
+	harness.call(t, http.MethodGet, "/admin", "", "Authorization", "Role admin").expect(t, http.StatusOK, "hello admin")
+}
+
+func TestPipelineControllerMiddlewaresRunOnlyForTheirController(t *testing.T) {
+	tag := MiddlewareFunc(func(ctx context.Context, request IRequest, next Next) (IResponse, error) {
+		response, err := next(ctx)
+		if err == nil {
+			response.Header().Set("X-Users", "yes")
+		}
+		return response, err
+	})
+	answer := func(context.Context, IRequest) (IResponse, error) { return NoContent(), nil }
+	harness := mustCompose(t, Options().WithPrefix("/api").WithControllers(
+		static("Users", MethodGet, NewResource("/users").WithMiddlewares(tag), answer),
+		static("Usernames", MethodGet, NewResource("/usernames"), answer),
+	))
+
+	for path, want := range map[string]string{"/api/users": "yes", "/api/usernames": ""} {
+		if got := harness.call(t, http.MethodGet, path, "").header.Get("X-Users"); got != want {
+			t.Fatalf("X-Users of %s = %q, want %q", path, got, want)
+		}
+	}
+}
+
+func TestPipelineInterceptorsMapResponsesAndAnswerWithoutTheController(t *testing.T) {
+	envelope := InterceptorFunc(func(ctx context.Context, _ IRequest, next Next) (IResponse, error) {
+		response, err := next(ctx)
+		if err != nil {
+			return nil, err
+		}
+		return Respond(response.Status(), map[string]any{"data": response.Body()}), nil
+	})
+	cached := InterceptorFunc(func(context.Context, IRequest, Next) (IResponse, error) {
+		return OK("cached"), nil
+	})
+	harness := mustCompose(t, Options().
+		WithInterceptors(Interceptor("Envelope", nil, value[IInterceptor](envelope))).
+		WithControllers(
+			static("Fresh", MethodGet, NewResource("/fresh"), func(context.Context, IRequest) (IResponse, error) { return Created("fresh"), nil }),
+			static("Cached", MethodGet, NewResource("/cached").WithInterceptors(cached), func(context.Context, IRequest) (IResponse, error) {
+				t.Error("the controller ran behind a caching interceptor")
+				return nil, nil
+			}),
+		))
+
+	harness.call(t, http.MethodGet, "/fresh", "").expect(t, http.StatusCreated, `{"data":"fresh"}`)
+	harness.call(t, http.MethodGet, "/cached", "").expect(t, http.StatusOK, `{"data":"cached"}`)
+}
+
+func TestPipelineFiltersRunInOrderBeforeTheDefaultAnswer(t *testing.T) {
+	errMissing := errors.New("missing")
+	errTaken := errors.New("taken")
+	missing := FilterFunc(func(_ context.Context, _ IRequest, err error) IResponse {
+		if errors.Is(err, errMissing) {
+			return NotFound("first filter").Response()
+		}
+		return nil
+	})
+	taken := FilterFunc(func(_ context.Context, _ IRequest, err error) IResponse {
+		switch {
+		case errors.Is(err, errMissing):
+			return NotFound("second filter").Response()
+		case errors.Is(err, errTaken):
+			return Conflict("taken").Response()
+		}
+		return nil
+	})
+	fail := func(_ context.Context, request IRequest) (IResponse, error) {
+		switch {
+		case request.Query("taken") != "":
+			return nil, errTaken
+		case request.Query("gone") != "":
+			return nil, NewException(http.StatusGone, "")
+		}
+		return nil, errMissing
+	}
+	harness := mustCompose(t, Options().WithControllers(
+		static("Filtered", MethodGet, NewResource("/filtered").WithFilters(missing, taken), fail),
+		static("Plain", MethodGet, NewResource("/plain"), fail),
+	))
+
+	harness.call(t, http.MethodGet, "/filtered", "").expect(t, http.StatusNotFound, `{"statusCode":404,"message":"first filter"}`)
+	harness.call(t, http.MethodGet, "/filtered?taken=1", "").expect(t, http.StatusConflict, `{"statusCode":409,"message":"taken"}`)
+	harness.call(t, http.MethodGet, "/filtered?gone=1", "").expect(t, http.StatusGone, `{"statusCode":410,"message":"Gone"}`)
+	harness.call(t, http.MethodGet, "/plain", "").expect(t, http.StatusInternalServerError, `{"statusCode":500,"message":"Internal Server Error"}`)
+}
+
+func TestPipelineAnswersUnknownErrorsAndPanicsWith500AndLogsThem(t *testing.T) {
+	panicking := FilterFunc(func(context.Context, IRequest, error) IResponse { panic("filter broke") })
+	harness := mustCompose(t, Options().
+		WithControllers(
+			static("Failing", MethodGet, NewResource("/failing/{secret}").WithFilters(panicking), func(context.Context, IRequest) (IResponse, error) {
+				return nil, errors.New("database is down")
+			}),
+			static("Panicking", MethodGet, NewResource("/panicking"), func(context.Context, IRequest) (IResponse, error) {
+				panic("controller broke")
+			}),
+		))
+
+	internal := `{"statusCode":500,"message":"Internal Server Error"}`
+	harness.call(t, http.MethodGet, "/failing/key-123", "").expect(t, http.StatusInternalServerError, internal)
+	harness.call(t, http.MethodGet, "/panicking", "").expect(t, http.StatusInternalServerError, internal)
+
+	logged := strings.Join(harness.logger.logged(), "\n")
+	for _, part := range []string{"GET /failing/{secret} failed: database is down", "filter panicked", "panicked: controller broke"} {
+		if !strings.Contains(logged, part) {
+			t.Fatalf("logged %q, want it to contain %q", logged, part)
+		}
+	}
+	if strings.Contains(logged, "key-123") {
+		t.Fatalf("logged %q, which holds the request path", logged)
+	}
+}
+
+func TestPipelineControllersMayWriteThroughTheNativeContext(t *testing.T) {
+	harness := mustCompose(t, Options().WithControllers(
+		static("Native", MethodGet, NewResource("/native"), func(_ context.Context, request IRequest) (IResponse, error) {
+			return nil, request.Native().Status(http.StatusTeapot).SendString("brewed")
+		}),
+	))
+
+	harness.call(t, http.MethodGet, "/native", "").expect(t, http.StatusTeapot, "brewed")
+}
+
+func TestPipelineControllersTakeEnhancersFromImportedModules(t *testing.T) {
+	const guardToken gioc.Token = "ApiKeyGuard"
+	keys := gioc.NewModule("KeysModule").Provide(gioc.ValueProvider[IGuard](guardToken, GuardFunc(func(_ context.Context, request IRequest) (bool, error) {
+		return request.Header("X-Api-Key") == "secret", nil
+	}), true))
+	newPing := func(values gioc.Injections) (IController, error) {
+		guard := gioc.MustResolve[IGuard](guardToken, values)
+		ping := NewResource("/ping").WithGuards(guard).
+			WithEndpoint(Get(func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil }))
+		return &controller{resources: []*Resource{ping}}, nil
+	}
+	harness := mustCompose(t, Options().WithControllers(Controller("Ping", []gioc.Token{guardToken}, newPing)), keys)
+
+	harness.call(t, http.MethodGet, "/ping", "").expect(t, http.StatusForbidden, `{"statusCode":403,"message":"Forbidden"}`)
+	harness.call(t, http.MethodGet, "/ping", "", "X-Api-Key", "secret").expect(t, http.StatusOK, "pong")
+}
+
+func TestPipelineLogsServerExceptionsThatCarryACause(t *testing.T) {
+	cause := errors.New("database is down")
+	harness := mustCompose(t, Options().WithControllers(
+		static("Caused", MethodGet, NewResource("/caused"), func(context.Context, IRequest) (IResponse, error) {
+			return nil, InternalServerError("").WithCause(cause)
+		}),
+		static("Unavailable", MethodGet, NewResource("/unavailable"), func(context.Context, IRequest) (IResponse, error) {
+			return nil, NewException(http.StatusServiceUnavailable, "try later")
+		}),
+		static("Missing", MethodGet, NewResource("/missing"), func(context.Context, IRequest) (IResponse, error) {
+			return nil, NotFound("no such thing").WithCause(cause)
+		}),
+	))
+
+	harness.call(t, http.MethodGet, "/caused", "").expect(t, http.StatusInternalServerError, `{"statusCode":500,"message":"Internal Server Error"}`)
+	harness.call(t, http.MethodGet, "/unavailable", "").expect(t, http.StatusServiceUnavailable, `{"statusCode":503,"message":"try later"}`)
+	harness.call(t, http.MethodGet, "/missing", "").expect(t, http.StatusNotFound, `{"statusCode":404,"message":"no such thing"}`)
+	logged := harness.logger.logged()
+	if len(logged) != 1 || !strings.Contains(logged[0], "GET /caused failed") || !strings.Contains(logged[0], "database is down") {
+		t.Fatalf("logged %q, want only the 500's cause", logged)
+	}
+}
+
+// contextReader reads from reader while ctx lasts.
+type contextReader struct {
+	ctx    context.Context
+	reader io.Reader
+}
+
+func (stream *contextReader) Read(buffer []byte) (int, error) {
+	if err := stream.ctx.Err(); err != nil {
+		return 0, err
+	}
+	return stream.reader.Read(buffer)
+}
+
+func TestPipelineStreamsBodiesThatReadTheRequestContextUnderARequestTimeout(t *testing.T) {
+	config := localConfig()
+	config.RequestTimeout = react.Duration(time.Minute)
+	harness, err := compose(t, config, Register(Options().WithControllers(
+		static("Stream", MethodGet, NewResource("/stream"), func(ctx context.Context, request IRequest) (IResponse, error) {
+			return nil, request.Native().SendStream(&contextReader{ctx: ctx, reader: strings.NewReader("streamed")})
+		}),
+	)))
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+
+	harness.call(t, http.MethodGet, "/stream", "").expect(t, http.StatusOK, "streamed")
+}
+
+func TestHandlersThatRunAfterThePipelineSeeARequestContextThatDidNotEnd(t *testing.T) {
+	config := localConfig()
+	config.RequestTimeout = react.Duration(time.Minute)
+	after := make(chan error, 1)
+	harness, err := compose(t, config, Register(Options().
+		WithHandlers(NewHandler(func(native fiberext.Context) error {
+			err := native.Next()
+			after <- native.Context().Err()
+			return err
+		})).
+		WithControllers(static("Ping", MethodGet, NewResource("/ping"), func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil }))))
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+
+	harness.call(t, http.MethodGet, "/ping", "").expect(t, http.StatusOK, "pong")
+	if err := <-after; err != nil {
+		t.Fatalf("context after the pipeline = %v, want it still live", err)
+	}
+}

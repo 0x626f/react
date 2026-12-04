@@ -30,6 +30,8 @@
 - an application shell (`application`) with a dependency-aware service runtime
   that updates service configuration dynamically, and resource leases
 - authenticated encryption, hashing, HMAC, signatures and password hashing (`cipher`)
+- NestJS-style REST APIs on fiberext: controllers, middlewares, guards,
+  interceptors, pipes and exception filters, without reflection (`rest`)
 
 ## Installation
 
@@ -553,6 +555,38 @@ signature, err := service.Ed25519().Sign(privateKey, message) // any crypto.Sign
 err = service.Ed25519().Verify(publicKey, message, signature)
 ```
 
+## REST
+
+`rest.Register(rest.Options().WithControllers(…))` builds an HTTP server on
+fiberext with a NestJS-style request lifecycle: middlewares, guards,
+interceptors, the handler and exception filters. Global middlewares and
+interceptors are built by the container; guards and filters are values each
+resource or endpoint lists. A controller's `Resources()` say where it is mounted,
+one per path such as `/user/{id}/preferences`, and list their endpoints, a
+method and a handler function each (`rest.Get(controller.find)`), and their
+middlewares, guards, interceptors and exception filters; an endpoint adds its
+own. The options carry only global middlewares and interceptors. See the [REST guide](rest/README.md).
+
+```go
+type HealthController struct{}
+
+func (controller HealthController) Resources() []*rest.Resource {
+    return []*rest.Resource{rest.NewResource("/health").WithEndpoint(rest.Get(controller.check))}
+}
+
+func (HealthController) check(context.Context, rest.IRequest) (rest.IResponse, error) {
+    return rest.OK(map[string]string{"status": "ok"}), nil
+}
+
+api := rest.Register(rest.Options().WithPrefix("/api").WithHandlers(rest.AccessLog(nil), rest.RequestId(nil), rest.Helmet(nil), rest.CORS(nil)).WithControllers(
+    rest.Controller("HealthController", nil, func(gioc.Injections) (rest.IController, error) {
+        return HealthController{}, nil
+    }),
+))
+// a global module provides rest.ProvideConfig(&rest.Config{Port: 8080});
+// RequestId puts each request's ID in its ctx, AccessLog times and logs it
+```
+
 ## Testing
 
 ```bash
@@ -682,6 +716,27 @@ github.com/0x626f/react
 │   ├── redis.streams.module.go  # StreamsServiceToken, StreamsServiceInjections, ResolveStreamsService
 │   ├── redis.streams.service.go  # StreamsService, NewStreamsService
 │   └── redis.streams.types.go  # IStreamsService, StreamsStart, StreamsConsumerConfig, StreamsMessage
+├── rest/
+│   ├── README.md  # REST guide
+│   ├── rest.accesslog.go  # AccessLog, AccessLogConfig, NewAccessLogConfig and its With methods
+│   ├── rest.config.go  # ProvideConfig, Config, DefaultShutdownTimeout, DefaultAbortTimeout
+│   ├── rest.cors.go  # CORS, CORSConfig, NewCORSConfig and its With methods
+│   ├── rest.errors.go  # ErrConfig, ErrRegistration, ErrRoute, ErrServer, ErrAbandoned, ErrPanic
+│   ├── rest.exception.go  # Exception, NewException, BadRequest, NotFound, …
+│   ├── rest.handler.go  # Handler, NewHandler
+│   ├── rest.helmet.go  # Helmet, HelmetConfig, NewHelmetConfig and its With methods
+│   ├── rest.module.go  # Register, Provider, Controller, Middleware, Interceptor, ResolveServer, the ShutdownHook provider
+│   ├── rest.options.go  # RegisterOptions, Options and its With methods
+│   ├── rest.pattern.go  # the resource path syntax and its compilation to fiber routes
+│   ├── rest.pipeline.go  # the request lifecycle and the default exception answer
+│   ├── rest.request.go  # the IRequest implementation, Body, Query, Params
+│   ├── rest.requestid.go  # RequestId, RequestIdConfig, NewRequestIdConfig and its With methods, DefaultRequestIdHeader, DefaultMaxRequestIdLength
+│   ├── rest.endpoint.go  # Operation, Endpoint, Get, Post, Put, Patch, Delete and its With methods
+│   ├── rest.resource.go  # Resource, NewResource, WithEndpoint and its With methods
+│   ├── rest.response.go  # Response, Respond, OK, Created, Accepted, NoContent
+│   ├── rest.server.go  # Server, ServerInjections, Route
+│   ├── rest.shutdown.go  # ShutdownHook, ResolveShutdownHook, Server.Shutdown, Server.Close
+│   └── rest.types.go  # ConfigToken, ServerToken, ShutdownHookToken, IController, IRequestHandler, the Method constants, IRequest, IResponse, IMiddleware, IGuard, …
 ├── rmq/
 │   ├── README.md  # RabbitMQ guide
 │   ├── rmq.config.go  # ProvideModuleConfig, ModuleConfig, Dial, …

@@ -1,0 +1,62 @@
+package rest
+
+// RegisterOptions describe the module Register builds. Create them with
+// Options and configure them with the With methods; each returns the options
+// for chaining. Register reads the options when it is called: changing them
+// afterwards does not change the module.
+type RegisterOptions struct {
+	prefix       string
+	controllers  []*Provider[IController]
+	middlewares  []*Provider[IMiddleware]
+	interceptors []*Provider[IInterceptor]
+	handlers     []*Handler
+}
+
+// Options returns empty RegisterOptions. Defaults: no prefix, so resources
+// are mounted at their own path; no controller, so every request answers 404;
+// no global middleware, interceptor or fiber handler. Guards and exception
+// filters are never global: each resource and endpoint lists its own.
+func Options() *RegisterOptions {
+	return &RegisterOptions{}
+}
+
+// WithPrefix mounts every resource under prefix, such as "/api/v1",
+// replacing any set before. A prefix starts with a slash and does not end
+// with one. The default is none.
+func (options *RegisterOptions) WithPrefix(prefix string) *RegisterOptions {
+	options.prefix = prefix
+	return options
+}
+
+// WithControllers appends controllers (see Controller), mounted in the order
+// given.
+func (options *RegisterOptions) WithControllers(providers ...*Provider[IController]) *RegisterOptions {
+	options.controllers = append(options.controllers, providers...)
+	return options
+}
+
+// WithMiddlewares appends global middlewares (see Middleware); they run for
+// every controller in the order given, before the resources' and endpoints'
+// own middlewares.
+func (options *RegisterOptions) WithMiddlewares(providers ...*Provider[IMiddleware]) *RegisterOptions {
+	options.middlewares = append(options.middlewares, providers...)
+	return options
+}
+
+// WithInterceptors appends global interceptors (see Interceptor); they wrap
+// every controller, the first outermost, around the resources' and endpoints'
+// own interceptors.
+func (options *RegisterOptions) WithInterceptors(providers ...*Provider[IInterceptor]) *RegisterOptions {
+	options.interceptors = append(options.interceptors, providers...)
+	return options
+}
+
+// WithHandlers appends handlers that run for every request before routing,
+// in the order given, each wrapping the ones after it: AccessLog, RequestId,
+// CORS, Helmet, or any fiber middleware through NewHandler. A handler sees
+// the request ID in its ctx only when it comes after RequestId. They are not
+// built by the container.
+func (options *RegisterOptions) WithHandlers(handlers ...*Handler) *RegisterOptions {
+	options.handlers = append(options.handlers, handlers...)
+	return options
+}

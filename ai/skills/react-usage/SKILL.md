@@ -1,6 +1,6 @@
 ---
 name: react-usage
-description: Use github.com/0x626f/react as a dependency in another Go service. Use when adding react to a project, composing a process from its gioc modules (application shell, config, observability, PostgreSQL, Redis, RabbitMQ, outbox, cipher, leases), writing services or repositories that are injected by its tokens, or debugging a react-based container that fails to build. It covers installation, module composition, configuration, base services, the runtime, optional infrastructure, and what to verify. It does not cover changing react itself; for that, follow the repository's AGENTS.md.
+description: Use github.com/0x626f/react as a dependency in another Go service. Use when adding react to a project, composing a process from its gioc modules (application shell, config, observability, PostgreSQL, Redis, RabbitMQ, REST, outbox, cipher, leases), writing services or repositories that are injected by its tokens, or debugging a react-based container that fails to build. It covers installation, module composition, configuration, base services, the runtime, optional infrastructure, and what to verify. It does not cover changing react itself; for that, follow the repository's AGENTS.md.
 ---
 
 # Using react in another project
@@ -442,6 +442,76 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
   idempotent by `Message.ID`. Wire `Service.Readiness().Consumers` into the
   readiness check, because a consumer whose queue is gone keeps the connection
   healthy.
+
+### REST
+
+- `rest.Register(rest.Options()…)` is the only entry point and a container
+  holds one: give every controller to one `WithControllers` (feature packages
+  export their `rest.Controller(token, injections, constructor)` providers) and
+  `Import` the modules their constructors resolve from. A global module
+  provides `rest.ProvideConfig(&rest.Config{…})`; the server also needs the
+  application module and `react.LoggerToken`.
+- Request IDs and the access log are opt-in handlers:
+  `WithHandlers(rest.AccessLog(nil), rest.RequestId(nil), …)`. `RequestId`
+  keeps a valid inbound `X-Request-Id` (`WithHeader` changes it) or generates
+  one, echoes it, and puts it in the request's `ctx` under
+  `observability.RequestIdCtxKey` (`WithContextKey` changes it): log with that
+  `ctx`, not `context.Background()`. `AccessLog` logs method, route pattern,
+  status, duration and request ID at `WithLevel` (default `author.INFO`).
+- `WithHandlers` takes `*rest.Handler`: mount CORS and security headers with
+  `WithHandlers(rest.Helmet(nil), rest.CORS(rest.NewCORSConfig().WithAllowOrigins(…)))`
+  and other fiber middleware with `rest.NewHandler(handler)`. An invalid
+  config fails composition with `rest.ErrRegistration`, not a panic.
+- A controller implements only `Resources() []*rest.Resource`. Each resource
+  is a path with endpoints, one per method, each a handler function (a method
+  value of the controller) of the signature `func(ctx, request)
+  (rest.IResponse, error)`:
+  `rest.NewResource("/users/{id:int}").WithEndpoint(rest.Get(controller.find)).WithEndpoint(rest.Delete(controller.remove))`.
+  `rest.Endpoint(rest.MethodPut, handler)` serves any method; there is no
+  routing inside a handler. Paths use `{id}`, `{id:int}`, `{year?}` and a last
+  `{*path}`, never fiber's `:id` or `*`. Route metadata (roles, cache hints)
+  goes in `Resource.WithValue`, read by guards and interceptors through
+  `request.Resource().Value(key)`. There are no decorators and no reflection.
+- A resource lists what applies to all of its endpoints, and an endpoint what
+  applies to its method alone (`rest.Delete(h).WithGuards(admin)`):
+  `WithMiddlewares`, `WithGuards`, `WithInterceptors`, `WithFilters` on both.
+  Resource's stages wrap the endpoint's; the endpoint's filters answer first.
+  Inject enhancers that need services into the controller's constructor.
+  Options carry only global middlewares and interceptors (`rest.Middleware`,
+  `rest.Interceptor`); there are no global guards or filters.
+- Return `*rest.Exception` (`rest.NotFound(msg)`, `rest.NewException(status,
+  msg)`) for client errors; any other error is a logged 500. Map domain errors
+  to responses with an `IExceptionFilter` (`Resource.WithFilters`, one shared
+  filter value) rather than in every handler.
+- Decode input with `rest.Body[T]`, `rest.Query[T]` and `rest.Params[T]`,
+  `T` a struct or a pointer to one; give `T` a `Validate() error` method and pass `rest.IPipe[T]` values to
+  normalize it. Their errors are already the right answer: return them as is.
+  A pipe rejects input with `rest.BadRequest(…)`; any other pipe error is a
+  logged 500, so pipes may do I/O without leaking its errors.
+- When paths overlap, the most specific wins (`/users/me` over
+  `/users/{id:int}` over `/users/{id}`); paths equal but for names,
+  constraints, `?` or letter case (fiber matches case-insensitively) conflict
+  with `rest.ErrRoute`. Constraint arguments are checked at composition
+  (`{id:min(1)}`, not `{id:min}`; a `regex` must compile), and so are nil
+  enhancers on a resource.
+- Response headers replace a handler's under the same name and repeat as
+  separate lines (`WithHeader("Set-Cookie", …)` twice); `Vary` adds to the
+  handlers' (CORS's `Origin`). A panic answers 500 keeping only the headers
+  the handlers set before the pipeline.
+- Controllers and enhancers are singletons serving concurrent requests. The
+  server binds during construction (a taken port fails composition with
+  `rest.ErrServer`). The module never drains it: inject
+  `rest.ResolveShutdownHook(values)` (`rest.ShutdownHookToken`) and call it
+  from a pre-shutdown hook so requests finish before infrastructure closes. It
+  refuses new requests, drains within `Config.ShutdownTimeout`, cancels the
+  rest and waits `Config.AbortTimeout`; `rest.ErrAbandoned` reports handlers
+  that ignored their context. Without it the server only closes, undrained,
+  with the application's resources, or with the application context when
+  shutdown hooks are disabled. Set `Config.RequestTimeout` to bound
+  handlers (503 on expiry) and honor `ctx` in them; a `SendStream` body keeps
+  its `ctx` until that deadline, so set it above the longest stream. `rest.ServerToken` resolves the `*rest.Server`
+  (`Address`, `Routes`, `Probe`); tests use `Config{Host: "127.0.0.1"}` (port 0)
+  and call `server.Address()`.
 
 ### Transactional outbox and inbox
 
