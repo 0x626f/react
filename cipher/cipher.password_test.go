@@ -288,6 +288,9 @@ func TestPasswordHasherRefusesAnUnbuiltHasher(t *testing.T) {
 			) {
 				t.Fatalf("Verify error = %v, want ErrInvalidPasswordOptions", err)
 			}
+			if test.hasher.NeedsRehash("garbage") {
+				t.Fatal("NeedsRehash = true, want false")
+			}
 		})
 	}
 }

@@ -208,8 +208,12 @@ func (hasher *PasswordHasher) usable(ctx context.Context) error {
 
 // NeedsRehash reports whether encoded should be replaced by a fresh Hash after
 // a successful Verify: it is bcrypt, unparsable, or differs from the
-// configured argon2id cost, salt or key length.
+// configured argon2id cost, salt or key length. A nil or zero PasswordHasher,
+// which cannot hash, reports false.
 func (hasher *PasswordHasher) NeedsRehash(encoded string) bool {
+	if hasher == nil || hasher.options.Time == 0 {
+		return false
+	}
 	parameters, err := parseArgon2(encoded)
 	return err != nil ||
 		parameters.time != hasher.options.Time ||
