@@ -315,6 +315,9 @@ type memoryStore struct {
 	observed []string
 	// owners lists the owner of every claim, oldest first.
 	owners []string
+	// settlers lists the owner of every accepted complete, release and fail,
+	// oldest first.
+	settlers []string
 }
 
 func newMemoryStore(now func() time.Time) *memoryStore {
@@ -480,8 +483,25 @@ func (store *memoryStore) settle(operation string, messageId MessageId, owner st
 		return err
 	}
 	change(record, store.now())
+	if operation != "renew" {
+		store.settlers = append(store.settlers, owner)
+	}
 	store.signalLocked()
 	return nil
+}
+
+// settledBy reports whether owner settled a record.
+func (store *memoryStore) settledBy(owner string) bool {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return slices.Contains(store.settlers, owner)
+}
+
+// claimOwner returns the owner of the index-th claim.
+func (store *memoryStore) claimOwner(index int) string {
+	store.mu.Lock()
+	defer store.mu.Unlock()
+	return store.owners[index]
 }
 
 func (store *memoryStore) Replay(_ context.Context, messageId MessageId) error {

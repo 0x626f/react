@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"slices"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -53,6 +54,9 @@ type testService struct {
 	onStop      func()
 	deadline    bool
 	value       int
+	// stopEnded and stopDeadline record the context of the last Stop.
+	stopEnded    error
+	stopDeadline bool
 }
 
 func (service *testService) Start(ctx context.Context) error {
@@ -62,6 +66,8 @@ func (service *testService) Start(ctx context.Context) error {
 }
 
 func (service *testService) Stop(ctx context.Context) error {
+	service.stopEnded = ctx.Err()
+	_, service.stopDeadline = ctx.Deadline()
 	if service.onStop != nil {
 		service.onStop()
 	}
@@ -291,6 +297,18 @@ func TestStopFailureKeepsTheRestRunning(t *testing.T) {
 	}
 	f.expect("stop A")
 	f.status(map[gioc.Token]DynamicServiceStatus{"A": Failed, "B": Running, "C": Running})
+}
+
+func TestShutdownStopsEveryServiceDependentsFirstAndGoesOnAfterAFailure(t *testing.T) {
+	f := newFixture(t)
+	f.graph()
+	f.register("D")
+	f.services["A"].stopError = errors.New("stuck")
+	if err := f.runtime.shutdown(t.Context()); err == nil || !strings.Contains(err.Error(), "stuck") {
+		t.Fatalf("shutdown = %v, want the failure of A", err)
+	}
+	f.expect("stop A", "stop B", "stop C")
+	f.status(map[gioc.Token]DynamicServiceStatus{"A": Failed, "B": Stopped, "C": Stopped, "D": Stopped})
 }
 
 func TestUnknownKeysAreReported(t *testing.T) {

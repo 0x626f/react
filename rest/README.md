@@ -15,12 +15,12 @@ on fiber v3.
 | path | `rest.NewResource("/users/{id}")`: literal segments, `{id}`, `{id:int}`, `{year?}`, `{*path}` |
 | endpoint | `Resource.WithEndpoint(rest.Get(controller.find))`; the handler is any `func(ctx, request) (rest.IResponse, error)` |
 | middleware | `IMiddleware`: `Resource.WithMiddlewares` or `Operation.WithMiddlewares`, or global `WithMiddlewares(rest.Middleware(…))` |
-| guard | `IGuard`: `Resource.WithGuards` or `Operation.WithGuards` |
+| guard | `IGuard`: `Resource.WithGuards` or `Operation.WithGuards`, or global `WithGuards(rest.Guard(…))` |
 | interceptor | `IInterceptor`: `Resource.WithInterceptors` or `Operation.WithInterceptors`, or global `WithInterceptors(rest.Interceptor(…))` |
 | input | `rest.Body`, `rest.Query`, `rest.Params`, with `IPipe[T]` and `IValidator` |
 | exception filter | `IExceptionFilter`: `Resource.WithFilters` or `Operation.WithFilters` |
 | client error | `*rest.Exception`: `rest.NotFound(message)`, `rest.NewException(status, message)` |
-| route metadata | `Resource.WithValue(key, value)`, read as `request.Resource().Value(key)` |
+| route metadata | `Resource.WithValue(key, value)` and `Operation.WithValue(key, value)`, read as `request.Resource().Value(key)` and `request.Operation().Value(key)` |
 | global prefix | `Options().WithPrefix("/api")` |
 
 ## Write a controller
@@ -417,9 +417,34 @@ root := gioc.NewModule("ShopModule").
 `configModule` provides the server's `*rest.Config` with
 `rest.ProvideConfig(config)`. The server also needs the application module
 and `react.LoggerToken`. The options carry only what applies to every
-controller: global middlewares and interceptors (and raw fiber handlers).
-Guards and exception filters are never global; each resource or endpoint
+controller: global middlewares, guards and interceptors (and raw fiber
+handlers). Exception filters are never global; each resource or endpoint
 lists its own.
+
+A global guard (`WithGuards(rest.Guard(token, injections, constructor))`)
+runs for every endpoint, before the resource's and the endpoint's guards, so
+a controller added without guards is not public by mistake. Endpoints it must
+let through carry a mark it reads:
+
+```go
+type Public struct{}
+
+func NewAuthenticated(values gioc.Injections) (rest.IGuard, error) {
+	return rest.GuardFunc(func(_ context.Context, request rest.IRequest) (bool, error) {
+		if request.Operation().Value(Public{}) == true || request.Resource().Value(Public{}) == true {
+			return true, nil
+		}
+		if request.Value(PrincipalKey{}) == nil {
+			return false, rest.Unauthorized("")
+		}
+		return true, nil
+	}), nil
+}
+
+rest.NewResource("/articles").
+	WithEndpoint(rest.Get(controller.list).WithValue(Public{}, true)). // public
+	WithEndpoint(rest.Post(controller.create))                       // signed in
+```
 The constructors of controllers and global enhancers resolve from the modules
 the result imports; their tokens are private to the module, and may not be
 one the module provides or the server injects (`ErrRegistration`). A container holds one REST module: a feature package exports its
@@ -433,7 +458,7 @@ as a duplicate `RestModule` (`gioc.ErrDuplicateModule`). The module exports
 ```text
 handlers (WithHandlers)                every request, before routing
 middlewares: global, the resource's, the endpoint's
-guards: the resource's, the endpoint's   false → 403; an error → filters
+guards: global, the resource's, the endpoint's   false → 403; an error → filters
 interceptors: global around the resource's around the endpoint's
 the endpoint's handler
 on error: the endpoint's filters, then the resource's, each in order, then the default answer
@@ -442,8 +467,9 @@ on error: the endpoint's filters, then the resource's, each in order, then the d
 - **Middlewares** wrap everything after them: they can set request values
   (`request.SetValue`), answer without calling `next`, or change the response.
   A middleware for some routes only is listed by those resources or endpoints.
-- **Guards** see `request.Resource()`, so they read what the path requires
-  (`Resource().Value(RolesKey{})`) and what a middleware set
+- **Guards** see `request.Resource()` and `request.Operation()`, so they read
+  what the path or the endpoint requires (`Resource().Value(RolesKey{})`, a
+  public mark) and what a middleware set
   (`request.Value(PrincipalKey{})`). Return `rest.Unauthorized(...)` as the
   error for 401; `false` is 403.
 - **Interceptors** wrap the handler: the first registered is the
@@ -457,10 +483,12 @@ on error: the endpoint's filters, then the resource's, each in order, then the d
   that carries a cause (`WithCause`), never sending the cause. `NewException`
   turns a status outside 100–599, such as an unset 0, into 500. Any other error,
   a nil `*Exception` among them,
-  or a panic anywhere (`ErrPanic`: the pipeline, a handler, a filter, the
-  response's encoding), is a 500 with a generic message; the process keeps
-  running; the error is logged with the route pattern and the request ID
-  (with `RequestId` mounted), never the path. A panic's answer drops what the
+  or a panic anywhere (a `*rest.PanicError` wrapping `ErrPanic`: the
+  pipeline, a handler, a filter, the response's encoding), is a 500 with a
+  generic message; the process keeps running; the error is logged with the
+  route pattern and the request ID (with `RequestId` mounted), never the
+  path, and a panic with the stack of the panicking goroutine, which never
+  reaches the client (`PanicError.Error` holds the panic's value only). A panic's answer drops what the
   panicking code wrote and keeps the headers the handlers set before the
   pipeline (CORS, Helmet, the request ID); after a panic in a handler before
   the pipeline, only the request ID header.
@@ -494,10 +522,29 @@ on error: the endpoint's filters, then the resource's, each in order, then the d
 
 ## Server
 
-`Config` (`REST_*` environment variables, or JSON, YAML, TOML) holds `host`,
-`port` (0 lets the system choose), `bodyLimit`, the read, write and idle
-timeouts, `requestTimeout`, `shutdownTimeout` (default 10s), `abortTimeout`
-(default 5s) and `certFile`/`keyFile` for TLS 1.2 or later. The server binds
+`Config` (`REST_*` environment variables, or JSON, YAML, TOML) holds:
+
+| Field | Default | Meaning |
+| --- | --- | --- |
+| `host`, `port` | every interface, 0 | the address; port 0 lets the system choose |
+| `bodyLimit` | fiber's 4 MiB | the largest request body |
+| `readTimeout` | 30s (`DefaultReadTimeout`) | reading a request, first byte to end of body: a client that sends part of a request (slowloris) is disconnected |
+| `writeTimeout` | none | writing a response, a streamed body included; set it only when no endpoint streams |
+| `idleTimeout` | 120s (`DefaultIdleTimeout`) | waiting for the next request on a keep-alive connection |
+| `readBufferSize`, `writeBufferSize` | fiber's 8 KiB | per-connection buffers; the read buffer bounds the request line and headers (431 beyond) |
+| `concurrency` | fiber's 262144 | connections served at once |
+| `trustProxy`, `trustedProxies`, `proxyHeader` | off | trust `proxyHeader` (`X-Forwarded-For`) and the forwarded scheme and host from the listed proxy addresses or CIDR ranges (`10.0.0.0/8`, `127.0.0.1`; comma-separated in `REST_TRUSTED_PROXIES`) |
+| `requestTimeout` | none | each request's context |
+| `shutdownTimeout` | 10s | the drain |
+| `abortTimeout` | 5s | the wait after a stop ended the requests' context |
+| `certFile`, `keyFile` | none | TLS 1.2 or later |
+
+A negative `readTimeout` or `idleTimeout` (`-1s`) disables it; a negative
+`idleTimeout` falls back to the read timeout, so a keep-alive connection
+waits without bound only when both are negative. Without the
+timeouts, a slow client holds a connection forever and a drain cannot close
+keep-alive connections. `trustedProxies` and `proxyHeader` need `trustProxy`,
+and every proxy must parse (`ErrConfig`). The server binds
 when the container constructs it, so a taken port fails composition with
 `ErrServer`. `Server.Address`, `Server.Routes` and `Server.Probe`
 (`react.IHealthChecker`, failing from the moment a stop begins) describe the
@@ -506,7 +553,7 @@ running server.
 `requestTimeout` bounds each request's context, the one the pipeline passes
 and `request.Native().Context()` alike (zero: unbounded). A request
 that fails because its context ended answers 503 `Request timed out`, without
-an error log. fiber's read and write timeouts bound the socket I/O, not the
+an error log. The read and write timeouts bound the socket I/O, not the
 handler. A streamed body (`request.Native().SendStream`, as in the avatar
 example) is read after the handler returns, so its request keeps its context
 until the deadline rather than losing it on return: a stream that reads from
@@ -584,51 +631,40 @@ carry the ID.
 
 ### Shutdown
 
-The module exports a `rest.ShutdownHook` (`func() error`) under
-`rest.ShutdownHookToken`, and **never calls it**: the consumer decides when the
-server drains. Calling it:
+The module drains the server from a **pre-shutdown hook** of the application
+lifecycle, so requests finish before the resources they use close, and
+closes it from a shutdown hook as a backstop. `Server.Drain()`, the drain the
+module runs:
 
 1. refuses new requests: the listener and idle connections close, and a
    request that still arrives on an open connection answers 503 `Server is
    shutting down` with `Connection: close`;
 2. waits up to `shutdownTimeout` for the pending requests: every request the
    server took before the stop, wherever it is (a global handler, the
-   pipeline, the response's or the error answer's writing); one that reaches
-   its `requestTimeout` meanwhile answers 503 `Request timed out`;
+   pipeline, the response's or the error answer's writing, a streamed body
+   fasthttp still writes); one that reaches its `requestTimeout` meanwhile
+   answers 503 `Request timed out`;
 3. if some are still running, ends their context (they answer 503) and waits
-   up to `abortTimeout` for them to return;
+   up to `abortTimeout` for them to return and for streamed bodies to be
+   written;
 4. returns nil after a full drain; an error wrapping
    `context.DeadlineExceeded` when the drain was cut short; and `ErrAbandoned`,
    also logged, when requests outlived the abort wait. Go cannot stop a
    handler that ignores its context.
 
-Later calls return the first call's result. Don't call it from a request (an
-admin drain endpoint) and wait for it there: the drain waits for that request
-too, runs out both timeouts and reports `ErrAbandoned`; start it in a
-goroutine and answer at once. To drain before the
-infrastructure closes, call it from a pre-shutdown hook:
-
-```go
-func NewHttpDrain(values gioc.Injections) (*HttpDrain, error) {
-	hook := rest.ResolveShutdownHook(values)
-	logger := gioc.MustResolve[react.ILogger](react.LoggerToken, values)
-	gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, values).AddPreShutdownHook(func() {
-		if err := hook(); err != nil {
-			logger.Error("REST drain: %s", err)
-		}
-	})
-	return &HttpDrain{}, nil
-}
-```
-
-When the hook was not called, the server closes with the application's
-resources (`Server.Close`): no drain, the running requests' context ends at
-once and the abort wait applies. That runs in the resource-close stage, after
-infrastructure registered before the server may have closed. When the
-application runs no shutdown hooks (`application.Options().WithShutdownHooks(false)`),
-neither the hook nor that close runs: the server closes the same way, without
-a drain, when the application context ends. `Server.Shutdown(ctx)`
-is the same stop as the hook with a drain bounded by `ctx`.
+The server stops once: a later `Drain`, `Shutdown` or `Close`, the module's
+hooks included, returns the first stop's result, so draining earlier from a
+pre-shutdown hook of your own (`rest.ResolveServer(values).Drain()`) is safe.
+Within the pre-shutdown group the lifecycle runs hooks in reverse
+registration order, so a pre-shutdown hook registered after the server was
+built runs before its drain. Don't call `Drain` from a request (an admin
+drain endpoint) and wait for it there: the drain waits for that request too,
+runs out both timeouts and reports `ErrAbandoned`; start it in a goroutine
+and answer at once. `Server.Shutdown(ctx)` is the same stop with the drain
+bounded by `ctx`; `Server.Close()` skips the drain. When the application runs
+no shutdown hooks (`application.Options().WithShutdownHooks(false)`), neither
+hook runs: the server closes without a drain when the application context
+ends.
 
 ## Errors
 
@@ -639,7 +675,7 @@ is the same stop as the hook with a drain bounded by `ctx`.
 | `ErrConfig` | a nil or invalid `*Config` (a `*react.FieldError`) |
 | `ErrServer` | the address cannot be bound; `Probe` once the server stops |
 | `ErrAbandoned` | requests kept running after a stop ended their context and `abortTimeout` ran out |
-| `ErrPanic` | wraps a recovered panic: from the pipeline, a handler, a filter or the response's encoding |
+| `ErrPanic` | wrapped by the `*PanicError` (value and stack) of a recovered panic: from the pipeline, a handler, a filter or the response's encoding |
 
 Composition reports every registration problem at once, joined.
 
@@ -658,22 +694,22 @@ Composition reports every registration problem at once, joined.
 rest/
 ├── README.md          # REST guide
 ├── rest.accesslog.go  # AccessLog, AccessLogConfig, NewAccessLogConfig and its With methods
-├── rest.config.go     # ProvideConfig, Config, DefaultShutdownTimeout, DefaultAbortTimeout
+├── rest.config.go     # ProvideConfig, Config, DefaultReadTimeout, DefaultIdleTimeout, DefaultShutdownTimeout, DefaultAbortTimeout
 ├── rest.cors.go       # CORS, CORSConfig, NewCORSConfig and its With methods
 ├── rest.errors.go     # ErrConfig, ErrRegistration, ErrRoute, ErrServer, ErrAbandoned, ErrPanic
 ├── rest.exception.go  # Exception, NewException, BadRequest, NotFound, …
 ├── rest.handler.go    # Handler, NewHandler
 ├── rest.helmet.go     # Helmet, HelmetConfig, NewHelmetConfig and its With methods
-├── rest.module.go     # Register, Provider, Controller, Middleware, Interceptor, ResolveServer, the ShutdownHook provider
+├── rest.module.go     # Register, Provider, Controller, Middleware, Guard, Interceptor, ResolveServer
 ├── rest.options.go    # RegisterOptions, Options and its With methods
 ├── rest.pattern.go    # the resource path syntax and its compilation to fiber routes
-├── rest.pipeline.go   # the request lifecycle and the default exception answer
+├── rest.pipeline.go   # the request lifecycle, its pooled per-request state, PanicError and the default exception answer
 ├── rest.request.go    # the IRequest implementation, Body, Query, Params
 ├── rest.requestid.go  # RequestId, RequestIdConfig, NewRequestIdConfig and its With methods, DefaultRequestIdHeader, DefaultMaxRequestIdLength
 ├── rest.endpoint.go   # Operation, Endpoint, Get, Post, Put, Patch, Delete and its With methods
 ├── rest.resource.go   # Resource, NewResource, WithEndpoint and its With methods
 ├── rest.response.go   # Response, Respond, OK, Created, Accepted, NoContent
 ├── rest.server.go     # Server, ServerInjections, Route
-├── rest.shutdown.go   # ShutdownHook, ResolveShutdownHook, Server.Shutdown, Server.Close
-└── rest.types.go      # ConfigToken, ServerToken, ShutdownHookToken, IController, IRequestHandler, the Method constants, IRequest, IResponse, IMiddleware, IGuard, IInterceptor, IExceptionFilter, IPipe, IValidator, Next, *Func adapters
+├── rest.shutdown.go   # Server.Drain, Server.Shutdown, Server.Close, the request count and streamed bodies
+└── rest.types.go      # ConfigToken, ServerToken, IController, IRequestHandler, the Method constants, IRequest, IResponse, IMiddleware, IGuard, IInterceptor, IExceptionFilter, IPipe, IValidator, Next, *Func adapters
 ```

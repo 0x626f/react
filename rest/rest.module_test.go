@@ -142,11 +142,12 @@ func TestRegisterRejectsInvalidRegistrations(t *testing.T) {
 	}{
 		{"empty token", Options().WithControllers(static("", MethodGet, NewResource("/a"), answer)), localConfig(), ErrRegistration},
 		{"server token", Options().WithControllers(static(ServerToken, MethodGet, NewResource("/a"), answer)), localConfig(), ErrRegistration},
-		{"shutdown hook token", Options().WithControllers(static(ShutdownHookToken, MethodGet, NewResource("/a"), answer)), localConfig(), ErrRegistration},
 		{"config token", Options().WithControllers(static(ConfigToken, MethodGet, NewResource("/a"), answer)), localConfig(), ErrRegistration},
 		{"injected logger token", Options().WithMiddlewares(Middleware(react.LoggerToken, nil, func(gioc.Injections) (IMiddleware, error) { return nil, nil })), localConfig(), ErrRegistration},
 		{"nil constructor", Options().WithMiddlewares(Middleware("Middleware", nil, nil)), localConfig(), ErrRegistration},
 		{"nil provider", Options().WithInterceptors(nil), localConfig(), ErrRegistration},
+		{"nil guard provider", Options().WithGuards(nil), localConfig(), ErrRegistration},
+		{"nil guard constructor result", Options().WithGuards(Guard("Guard", nil, value[IGuard](nil))), localConfig(), ErrRegistration},
 		{"empty injection", Options().WithInterceptors(Interceptor("Interceptor", []gioc.Token{""}, value[IInterceptor](InterceptorFunc(nil)))), localConfig(), ErrRegistration},
 		{"duplicate token", Options().WithControllers(static("Same", MethodGet, NewResource("/a"), answer), static("Same", MethodGet, NewResource("/b"), answer)), localConfig(), ErrRegistration},
 		{"prefix without slash", Options().WithPrefix("api"), localConfig(), ErrRegistration},

@@ -9,26 +9,61 @@ import (
 	"testing"
 )
 
-// TestAES256GCMOpensVersion1Ciphertext pins the wire format: version byte,
-// nonce, then the AES-256-GCM sealed payload. The vector was produced with the
-// standard library alone, independently of this package.
-func TestAES256GCMOpensVersion1Ciphertext(t *testing.T) {
-	sealed, err := hex.DecodeString(
-		"01a0a1a2a3a4a5a6a7a8a9aaab9179104120bf2fcc0706f5b67330d75216e6109c96d21b58a858736e47",
-	)
-	if err != nil {
-		t.Fatal(err)
+// TestAEADAlgorithmsOpenUnkeyedGoldenCiphertexts pins the unkeyed wire format:
+// version byte, nonce, then the sealed payload.
+func TestAEADAlgorithmsOpenUnkeyedGoldenCiphertexts(t *testing.T) {
+	for _, test := range testAEADGoldens {
+		t.Run(test.name, func(t *testing.T) {
+			sealed, err := hex.DecodeString(test.unkeyed)
+			if err != nil {
+				t.Fatal(err)
+			}
+			key := testGoldenKey(test.algorithm.KeySize())
+			plaintext, err := test.algorithm.Decrypt(t.Context(), key, sealed, []byte("aad"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if string(plaintext) != "wallet-secret" {
+				t.Fatalf("plaintext = %q, want wallet-secret", plaintext)
+			}
+		})
 	}
-	key := make([]byte, 32)
-	for index := range key {
-		key[index] = byte(index)
-	}
-	plaintext, err := AES256GCM{}.Decrypt(t.Context(), key, sealed, []byte("aad"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if string(plaintext) != "wallet-secret" {
-		t.Fatalf("plaintext = %q, want wallet-secret", plaintext)
+}
+
+// TestAEADAlgorithmsWriteTheUnkeyedFormat pins the bytes Encrypt writes: its
+// output must equal the version byte, the nonce it chose and the standard
+// library's seal of the plaintext under that nonce, with no extra associated
+// data.
+func TestAEADAlgorithmsWriteTheUnkeyedFormat(t *testing.T) {
+	for _, test := range []struct {
+		name string
+		spec aeadSpec
+	}{
+		{"AES256GCM", aes256GCMSpec},
+		{"AES128GCM", aes128GCMSpec},
+		{"ChaCha20Poly1305", chaCha20Poly1305Spec},
+		{"XChaCha20Poly1305", xChaCha20Poly1305Spec},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			key := testGoldenKey(test.spec.keySize)
+			sealed, err := test.spec.encrypt(t.Context(), key, []byte("wallet-secret"), [][]byte{[]byte("aad")})
+			if err != nil {
+				t.Fatal(err)
+			}
+			aead, err := test.spec.new(key)
+			if err != nil {
+				t.Fatal(err)
+			}
+			nonce := sealed[1 : 1+aead.NonceSize()]
+			want := slices.Concat(
+				[]byte{test.spec.version},
+				nonce,
+				aead.Seal(nil, nonce, []byte("wallet-secret"), []byte("aad")),
+			)
+			if !bytes.Equal(sealed, want) {
+				t.Fatalf("ciphertext = %x, want %x", sealed, want)
+			}
+		})
 	}
 }
 

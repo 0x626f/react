@@ -27,9 +27,6 @@ const (
 	ConfigToken gioc.Token = "RestConfig"
 	// ServerToken resolves the listening *Server. The module exports it.
 	ServerToken gioc.Token = "RestServer"
-	// ShutdownHookToken resolves the server's ShutdownHook, which drains it.
-	// The module exports it and never calls it.
-	ShutdownHookToken gioc.Token = "RestShutdownHook"
 )
 
 // IController groups the resources of a feature and is where their handlers
@@ -72,6 +69,10 @@ type IRequest interface {
 	// Resources returned, for the values a guard reads; nil when no route
 	// matched (a fiber-level error).
 	Resource() *Resource
+	// Operation is the matched endpoint of the resource, for the values a
+	// guard reads; nil when no route matched. fiber answers a HEAD request
+	// without a HEAD endpoint through the GET endpoint.
+	Operation() *Operation
 	// Param is the path parameter name ({name}, or {*name} for the rest of the
 	// path), empty when absent.
 	Param(name string) string
@@ -115,10 +116,13 @@ type IMiddleware interface {
 	Use(ctx context.Context, request IRequest, next Next) (IResponse, error)
 }
 
-// IGuard decides whether the handler runs. A resource and an endpoint list
-// their guards (Resource.WithGuards, Operation.WithGuards); the resource's
-// run first, after the middlewares and before the interceptors, and they can
-// read the resource's values (the roles a route needs). False rejects the request with
+// IGuard decides whether the handler runs. The module lists global guards
+// (RegisterOptions.WithGuards), and a resource and an endpoint their own
+// (Resource.WithGuards, Operation.WithGuards); the global ones run first,
+// then the resource's, then the endpoint's, after the middlewares and before
+// the interceptors. They can read the values of the resource and of the
+// endpoint (the roles a route needs, or a mark that it is public, which a
+// global authentication guard lets through). False rejects the request with
 // 403 Forbidden; an error goes to the exception filters, so a guard answers
 // 401 by returning Unauthorized.
 type IGuard interface {

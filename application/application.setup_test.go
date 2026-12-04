@@ -175,7 +175,9 @@ func TestRegisterDerivesTheContextFromTheParentAndHonorsTheHooksSwitch(t *testin
 	}
 	ran := false
 	lifecycle.AddHook(func() { ran = true })
-	lifecycle.Shutdown()
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 	if ran {
 		t.Fatal("a hook ran with hooks disabled")
 	}

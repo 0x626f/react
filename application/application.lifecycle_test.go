@@ -3,10 +3,12 @@ package application
 import (
 	"context"
 	"errors"
-	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -21,24 +23,35 @@ func lifecycleOf(t *testing.T, options *RegisterOptions) react.ILifecycle {
 	return lifecycle
 }
 
-func TestShutdownRunsPreShutdownThenShutdownHooksOnce(t *testing.T) {
+func TestShutdownRunsEachTierNewestFirstOnce(t *testing.T) {
 	lifecycle := lifecycleOf(t, Options().WithName("orders"))
 	var order []string
-	lifecycle.AddHook(func() { order = append(order, "close") })
-	lifecycle.AddPreShutdownHook(func() { order = append(order, "drain") })
-	lifecycle.Shutdown()
-	lifecycle.Shutdown()
-	if strings.Join(order, ",") != "drain,close" {
-		t.Fatalf("hooks ran %v, want [drain close] once", order)
+	// Infrastructure registers first, the services built on it later.
+	lifecycle.AddHook(func() { order = append(order, "close database") })
+	lifecycle.AddHook(func() { order = append(order, "close server") })
+	lifecycle.AddPreShutdownHook(func() { order = append(order, "drain consumer") })
+	lifecycle.AddPreShutdownHook(func() { order = append(order, "stop services") })
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"stop services", "drain consumer", "close server", "close database"}
+	if !slices.Equal(order, want) {
+		t.Fatalf("hooks ran %v, want %v once", order, want)
 	}
 }
 
 func TestShutdownRunsEveryHookAndEndsTheContextWhenOneHookPanics(t *testing.T) {
 	lifecycle := lifecycleOf(t, Options().WithName("orders"))
 	ran := false
-	lifecycle.AddHook(func() { panic("boom") })
 	lifecycle.AddHook(func() { ran = true })
-	expectPanic(t, "boom", lifecycle.Shutdown)
+	lifecycle.AddHook(func() { panic("boom") })
+	err := lifecycle.Shutdown()
+	if err == nil || !strings.Contains(err.Error(), "boom") {
+		t.Fatalf("shutdown = %v, want the panic", err)
+	}
 	if !ran {
 		t.Fatal("a hook after the panicking one was skipped")
 	}
@@ -47,18 +60,112 @@ func TestShutdownRunsEveryHookAndEndsTheContextWhenOneHookPanics(t *testing.T) {
 	if ctx.Err() == nil {
 		t.Fatal("the application context stayed open")
 	}
-	expectPanic(t, "boom", lifecycle.Shutdown) // a later call reports the same failure
+	if again := lifecycle.Shutdown(); again == nil || again.Error() != err.Error() {
+		t.Fatalf("a later shutdown = %v, want %v", again, err)
+	}
 }
 
-// expectPanic fails the test unless call panics with an error containing text.
-func expectPanic(t *testing.T, text string, call func()) {
-	t.Helper()
-	defer func() {
-		if recovered := recover(); recovered == nil || !strings.Contains(fmt.Sprint(recovered), text) {
-			t.Fatalf("recovered %v, want a panic containing %q", recovered, text)
+// blockingResource closes once release is closed.
+type blockingResource struct{ release chan struct{} }
+
+func (resource *blockingResource) Close() { <-resource.release }
+
+// quickResource records its close.
+type quickResource struct{ closed bool }
+
+func (resource *quickResource) Close() { resource.closed = true }
+
+func TestShutdownStopsWaitingAtTheTimeoutAndNamesTheHooksThatDidNotFinish(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownTimeout(time.Second))
+		database := &quickResource{}
+		server := &blockingResource{release: make(chan struct{})}
+		lifecycle.AddHook(database.Close)
+		lifecycle.AddHook(server.Close)
+		started := time.Now()
+		err := lifecycle.Shutdown()
+		if waited := time.Since(started); waited != time.Second {
+			t.Fatalf("shutdown waited %v, want 1s", waited)
 		}
-	}()
-	call()
+		if !errors.Is(err, ErrShutdownTimeout) || !strings.Contains(err.Error(), "(*blockingResource).Close") || !strings.Contains(err.Error(), "(*quickResource).Close") {
+			t.Fatalf("shutdown = %v, want ErrShutdownTimeout naming both hooks", err)
+		}
+		ctx, cancel := lifecycle.DeriveContext()
+		defer cancel()
+		if ctx.Err() == nil {
+			t.Fatal("the application context stayed open")
+		}
+		close(server.release)
+		synctest.Wait()
+		if database.closed {
+			t.Fatal("a hook started after the shutdown gave up")
+		}
+	})
+}
+
+func TestShutdownTimeoutDefaultsAndRejectsANegativeValue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifecycle := lifecycleOf(t, Options().WithName("orders"))
+		server := &blockingResource{release: make(chan struct{})}
+		lifecycle.AddHook(server.Close)
+		started := time.Now()
+		if err := lifecycle.Shutdown(); !errors.Is(err, ErrShutdownTimeout) || time.Since(started) != DefaultShutdownTimeout {
+			t.Fatalf("shutdown = %v after %v, want ErrShutdownTimeout after %v", err, time.Since(started), DefaultShutdownTimeout)
+		}
+		close(server.release)
+	})
+	for _, token := range []gioc.Token{react.ApplicationLifecycleToken, react.ApplicationNameToken} {
+		if _, err := resolve[any](t, token, Register(Options().WithName("orders").WithShutdownTimeout(-time.Second))); !errors.Is(err, ErrBootstrap) {
+			t.Fatalf("%s with a negative timeout = %v, want ErrBootstrap", token, err)
+		}
+	}
+}
+
+func TestTheCloseHooksRunAfterThePreShutdownHooksOverrunTheirPart(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifecycle := lifecycleOf(t, Options().WithName("orders"))
+		lease := &quickResource{}
+		consumer := &blockingResource{release: make(chan struct{})}
+		lifecycle.AddHook(lease.Close)
+		lifecycle.AddPreShutdownHook(consumer.Close)
+		started := time.Now()
+		err := lifecycle.Shutdown()
+		if waited, want := time.Since(started), DefaultShutdownTimeout-DefaultShutdownTimeout/5; waited != want {
+			t.Fatalf("shutdown waited %v, want %v", waited, want)
+		}
+		if !errors.Is(err, ErrShutdownTimeout) || !strings.Contains(err.Error(), "(*blockingResource).Close") || strings.Contains(err.Error(), "(*quickResource).Close") {
+			t.Fatalf("shutdown = %v, want ErrShutdownTimeout naming only the pre-shutdown hook", err)
+		}
+		if !lease.closed {
+			t.Fatal("the close hook did not run after the pre-shutdown hook overran")
+		}
+		close(consumer.release)
+	})
+}
+
+func TestWithCloseTimeoutKeepsItsPartForTheCloseHooks(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownTimeout(10*time.Second).WithCloseTimeout(4*time.Second))
+		consumer := &blockingResource{release: make(chan struct{})}
+		server := &blockingResource{release: make(chan struct{})}
+		lifecycle.AddHook(server.Close)
+		lifecycle.AddPreShutdownHook(consumer.Close)
+		started := time.Now()
+		if err := lifecycle.Shutdown(); !errors.Is(err, ErrShutdownTimeout) || time.Since(started) != 10*time.Second {
+			t.Fatalf("shutdown = %v after %v, want ErrShutdownTimeout after 10s", err, time.Since(started))
+		}
+		close(consumer.release)
+		close(server.release)
+	})
+	for _, options := range []*RegisterOptions{
+		Options().WithName("orders").WithCloseTimeout(-time.Second),
+		Options().WithName("orders").WithCloseTimeout(DefaultShutdownTimeout),
+		Options().WithName("orders").WithShutdownTimeout(time.Second).WithCloseTimeout(2 * time.Second),
+	} {
+		if _, err := resolve[any](t, react.ApplicationLifecycleToken, Register(options)); !errors.Is(err, ErrBootstrap) {
+			t.Fatalf("close timeout %v of %v = %v, want ErrBootstrap", options.closeTimeout, options.shutdownTimeout, err)
+		}
+	}
 }
 
 func TestAConcurrentShutdownWaitsForTheHooks(t *testing.T) {
@@ -71,11 +178,11 @@ func TestAConcurrentShutdownWaitsForTheHooks(t *testing.T) {
 		closed = true
 	})
 	var group sync.WaitGroup
-	group.Go(lifecycle.Shutdown)
+	group.Go(func() { _ = lifecycle.Shutdown() })
 	<-entered
 	returned := make(chan bool, 1)
 	group.Go(func() {
-		lifecycle.Shutdown()
+		_ = lifecycle.Shutdown()
 		returned <- closed
 	})
 	// The second call is waiting, or has not called Shutdown yet; either way it
@@ -89,7 +196,9 @@ func TestAConcurrentShutdownWaitsForTheHooks(t *testing.T) {
 
 func TestAHookAddedAfterShutdownRunsAtOnce(t *testing.T) {
 	lifecycle := lifecycleOf(t, Options().WithName("orders"))
-	lifecycle.Shutdown()
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 	ran := 0
 	lifecycle.AddHook(func() { ran++ })
 	lifecycle.AddPreShutdownHook(func() { ran++ })
@@ -100,7 +209,9 @@ func TestAHookAddedAfterShutdownRunsAtOnce(t *testing.T) {
 
 func TestAPanickingHookAddedAfterShutdownIsRecovered(t *testing.T) {
 	lifecycle := lifecycleOf(t, Options().WithName("orders"))
-	lifecycle.Shutdown()
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle.AddHook(func() { panic("late boom") })
 	ran := false
 	lifecycle.AddPreShutdownHook(func() { ran = true })
@@ -113,7 +224,9 @@ func TestDisabledShutdownHooksNeverRunButTheContextEnds(t *testing.T) {
 	lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownHooks(false))
 	ran := false
 	lifecycle.AddHook(func() { ran = true })
-	lifecycle.Shutdown()
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 	lifecycle.AddHook(func() { ran = true })
 	if ran {
 		t.Fatal("a hook ran with hooks disabled")
@@ -204,4 +317,26 @@ func TestSetupFailureBeforeTheLifecycleExistsReleasesNothingAndReturnsTheError(t
 	if _, err := Setup(gioc.NewModule("Root").Global().Import(failing, Register(Options().WithName("orders")))); !errors.Is(err, errConstruction) {
 		t.Fatalf("setup = %v", err)
 	}
+}
+
+func TestRunReturnsAtTheShutdownTimeoutWhileAHookHangs(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		server := &blockingResource{release: make(chan struct{})}
+		hanging := gioc.NewModule("Hanging").Global().Provide(
+			gioc.FactoryProvider("Hanging", gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (int, error) {
+				ResolveLifecycle(values).AddHook(server.Close)
+				return 1, nil
+			}), true),
+		)
+		options := Options().WithName("orders").WithContext(cancelled(t)).WithShutdownTimeout(5 * time.Second)
+		process, err := Setup(gioc.NewModule("Root").Global().Import(Register(options), hanging))
+		if err != nil {
+			t.Fatal(err)
+		}
+		started := time.Now()
+		if err = process.Run(); !errors.Is(err, ErrShutdownTimeout) || time.Since(started) != 5*time.Second {
+			t.Fatalf("run = %v after %v, want ErrShutdownTimeout after 5s", err, time.Since(started))
+		}
+		close(server.release)
+	})
 }

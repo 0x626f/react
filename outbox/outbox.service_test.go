@@ -7,6 +7,7 @@ import (
 	"os/signal"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"testing/synctest"
@@ -51,7 +52,10 @@ func TestOutboxService(t *testing.T) {
 		{"stop lets deliveries finish, then releases the rest unchanged", testStop},
 		{"stop returns at its context when the sink ignores cancellation, and start waits for that run", testStopStuckSink},
 		{"stop tolerates a service whose start failed, and start repairs it", testFailedStart},
-		{"an interruption stops claiming but not deliveries", testInterruption},
+		{"application shutdown drains the outbox before the infrastructure closes", testShutdownDrains},
+		{"a takeover is counted and delayed even with a constant delay and no budget", testTakeoverUntracked},
+		{"a claim that outlasts the local lease is handed back uncounted", testLateClaim},
+		{"settled records are purged by default and kept with a negative retention", testRetentionDefault},
 		{"append and replay run during stop and update", testConcurrentUse},
 		{"update applies a new config, saves it and restarts", testUpdate},
 		{"the sink's dependencies start before the outbox and stop after it", testDependencyOrder},
@@ -215,7 +219,7 @@ func testRenewalErrors(t *testing.T) {
 	if len(cancelled) != 1 {
 		t.Fatal("the delivery was not cancelled at the local lease deadline")
 	}
-	if built.store.operations("release")+built.store.operations("complete")+built.store.operations("fail") != 0 {
+	if built.store.settledBy(built.store.claimOwner(0)) {
 		t.Fatal("the worker settled past its local lease deadline")
 	}
 	built.store.mu.Lock()
@@ -396,7 +400,7 @@ func testAttributes(t *testing.T) {
 
 func testUntrackedAttempts(t *testing.T) {
 	parts := newFixtureParts("d")
-	parts.settings.Retry = Retry{Delay: react.Duration(10 * time.Second)}
+	parts.settings.Retry = Retry{Delay: react.Duration(10 * time.Second), Budget: -1}
 	parts.sink.set(func(context.Context, Record) error { return errTarget })
 	built := newFixture(t, parts)
 	defer built.close()
@@ -504,41 +508,123 @@ func testFailedStart(t *testing.T) {
 	}
 }
 
-func testInterruption(t *testing.T) {
+func testShutdownDrains(t *testing.T) {
 	parts := newFixtureParts("d")
-	release := make(chan struct{})
-	cancelled := make(chan struct{}, 16)
-	parts.sink.set(func(ctx context.Context, _ Record) error {
-		select {
-		case <-release:
+	finishing := make(chan struct{})
+	parts.sink.set(func(ctx context.Context, delivered Record) error {
+		if delivered.MessageId == "quick" {
+			<-finishing
 			return nil
-		case <-ctx.Done():
-			cancelled <- struct{}{}
-			return ctx.Err()
 		}
+		<-ctx.Done()
+		return context.Cause(ctx)
 	})
 	built := newFixture(t, parts)
-	built.mustAppend(record("inflight", "d"))
+	defer built.close()
+	built.mustAppend(record("quick", "d"), record("slow", "d"))
 	built.pass(time.Second)
-	if err := built.process.Shutdown(); err != nil {
-		t.Fatalf("shutdown: %v", err)
-	}
+	// No pre-shutdown hook of the consumer: the runtime stops the outbox.
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- built.process.Shutdown() }()
 	synctest.Wait()
 	built.mustAppend(record("later", "d"))
-	built.pass(5 * time.Second)
-	if len(cancelled) != 0 {
-		t.Fatal("the application's shutdown cancelled an in-flight delivery")
+	close(finishing)
+	synctest.Wait()
+	if err := <-shutdown; err != nil {
+		t.Fatalf("shutdown: %v", err)
+	}
+	if got := built.state("quick"); got != stateCompleted {
+		t.Fatalf("a delivery that finished within ShutdownTimeout is %q, want completed", got)
+	}
+	slow := built.store.snapshot("slow")
+	if slow.state != statePending || slow.owner != "" || len(slow.Attributes) != 0 {
+		t.Fatalf("a delivery past ShutdownTimeout is %+v, want a free record with unchanged attributes", slow)
 	}
 	if got := built.store.snapshot("later").owner; got != "" {
-		t.Fatalf("a record was claimed after the application ended: owner %q", got)
+		t.Fatalf("a record was claimed during shutdown: owner %q", got)
 	}
-	close(release)
-	synctest.Wait()
-	if got := built.state("inflight"); got != stateCompleted {
-		t.Fatalf("in-flight record is %q, want completed", got)
+	if built.services.Status(ServiceToken) != runtime.Stopped {
+		t.Fatalf("status %s after shutdown, want stopped", built.services.Status(ServiceToken))
 	}
-	if err := built.services.Stop(ServiceToken, context.Background()); err != nil {
+}
+
+func testTakeoverUntracked(t *testing.T) {
+	parts := newFixtureParts("other")
+	parts.settings.Retry = Retry{Delay: react.Duration(10 * time.Second), Budget: -1}
+	built := newFixture(t, parts)
+	defer built.close()
+	built.mustAppend(record("lost", "d"))
+	if _, err := built.store.Claim(t.Context(), Claim{Owner: "crashed", Destinations: []string{"d"}, Limit: 1, LeaseDuration: time.Minute}); err != nil {
+		t.Fatalf("claim: %v", err)
+	}
+	built.sink.mu.Lock()
+	built.sink.destinations = []string{"d"}
+	built.sink.mu.Unlock()
+	if err := built.services.Stop(ServiceToken, t.Context()); err != nil {
 		t.Fatalf("stop: %v", err)
+	}
+	built.pass(2 * time.Minute)
+	if err := built.services.Start(ServiceToken, t.Context()); err != nil {
+		t.Fatalf("start: %v", err)
+	}
+	built.pass(5 * time.Second)
+	if stored := built.store.snapshot("lost"); stored.state != statePending || stored.Attributes.Attempts() != 1 || built.sink.deliveries() != 0 {
+		t.Fatalf("a taken over record is %q with %d attempts after %d deliveries, want pending with one attempt and not delivered before Retry.Delay",
+			stored.state, stored.Attributes.Attempts(), built.sink.deliveries())
+	}
+	built.pass(10 * time.Second)
+	if got := built.state("lost"); got != stateCompleted {
+		t.Fatalf("a taken over record is %q after its backoff delay, want completed", got)
+	}
+}
+
+// slowClaimStore is a memoryStore whose first claim returns only after the
+// local lease has run out.
+type slowClaimStore struct {
+	*memoryStore
+	slow *atomic.Bool
+}
+
+func (store slowClaimStore) Claim(ctx context.Context, request Claim) ([]Record, error) {
+	if store.slow.CompareAndSwap(true, false) {
+		time.Sleep(request.LeaseDuration)
+	}
+	return store.memoryStore.Claim(ctx, request)
+}
+
+func testLateClaim(t *testing.T) {
+	parts := newFixtureParts("d")
+	slow := &atomic.Bool{}
+	parts.wrap = func(store *memoryStore) IStore[*memoryTx] { return slowClaimStore{memoryStore: store, slow: slow} }
+	built := newFixture(t, parts)
+	defer built.close()
+	slow.Store(true)
+	built.mustAppend(record("a", "d"))
+	built.pass(2 * time.Minute)
+	stored := built.store.snapshot("a")
+	if stored.state != stateCompleted || stored.Attributes.Attempts() != 0 || built.sink.deliveries() != 1 {
+		t.Fatalf("record %q with %d attempts after %d deliveries, want completed once with no attempt counted",
+			stored.state, stored.Attributes.Attempts(), built.sink.deliveries())
+	}
+	if built.store.operations("release") == 0 {
+		t.Fatal("the late claim was left to expire instead of being handed back")
+	}
+}
+
+func testRetentionDefault(t *testing.T) {
+	built := newFixture(t, newFixtureParts("d"))
+	defer built.close()
+	built.pass(time.Second)
+	if built.store.operations("purge") == 0 {
+		t.Fatal("no purge ran with the default retention")
+	}
+	parts := newFixtureParts("d")
+	parts.settings.Retention = -1
+	forever := newFixture(t, parts)
+	defer forever.close()
+	forever.pass(5 * time.Minute)
+	if got := forever.store.operations("purge"); got != 0 {
+		t.Fatalf("%d purges ran with a negative retention, want none", got)
 	}
 }
 

@@ -9,16 +9,18 @@ import (
 // RegisterOptions describe the module Register builds. Create them with Options and
 // configure them with the With methods; each returns the options for chaining.
 type RegisterOptions struct {
-	token          gioc.Token
-	startDuration  time.Duration
-	stopDuration   time.Duration
-	updateDuration time.Duration
+	token            gioc.Token
+	startDuration    time.Duration
+	stopDuration     time.Duration
+	updateDuration   time.Duration
+	shutdownDuration time.Duration
 }
 
 // Options returns empty RegisterOptions. Defaults: the service is provided as
 // ConfigurationServiceToken, the IConfigurationStore is resolved from
-// ConfigurationStoreToken (see ProvideConfigurationStore), and no start, stop
-// or update has a deadline.
+// ConfigurationStoreToken (see ProvideConfigurationStore), no start, stop or
+// update has a deadline of its own, and the services' stop at application
+// shutdown is bounded by DefaultShutdownDuration.
 func Options() *RegisterOptions {
 	return &RegisterOptions{}
 }
@@ -49,5 +51,14 @@ func (options *RegisterOptions) WithServiceStopDuration(duration time.Duration) 
 // leaves the parent context's own deadline; a negative value fails composition.
 func (options *RegisterOptions) WithServiceUpdateDuration(duration time.Duration) *RegisterOptions {
 	options.updateDuration = duration
+	return options
+}
+
+// WithShutdownDuration bounds the stop of every running service when the
+// application shuts down. Zero, the default, is DefaultShutdownDuration; a
+// negative value fails composition. Keep it under the application's shutdown
+// timeout, which bounds every shutdown hook together.
+func (options *RegisterOptions) WithShutdownDuration(duration time.Duration) *RegisterOptions {
+	options.shutdownDuration = duration
 	return options
 }

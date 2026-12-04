@@ -3,17 +3,26 @@ package runtime
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/0x626f/react/application"
 )
 
 func compose(t *testing.T, modules ...*gioc.Module) (*gioc.Container, *gioc.Module, error) {
 	t.Helper()
-	context := gioc.NewModule("Context").Global().Provide(gioc.ValueProvider[context.Context](react.ApplicationContextToken, t.Context(), true))
-	root := gioc.NewModule("Root").Import(append([]*gioc.Module{context}, modules...)...)
+	return composeWithin(t, t.Context(), modules...)
+}
+
+// composeWithin composes modules with an application whose context derives
+// from parent.
+func composeWithin(t *testing.T, parent context.Context, modules ...*gioc.Module) (*gioc.Container, *gioc.Module, error) {
+	t.Helper()
+	app := application.Register(application.Options().WithName("runtime").WithContext(parent))
+	root := gioc.NewModule("Root").Import(append([]*gioc.Module{app}, modules...)...)
 	container := gioc.NewContainer()
 	if err := container.AddModules(root); err != nil {
 		return nil, nil, err
@@ -88,5 +97,55 @@ func TestTwoServicesCanBeRegisteredUnderDifferentTokens(t *testing.T) {
 	replica, _ := gioc.Get[*ConfigurationService](container, "Replica", root)
 	if primary == nil || replica == nil || primary == replica {
 		t.Fatalf("services = %v, %v", primary, replica)
+	}
+}
+
+func TestApplicationShutdownStopsTheServicesUnderALiveBoundedContext(t *testing.T) {
+	parent, interrupt := context.WithCancel(t.Context())
+	container, root, err := composeWithin(t, parent, storage(&mapStore{}), Register(Options().WithShutdownDuration(time.Minute)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := gioc.Get[*ConfigurationService](container, ConfigurationServiceToken, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	log := &journal{}
+	dependency := &testService{name: "B", log: log}
+	dependent := &testService{name: "A", log: log}
+	if err = service.Register("B", dependency, &testConfig{}); err != nil {
+		t.Fatal(err)
+	}
+	if err = service.Register("A", dependent, &testConfig{}, "B"); err != nil {
+		t.Fatal(err)
+	}
+	if err = service.Start("A", t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	lifecycle, err := gioc.Get[react.ILifecycle](container, react.ApplicationLifecycleToken, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// As on a signal, the application context ends before the hooks run.
+	interrupt()
+	if err = lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"start B", "start A", "stop A", "stop B"}
+	if got := log.take(); !slices.Equal(got, want) {
+		t.Fatalf("events = %v, want %v", got, want)
+	}
+	if dependent.stopEnded != nil || !dependent.stopDeadline {
+		t.Fatalf("stop context ended %v, deadline %v; want live and bounded", dependent.stopEnded, dependent.stopDeadline)
+	}
+	if service.Status("A") != Stopped || service.Status("B") != Stopped {
+		t.Fatalf("statuses = %s %s, want both stopped", service.Status("A"), service.Status("B"))
+	}
+}
+
+func TestRegisterRejectsANegativeShutdownDuration(t *testing.T) {
+	_, _, err := compose(t, storage(&mapStore{}), Register(Options().WithShutdownDuration(-time.Second)))
+	if !errors.Is(err, ErrInvalid) {
+		t.Fatalf("composition = %v", err)
 	}
 }

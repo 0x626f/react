@@ -39,12 +39,13 @@ func (delivery *Delivery) Reject() error { return delivery.raw.Reject(false) }
 // delay. Otherwise a confirmed copy with the retry count incremented goes to the queue (zero
 // delay) or to its retry queue (positive delay), within policy.PublishTimeout,
 // and only then is the original acknowledged. When the copy cannot be
-// confirmed (a recovering connection, or a retry queue deleted on the broker),
-// Retry waits for the retry delay, at least the service's resubscribe delay,
-// then requeues the original and returns the error. The wait ends early when
-// ctx or the service ends, or, inside a consumer endpoint, when it stops. Such
-// an attempt does not spend the budget, because the count travels in the copy;
-// the wait keeps the message from cycling at full speed.
+// confirmed (a recovering connection, a resource alarm, or a retry queue
+// deleted on the broker), Retry waits for the service's resubscribe delay,
+// never the retry delay, then requeues the original and returns the error, so
+// the handler is free again soon and the broker redelivers. The wait ends
+// early when ctx or the service ends, or, inside a consumer endpoint, when it
+// stops. Such an attempt does not spend the budget, because the count travels
+// in the copy; the wait keeps the message from cycling at full speed.
 func (delivery *Delivery) Retry(ctx context.Context, policy RetryPolicy) (Disposition, error) {
 	return delivery.retry(ctx, nil, policy)
 }
@@ -74,7 +75,10 @@ func (delivery *Delivery) retry(ctx context.Context, stop <-chan struct{}, polic
 	err := publish(publishCtx, delivery.service, "", NewPublication(destination, Mandatory, delivery.copy(count+1, wait)))
 	cancel()
 	if err != nil {
-		pause(ctx, max(wait, delivery.service.resubscribeDelay()), stop, delivery.service.done())
+		// The retry delay may be long (MaxDelay): holding the handler for it
+		// would stall the consumer, so only the short resubscribe delay paces
+		// the requeue.
+		pause(ctx, delivery.service.resubscribeDelay(), stop, delivery.service.done())
 		return Retrying, errors.Join(err, delivery.raw.Nack(false, true))
 	}
 	return Retrying, delivery.raw.Ack(false)

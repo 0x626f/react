@@ -64,7 +64,7 @@ type outboxRun struct {
 }
 
 // Start reads the sink's destinations and starts the claim loop, the delivery
-// workers and, when Retention is set, the purge loop. The loops run on
+// workers and, unless Retention is negative, the purge loop. The loops run on
 // contexts the service owns, not on the application's: ctx bounds the call
 // only. Starting a running service does nothing. When an earlier Stop returned
 // at its context, Start first waits for that run to end, so two runs never
@@ -99,7 +99,7 @@ func (service *Service[Tx]) Start(ctx context.Context) error {
 		defer endClaiming()
 		service.claimLoop(run)
 	})
-	if run.settings.Retention > 0 {
+	if run.settings.retention() > 0 {
 		run.loops.Go(func() { service.purgeLoop(purgeCtx, run) })
 	}
 	service.run = run
@@ -256,18 +256,19 @@ func (service *Service[Tx]) takeSlots(run *outboxRun) int {
 	return taken
 }
 
-// purgeLoop deletes settled records older than Retention. A full batch
-// continues at once; a partial batch or an error waits PurgeInterval.
+// purgeLoop deletes settled records older than the retention. A full batch
+// continues at once; a partial batch or an error waits the purge interval.
 func (service *Service[Tx]) purgeLoop(ctx context.Context, run *outboxRun) {
+	retention, batch := run.settings.retention(), run.settings.purgeBatch()
 	for ctx.Err() == nil {
-		purged, err := service.store.Purge(ctx, run.settings.Retention.Value(), run.settings.PurgeBatch)
+		purged, err := service.store.Purge(ctx, retention, batch)
 		switch {
 		case err != nil && ctx.Err() == nil:
 			service.logError("purge failed: %s", err)
-		case err == nil && purged >= run.settings.PurgeBatch:
+		case err == nil && purged >= batch:
 			continue
 		}
-		if sleep(ctx, run.settings.PurgeInterval.Value()) != nil {
+		if sleep(ctx, run.settings.purgeInterval()) != nil {
 			return
 		}
 	}

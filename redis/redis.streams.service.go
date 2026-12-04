@@ -1,12 +1,15 @@
 package redis
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -52,6 +55,30 @@ redis.call('XACK', KEYS[1], ARGV[1], ARGV[2])
 return 1
 `)
 
+// streamsRefreshScript resets the idle time of the entries ARGV[3..] that
+// consumer ARGV[2] of group ARGV[1] still owns, keeping their delivery count,
+// and returns their ids. An entry another consumer took is left alone.
+var streamsRefreshScript = goredis.NewScript(`
+local owned = {}
+for index = 3, #ARGV do
+  local pending = redis.call('XPENDING', KEYS[1], ARGV[1], ARGV[index], ARGV[index], 1)
+  if #pending == 1 and pending[1][2] == ARGV[2] then
+    redis.call('XCLAIM', KEYS[1], ARGV[1], ARGV[2], 0, ARGV[index], 'RETRYCOUNT', pending[1][4], 'JUSTID')
+    owned[#owned + 1] = ARGV[index]
+  end
+end
+return owned
+`)
+
+// streamsLeaveScript deletes consumer ARGV[2] from group ARGV[1] when it owns
+// no pending entry, and returns 1 when it did. A consumer that still owns
+// entries stays, so they remain claimable.
+var streamsLeaveScript = goredis.NewScript(`
+if #redis.call('XPENDING', KEYS[1], ARGV[1], '-', '+', 1, ARGV[2]) > 0 then return 0 end
+redis.call('XGROUP', 'DELCONSUMER', KEYS[1], ARGV[1], ARGV[2])
+return 1
+`)
+
 type streamsWorkerAssignment struct {
 	subscription *streamsSubscription
 	consumer     string
@@ -68,23 +95,30 @@ type streamsSubscription struct {
 	workers    int
 	remaining  atomic.Int32
 
-	reclaimMu   sync.Mutex
+	// scheduleMu guards nextReclaim and nextTrim, which the subscription's
+	// readers share.
+	scheduleMu  sync.Mutex
 	nextReclaim time.Time
+	nextTrim    time.Time
 }
 
-func (subscription *streamsSubscription) beginReclaim(now time.Time, interval time.Duration) bool {
-	subscription.reclaimMu.Lock()
-	defer subscription.reclaimMu.Unlock()
-	if now.Before(subscription.nextReclaim) {
+// begin reports whether the task scheduled at next is due at now, and if so
+// schedules it again after interval, so one reader of the subscription runs it.
+func (subscription *streamsSubscription) begin(next *time.Time, now time.Time, interval time.Duration) bool {
+	subscription.scheduleMu.Lock()
+	defer subscription.scheduleMu.Unlock()
+	if now.Before(*next) {
 		return false
 	}
-	subscription.nextReclaim = now.Add(interval)
+	*next = now.Add(interval)
 	return true
 }
 
 // StreamsService owns one fixed workers.Pool. Each Consume call reserves
-// one or more pool workers as long-lived XREADGROUP readers and receives a
-// service-sized bounded channel. It never creates a worker pool per stream.
+// one or more pool workers as long-lived XREADGROUP readers and receives an
+// unbuffered channel: a reader holds the entries it fetched, keeping them
+// fresh in the pending list, until the receiver takes each one. It never
+// creates a worker pool per stream.
 type StreamsService struct {
 	Lifecycle react.ILifecycle
 	Logger    react.ILogger
@@ -95,6 +129,9 @@ type StreamsService struct {
 	cancel  context.CancelFunc
 	pool    *workers.Pool[streamsWorkerAssignment]
 	id      string
+	// cluster is true over a Redis Cluster, where Consume requires a stream
+	// hash tag.
+	cluster bool
 
 	mu               sync.Mutex
 	reservedWorkers  int
@@ -137,9 +174,10 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 		return nil, fmt.Errorf("redis: create streams consumer identity: %w", err)
 	}
 	ctx, cancel := lifecycle.DeriveContext()
+	_, cluster := baseService.client.(*goredis.ClusterClient)
 	service := &StreamsService{
 		Lifecycle: lifecycle, Logger: logger, backend: baseService,
-		config: config, ctx: ctx, cancel: cancel, id: instanceID,
+		config: config, ctx: ctx, cancel: cancel, id: instanceID, cluster: cluster,
 		subscriptions: make(map[*streamsSubscription]struct{}),
 	}
 	// Assignment contexts carry application cancellation. Keeping the pool
@@ -157,13 +195,18 @@ func NewStreamsService(injections gioc.Injections) (*StreamsService, error) {
 		service.Logger.Error("redis streams worker recovered panic: %v", recovered)
 	})
 	service.pool.Run()
-	lifecycle.AddPreShutdownHook(service.shutdown)
+	// The streams close with the resources, after the pre-shutdown hooks have
+	// stopped the services that consume them, so no consumer sees its channel
+	// close while it still runs. The service resolved the Redis client first,
+	// so its hook runs before the client closes.
+	lifecycle.AddHook(service.shutdown)
 	return service, nil
 }
 
 // Publish JSON-encodes value and appends it to stream. A successful return
 // means Redis accepted XADD; Redis persistence and replication remain server
-// policy. No retention is applied unless MaximumStreamLength is configured.
+// policy. Publish caps the stream only when MaximumStreamLength is set; see
+// TrimInterval for retention that keeps unacknowledged entries.
 func (service *StreamsService) Publish(ctx context.Context, stream string, key string, value any) error {
 	if service == nil {
 		return ErrStreamsClosed
@@ -208,9 +251,12 @@ func (service *StreamsService) Publish(ctx context.Context, stream string, key s
 }
 
 // Consume creates the group when needed, reserves readers from the one service
-// pool, and returns a bounded manual-acknowledgement channel. At most one
+// pool, and returns an unbuffered manual-acknowledgement channel. At most one
 // optional config is accepted. Cancelling ctx releases the reserved workers
-// and closes the returned channel.
+// and closes the returned channel; each reader then leaves the group when it
+// owns no pending entry. In cluster mode the stream name needs a hash tag
+// ({…}), so that it shares a slot with its dead-letter stream; otherwise
+// Consume fails with ErrStreamsHashTag.
 func (service *StreamsService) Consume(
 	ctx context.Context,
 	group string,
@@ -231,6 +277,9 @@ func (service *StreamsService) Consume(
 	}
 	if err := validateStreamsText("stream", stream, 1024); err != nil {
 		return nil, err
+	}
+	if service.cluster && !hasHashTag(stream) {
+		return nil, fmt.Errorf("%w: %q; name it like {orders} or orders:{eu}", ErrStreamsHashTag, stream)
 	}
 	if len(configs) > 1 {
 		return nil, errors.New("redis: streams Consume accepts at most one consumer config")
@@ -257,12 +306,14 @@ func (service *StreamsService) Consume(
 
 	subscriptionCtx, cancel := context.WithCancel(service.ctx)
 	stopCaller := context.AfterFunc(ctx, cancel)
+	now := time.Now()
 	subscription := &streamsSubscription{
 		ctx: subscriptionCtx, cancel: cancel, stopCaller: stopCaller,
 		stream: stream, group: group, config: consumerConfig,
-		messages:    make(chan StreamsMessage, service.config.ChannelSize),
+		messages:    make(chan StreamsMessage),
 		workers:     consumerConfig.ConsumerCount,
-		nextReclaim: time.Now().Add(service.config.ReclaimInterval),
+		nextReclaim: now.Add(service.config.ReclaimInterval),
+		nextTrim:    now.Add(service.config.TrimInterval),
 	}
 	subscription.remaining.Store(int32(consumerConfig.ConsumerCount))
 
@@ -277,7 +328,7 @@ func (service *StreamsService) Consume(
 	service.nextSubscription++
 	subscriptionNumber := service.nextSubscription
 	service.subscriptions[subscription] = struct{}{}
-	for workerIndex := 0; workerIndex < consumerConfig.ConsumerCount; workerIndex++ {
+	for workerIndex := range consumerConfig.ConsumerCount {
 		service.pool.Queue() <- streamsWorkerAssignment{
 			subscription: subscription,
 			consumer:     fmt.Sprintf("react-%s-%d-%d", service.id, subscriptionNumber, workerIndex+1),
@@ -345,12 +396,14 @@ func (service *StreamsService) Ack(ctx context.Context, message StreamsMessage) 
 func (service *StreamsService) consumeAssignment(assignment streamsWorkerAssignment) error {
 	subscription := assignment.subscription
 	defer service.finishAssignment(subscription)
+	defer service.leaveGroup(subscription, assignment.consumer)
 	retryDelay := service.config.RetryMinimumDelay
 	for {
 		if err := subscription.ctx.Err(); err != nil {
 			return nil
 		}
-		if subscription.beginReclaim(time.Now(), service.config.ReclaimInterval) {
+		now := time.Now()
+		if subscription.begin(&subscription.nextReclaim, now, service.config.ReclaimInterval) {
 			if err := service.recoverPending(subscription, assignment.consumer); err != nil {
 				if subscription.ctx.Err() != nil {
 					return nil
@@ -361,6 +414,11 @@ func (service *StreamsService) consumeAssignment(assignment streamsWorkerAssignm
 				}
 				retryDelay = nextStreamsRetry(retryDelay, service.config.RetryMaximumDelay)
 				continue
+			}
+		}
+		if service.config.TrimInterval > 0 && subscription.begin(&subscription.nextTrim, now, service.config.TrimInterval) {
+			if err := service.trimAcknowledged(subscription.ctx, subscription.stream); err != nil && subscription.ctx.Err() == nil {
+				service.Logger.Error("redis streams trim failed for stream %s: %v", subscription.stream, err)
 			}
 		}
 
@@ -385,11 +443,15 @@ func (service *StreamsService) consumeAssignment(assignment streamsWorkerAssignm
 			continue
 		}
 		retryDelay = service.config.RetryMinimumDelay
+		var fetched []StreamsMessage
 		for _, result := range streams {
 			for _, raw := range result.Messages {
-				service.routeMessage(subscription, assignment.consumer, raw, 1)
+				if message, ok := service.message(subscription, assignment.consumer, raw, 1); ok {
+					fetched = append(fetched, message)
+				}
 			}
 		}
+		service.handOff(subscription, assignment.consumer, fetched)
 	}
 }
 
@@ -415,6 +477,7 @@ func (service *StreamsService) recoverPending(subscription *streamsSubscription,
 	if err != nil {
 		return err
 	}
+	var recovered []StreamsMessage
 	for _, raw := range claimed {
 		attempt := attempts[raw.ID]
 		if attempt > service.config.MaximumDeliveries {
@@ -423,32 +486,37 @@ func (service *StreamsService) recoverPending(subscription *streamsSubscription,
 			}
 			continue
 		}
-		service.routeMessage(subscription, consumer, raw, attempt)
+		if message, ok := service.message(subscription, consumer, raw, attempt); ok {
+			recovered = append(recovered, message)
+		}
 	}
+	service.handOff(subscription, consumer, recovered)
 	return nil
 }
 
-func (service *StreamsService) routeMessage(
+// message builds the delivery of raw, or logs why it cannot. An entry it
+// rejects stays pending and is reclaimed until it is dead-lettered.
+func (service *StreamsService) message(
 	subscription *streamsSubscription,
 	consumer string,
 	raw goredis.XMessage,
 	attempts int64,
-) {
+) (StreamsMessage, bool) {
 	key, err := streamsValue(raw.Values[streamsKeyField])
 	if err != nil {
 		service.Logger.Error("redis streams message %s on %s has invalid key: %v", raw.ID, subscription.stream, err)
-		return
+		return StreamsMessage{}, false
 	}
 	payload, err := streamsValue(raw.Values[streamsPayloadField])
 	if err != nil {
 		service.Logger.Error("redis streams message %s on %s has invalid payload: %v", raw.ID, subscription.stream, err)
-		return
+		return StreamsMessage{}, false
 	}
 	if len(key) > 1024 || len(payload) > service.config.MaximumMessageBytes {
 		service.Logger.Error("redis streams message %s on %s exceeds configured field bounds", raw.ID, subscription.stream)
-		return
+		return StreamsMessage{}, false
 	}
-	message := StreamsMessage{
+	return StreamsMessage{
 		ID: raw.ID, Stream: subscription.stream, Group: subscription.group,
 		Key: key, Attempts: attempts, Payload: json.RawMessage(payload),
 		receipt: streamsReceipt{
@@ -456,11 +524,98 @@ func (service *StreamsService) routeMessage(
 			stream: subscription.stream, group: subscription.group,
 			id: raw.ID, attempts: attempts,
 		},
+	}, true
+}
+
+// handOff passes messages to the receiver one by one. While the receiver is
+// busy, it refreshes the entries not yet handed over every RefreshInterval, so
+// that no reader reclaims them from this live one, and drops those another
+// consumer took meanwhile. It returns early when the subscription ends; the
+// entries left over stay pending and are reclaimed after ReclaimAfter.
+func (service *StreamsService) handOff(subscription *streamsSubscription, consumer string, messages []StreamsMessage) {
+	if len(messages) == 0 {
+		return
 	}
-	select {
-	case subscription.messages <- message:
-	case <-subscription.ctx.Done():
+	ticker := time.NewTicker(service.config.RefreshInterval)
+	defer ticker.Stop()
+	for len(messages) > 0 {
+		select {
+		case subscription.messages <- messages[0]:
+			messages = messages[1:]
+		case <-ticker.C:
+			messages = service.refresh(subscription, consumer, messages)
+		case <-subscription.ctx.Done():
+			return
+		}
 	}
+}
+
+// refresh resets the idle time of the messages consumer still owns and
+// returns them; on an error it keeps them all and logs it.
+func (service *StreamsService) refresh(subscription *streamsSubscription, consumer string, messages []StreamsMessage) []StreamsMessage {
+	arguments := make([]any, 0, len(messages)+2)
+	arguments = append(arguments, subscription.group, consumer)
+	for _, message := range messages {
+		arguments = append(arguments, message.ID)
+	}
+	owned, err := streamsRefreshScript.Run(subscription.ctx, service.backend.client, []string{subscription.stream}, arguments...).StringSlice()
+	if err != nil {
+		if subscription.ctx.Err() == nil {
+			service.Logger.Error("redis streams refresh failed for stream %s group %s: %v", subscription.stream, subscription.group, err)
+		}
+		return messages
+	}
+	return slices.DeleteFunc(messages, func(message StreamsMessage) bool {
+		return !slices.Contains(owned, message.ID)
+	})
+}
+
+// leaveGroup deletes the reader's consumer from the group once the reader has
+// stopped, unless the consumer still owns pending entries. The call outlives
+// the subscription's cancellation, which is what ends the reader, and is
+// bounded by BlockTimeout.
+func (service *StreamsService) leaveGroup(subscription *streamsSubscription, consumer string) {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(subscription.ctx), service.config.BlockTimeout)
+	defer cancel()
+	if err := streamsLeaveScript.Run(ctx, service.backend.client, []string{subscription.stream}, subscription.group, consumer).Err(); err != nil {
+		service.Logger.Warning("redis streams consumer %s did not leave group %s on %s: %v", consumer, subscription.group, subscription.stream, err)
+	}
+}
+
+// trimAcknowledged deletes the entries of stream that every group has
+// acknowledged: those below the oldest pending entry of a group, or below its
+// last delivered entry when nothing is pending, whichever is lowest. A stream
+// without groups, or with a group that has read nothing, is left alone.
+func (service *StreamsService) trimAcknowledged(ctx context.Context, stream string) error {
+	client := service.backend.client
+	groups, err := client.XInfoGroups(ctx, stream).Result()
+	if err != nil || len(groups) == 0 {
+		return err
+	}
+	var threshold streamsPosition
+	for index, group := range groups {
+		bound := group.LastDeliveredID
+		if group.Pending > 0 {
+			summary, err := client.XPending(ctx, stream, group.Name).Result()
+			if err != nil {
+				return err
+			}
+			if summary.Count > 0 {
+				bound = summary.Lower
+			}
+		}
+		position, err := parseStreamsPosition(bound)
+		if err != nil {
+			return fmt.Errorf("redis: position of group %s on %s: %w", group.Name, stream, err)
+		}
+		if index == 0 || position.compare(threshold) < 0 {
+			threshold = position
+		}
+	}
+	if threshold == (streamsPosition{}) {
+		return nil
+	}
+	return client.XTrimMinID(ctx, stream, threshold.String()).Err()
 }
 
 func (service *StreamsService) deadLetter(
@@ -518,6 +673,49 @@ func (service *StreamsService) shutdown() {
 		service.mu.Unlock()
 		service.pool.Wait()
 	})
+}
+
+// streamsPosition is a stream entry id: milliseconds, then a sequence.
+type streamsPosition struct {
+	milliseconds uint64
+	sequence     uint64
+}
+
+// parseStreamsPosition parses <milliseconds>-<sequence>; a missing sequence
+// is 0, as Redis reads it.
+func parseStreamsPosition(id string) (streamsPosition, error) {
+	milliseconds, sequence, found := strings.Cut(id, "-")
+	if !found {
+		sequence = "0"
+	}
+	var position streamsPosition
+	var err error
+	if position.milliseconds, err = strconv.ParseUint(milliseconds, 10, 64); err != nil {
+		return streamsPosition{}, fmt.Errorf("invalid stream id %q", id)
+	}
+	if position.sequence, err = strconv.ParseUint(sequence, 10, 64); err != nil {
+		return streamsPosition{}, fmt.Errorf("invalid stream id %q", id)
+	}
+	return position, nil
+}
+
+func (position streamsPosition) compare(other streamsPosition) int {
+	return cmp.Or(cmp.Compare(position.milliseconds, other.milliseconds), cmp.Compare(position.sequence, other.sequence))
+}
+
+func (position streamsPosition) String() string {
+	return strconv.FormatUint(position.milliseconds, 10) + "-" + strconv.FormatUint(position.sequence, 10)
+}
+
+// hasHashTag reports whether key has a non-empty hash tag, the text between
+// its first { and the next }, which alone decides its cluster slot.
+func hasHashTag(key string) bool {
+	_, after, found := strings.Cut(key, "{")
+	if !found {
+		return false
+	}
+	tag, _, closed := strings.Cut(after, "}")
+	return closed && tag != ""
 }
 
 func newStreamsInstanceID() (string, error) {

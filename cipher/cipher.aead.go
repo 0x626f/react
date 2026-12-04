@@ -15,8 +15,10 @@ import (
 // no key and no lock, so one value serves any number of concurrent requests,
 // each with its own key. A ciphertext is the algorithm's version byte, the
 // random nonce and the sealed payload; Decrypt only opens its own algorithm's
-// ciphertexts. Version bytes are permanent and never reused, and bytes 0x80 and
-// above are reserved for a future keyed format.
+// ciphertexts. Version bytes are permanent and never reused. The version byte
+// with its high bit set (0x81 to 0x84) marks the keyed format a Keyring
+// writes, which also carries a key ID; bytes 0x80 and above are never an
+// unkeyed version.
 //
 // Random 96-bit nonces limit AES-GCM and ChaCha20-Poly1305 to about 2^32
 // messages per key: prefer XChaCha20Poly1305, whose 192-bit nonce has no such
@@ -72,6 +74,13 @@ func (algorithm AES256GCM) Decrypt(
 	return aes256GCMSpec.decrypt(ctx, key, ciphertext, associatedData)
 }
 
+// Keyring builds a Keyring that encrypts with this algorithm under the
+// primary key of options and decrypts under any of its keys; see
+// KeyringOptions.
+func (algorithm AES256GCM) Keyring(options KeyringOptions) (*Keyring, error) {
+	return newKeyring(aes256GCMSpec, options)
+}
+
 func (algorithm AES128GCM) KeySize() int { return aes128GCMSpec.keySize }
 
 // Encrypt seals plaintext under key; see AES256GCM.Encrypt.
@@ -90,6 +99,11 @@ func (algorithm AES128GCM) Decrypt(
 	associatedData ...[]byte,
 ) ([]byte, error) {
 	return aes128GCMSpec.decrypt(ctx, key, ciphertext, associatedData)
+}
+
+// Keyring builds a Keyring for this algorithm; see AES256GCM.Keyring.
+func (algorithm AES128GCM) Keyring(options KeyringOptions) (*Keyring, error) {
+	return newKeyring(aes128GCMSpec, options)
 }
 
 func (algorithm ChaCha20Poly1305) KeySize() int { return chaCha20Poly1305Spec.keySize }
@@ -112,6 +126,11 @@ func (algorithm ChaCha20Poly1305) Decrypt(
 	return chaCha20Poly1305Spec.decrypt(ctx, key, ciphertext, associatedData)
 }
 
+// Keyring builds a Keyring for this algorithm; see AES256GCM.Keyring.
+func (algorithm ChaCha20Poly1305) Keyring(options KeyringOptions) (*Keyring, error) {
+	return newKeyring(chaCha20Poly1305Spec, options)
+}
+
 func (algorithm XChaCha20Poly1305) KeySize() int { return xChaCha20Poly1305Spec.keySize }
 
 // Encrypt seals plaintext under key; see AES256GCM.Encrypt.
@@ -130,6 +149,11 @@ func (algorithm XChaCha20Poly1305) Decrypt(
 	associatedData ...[]byte,
 ) ([]byte, error) {
 	return xChaCha20Poly1305Spec.decrypt(ctx, key, ciphertext, associatedData)
+}
+
+// Keyring builds a Keyring for this algorithm; see AES256GCM.Keyring.
+func (algorithm XChaCha20Poly1305) Keyring(options KeyringOptions) (*Keyring, error) {
+	return newKeyring(xChaCha20Poly1305Spec, options)
 }
 
 // aeadSpec holds what the four algorithm types share: the wire version, the
@@ -186,14 +210,7 @@ func (spec aeadSpec) encrypt(
 	if err != nil {
 		return nil, err
 	}
-	nonce := make([]byte, aead.NonceSize())
-	if _, err = io.ReadFull(rand.Reader, nonce); err != nil {
-		return nil, fmt.Errorf("cipher: generate nonce: %w", err)
-	}
-	result := make([]byte, 1, 1+len(nonce)+len(plaintext)+aead.Overhead())
-	result[0] = spec.version
-	result = append(result, nonce...)
-	return aead.Seal(result, nonce, plaintext, authenticated), nil
+	return seal(aead, []byte{spec.version}, plaintext, authenticated)
 }
 
 func (spec aeadSpec) decrypt(
@@ -212,16 +229,41 @@ func (spec aeadSpec) decrypt(
 	if err != nil {
 		return nil, err
 	}
-	nonceSize := aead.NonceSize()
-	if len(ciphertext) < 1+nonceSize+aead.Overhead() ||
-		ciphertext[0] != spec.version {
+	if len(ciphertext) == 0 || ciphertext[0] != spec.version {
+		return nil, ErrInvalidCiphertext
+	}
+	return open(aead, ciphertext, 1, authenticated)
+}
+
+// seal returns header, a random nonce and plaintext sealed under aead with
+// associatedData.
+func seal(aead stdcipher.AEAD, header, plaintext, associatedData []byte) ([]byte, error) {
+	nonce := make([]byte, aead.NonceSize())
+	if _, err := io.ReadFull(rand.Reader, nonce); err != nil {
+		return nil, fmt.Errorf("cipher: generate nonce: %w", err)
+	}
+	result := make([]byte, 0, len(header)+len(nonce)+len(plaintext)+aead.Overhead())
+	result = append(append(result, header...), nonce...)
+	return aead.Seal(result, nonce, plaintext, associatedData), nil
+}
+
+// open opens the nonce and sealed payload that follow a header of headerSize
+// bytes in ciphertext.
+func open(
+	aead stdcipher.AEAD,
+	ciphertext []byte,
+	headerSize int,
+	associatedData []byte,
+) ([]byte, error) {
+	nonceEnd := headerSize + aead.NonceSize()
+	if len(ciphertext) < nonceEnd+aead.Overhead() {
 		return nil, ErrInvalidCiphertext
 	}
 	plaintext, err := aead.Open(
 		nil,
-		ciphertext[1:1+nonceSize],
-		ciphertext[1+nonceSize:],
-		authenticated,
+		ciphertext[headerSize:nonceEnd],
+		ciphertext[nonceEnd:],
+		associatedData,
 	)
 	if err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrDecryption, err)

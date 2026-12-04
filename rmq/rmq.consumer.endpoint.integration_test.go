@@ -37,7 +37,7 @@ func TestConsumerRetriesWithDelayThenDeadLetters(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitFor(t, "the message in the dead-letter queue", func() bool {
-		channel, err := service.ChannelContext(t.Context())
+		channel, err := service.Channel(t.Context())
 		if err != nil {
 			return false
 		}
@@ -48,7 +48,7 @@ func TestConsumerRetriesWithDelayThenDeadLetters(t *testing.T) {
 	if got := calls.Load(); got != 3 {
 		t.Fatalf("handler ran %d times, want 1 delivery and 2 retries", got)
 	}
-	channel, err := service.ChannelContext(t.Context())
+	channel, err := service.Channel(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

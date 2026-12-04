@@ -45,7 +45,9 @@ func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	}
 	derived, cancel := lifecycle.DeriveContext()
 	defer cancel()
-	lifecycle.Shutdown()
+	if err := lifecycle.Shutdown(); err != nil {
+		t.Fatalf("application shutdown failed: %v", err)
+	}
 	if derived.Err() == nil {
 		t.Fatal("application shutdown did not cancel a derived service context")
 	}

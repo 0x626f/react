@@ -35,7 +35,8 @@ func TestInboxService(t *testing.T) {
 		{"accept validates the receipt", testAcceptValidation},
 		{"accept applies once, in every status", testAcceptOnce},
 		{"purges run on the window, the batch and the interval", testPurgeScheduling},
-		{"no window means no purge and no age check", testNoWindow},
+		{"a negative window means no purge and no age check", testNoWindow},
+		{"a zero window purges on the default window and requires ProducedAt", testDefaultWindow},
 		{"a raised or lowered window never revives a purged message", testWindowChanges},
 		{"accept runs during updates", testAcceptDuringUpdate},
 		{"stop and start are idempotent and a failed config update is rejected", testLifecycle},
@@ -134,7 +135,7 @@ func testPurgeScheduling(t *testing.T) {
 
 func testNoWindow(t *testing.T) {
 	parts := newFixtureParts()
-	parts.settings = Config{}
+	parts.settings = Config{Window: -1}
 	built := newFixture(t, parts)
 	defer built.close()
 	built.pass(24 * time.Hour)
@@ -143,6 +144,27 @@ func testNoWindow(t *testing.T) {
 	}
 	if acceptance, err := built.accept("o", "m", time.Time{}); err != nil || acceptance.Duplicate {
 		t.Fatalf("accept without ProducedAt = %+v, %v; want it accepted", acceptance, err)
+	}
+}
+
+func testDefaultWindow(t *testing.T) {
+	parts := newFixtureParts()
+	parts.settings = Config{}
+	built := newFixture(t, parts)
+	defer built.close()
+	if _, err := built.accept("o", "m", time.Time{}); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("accept without ProducedAt under the default window = %v, want ErrInvalid", err)
+	}
+	if _, err := built.accept("o", "old", time.Now()); err != nil {
+		t.Fatalf("accept: %v", err)
+	}
+	built.pass(DefaultWindow - time.Hour)
+	if got := built.store.receiptCount(); got != 1 {
+		t.Fatalf("%d receipts before the default window ended, want 1", got)
+	}
+	built.pass(2 * time.Hour)
+	if got := built.store.receiptCount(); got != 0 {
+		t.Fatalf("%d receipts after the default window, want the receipt purged", got)
 	}
 }
 
@@ -223,7 +245,7 @@ func testLifecycle(t *testing.T) {
 	if ok, err := built.service.Update(t.Context(), &valid); ok || err == nil {
 		t.Fatalf("update while running = %v, %v; want it rejected", ok, err)
 	}
-	invalid := Config{Window: react.Duration(time.Hour)}
+	invalid := Config{PurgeBatch: -1}
 	if err := built.service.Stop(t.Context()); err != nil {
 		t.Fatalf("stop: %v", err)
 	}
@@ -286,7 +308,7 @@ func testCompositionFailures(t *testing.T) {
 	missingConfig := newFixtureParts()
 	missingConfig.skipConfig = true
 	invalidConfig := newFixtureParts()
-	invalidConfig.settings = Config{Window: react.Duration(time.Hour)}
+	invalidConfig.settings = Config{Margin: -1}
 	nilStore := newFixtureParts()
 	var typed *memoryStore
 	nilStore.store = typed

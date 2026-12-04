@@ -298,7 +298,7 @@ func TestRegisterDrainsConsumersAtShutdownBeforeTheConnectionCloses(t *testing.T
 	})
 	shutdown := make(chan struct{})
 	go func() {
-		lifecycle.Shutdown()
+		_ = lifecycle.Shutdown()
 		close(shutdown)
 	}()
 	close(release)

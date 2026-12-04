@@ -8,7 +8,9 @@ validates the merged value once, and only then makes it available under
 `react.ApplicationConfigToken` or the `WithToken` token. Projections added with
 `WithProviders` derive singleton values from the validated configuration. A `T`
 that is not a struct, and an empty, duplicate or root-colliding projection
-token, fail composition with the token named.
+token, fail composition with the token named. When `Validate` has a pointer
+receiver, register the pointer type (`Options[*ProcessConfig]()`); projection
+functions then take that `T`.
 
 | Builder method | Default |
 | --- | --- |
@@ -19,19 +21,25 @@ token, fail composition with the token named.
 
 ## Sources and precedence
 
+From lowest to highest precedence:
+
 | Order | Source | Behavior |
 | --- | --- | --- |
-| 1 | Process environment | The loader starts with the environment inherited by the process. |
-| 2 | Listed `.env` files | Files set process variables in declaration order. Missing dotenv files are skipped. |
-| 3 | Listed JSON, YAML and TOML files | Files overlay the result in declaration order. A missing structured file fails the load. |
+| 1 | `default` tags of `env` fields | Apply when no variable is set, or it is set to an empty value; a structured file still replaces them. |
+| 2 | Listed JSON, YAML and TOML files | Files overlay the result in declaration order. A missing structured file fails the load. |
+| 3 | Listed `.env` files | Later files win over earlier ones. Missing dotenv files are skipped. |
+| 4 | Process environment | A variable the process inherited wins over every file, even when it is set to an empty value, unless its field has a `default` tag. A value has no length limit. |
 
-A dotenv value replaces a process variable of the same name, so a listed file
-wins over the inherited environment.
+So an image that ships a `.env` or a config file never overrides the secrets
+the platform injects into the environment (Kubernetes `env`, `envFrom`).
 
-`gota/env.Unmarshal` reads the resulting process variables into fields tagged
-`env`. This runs even when `Sources` is empty. Dotenv values stay in the
-environment for later reads. `WithFileOnly(true)` loads only structured
-files.
+`gota/env` decodes the variables into fields tagged `env`, even when no source
+is listed. Dotenv values are decoded straight into `T`: they never enter the
+process environment, so they are not visible to `os.Getenv` or to child
+processes. A required variable (`required:"true"`) must be set in the
+environment or a dotenv file. A structured file that sets a nested struct
+pointer to `null` keeps it nil, even when an environment variable of that
+struct is set. `WithFileOnly(true)` loads only structured files.
 
 `Source(path, true)` resolves a relative path against the directory of the
 running executable. Unmarked relative paths use the working directory, and
@@ -53,8 +61,12 @@ and a YAML file is read up to its first document. TOML is typed: a string
 field takes a TOML string. `react.Duration` takes text (`"5s"`) in every
 format, and an integer number of nanoseconds in JSON and TOML.
 
-Decode failures wrap `ErrDecode`. An environment failure names the variables
-that are required and unset or do not decode, but never their values. Define
+Decode failures wrap `ErrDecode` and never quote a value, because a value may
+be a secret. An environment failure names the variables that are required and
+unset or do not decode. A structured file failure names the file and, where the
+decoder reports them, the line and column, the field and the Go type it
+expected (`config: decode app.yaml: line 2: a value does not decode into int`),
+never the decoder's own message, which quotes the input. Define
 application-specific value checks in `Validate() error`, which
 the registration module calls once after applying all sources. Use duration
 strings such as `"5s"` and `"250ms"` for `react.Duration`.
@@ -130,9 +142,8 @@ Save this as `main.go` in a Go module using this React checkout, build it with
 requestTimeout: "5s"
 ```
 
-Running `./reports` prints `5s`. Setting `REPORTS_REQUEST_TIMEOUT=2s` still
-produces `5s` because the file supplies the field. Change the file to `{}`
-to see the environment value.
+Running `./reports` prints `5s`. Setting `REPORTS_REQUEST_TIMEOUT=2s` prints
+`2s`, because the environment wins over the file.
 
 In a composed service, import `processConfig()` in the root module next to `application.Register`
 and declare `RequestTimeoutToken` in the
@@ -161,18 +172,3 @@ func loadReports() (*ProcessConfig, error) {
 	return loaded, nil
 }
 ```
-
-## Upgrade configuration wiring
-
-Replace `application.Register` and `application.ConfigOptions` with
-`config.Register` and the `config.Options[T]()` builder. Make `T` implement
-`IConfig` and register the pointer type when `Validate` has a pointer receiver
-(`Register[*AppConfig]`); projection functions then take that `T`. Move
-`Entries` into `WithSources(config.Source(path, relative)…)` and projections
-from `application.DeriveConfig` into `WithProviders(config.Provider(token, fn)…)`.
-`Relative` now resolves against the executable's directory, not the directory of
-the Go file calling `Register`, and `Load` and `Into` no longer take a base
-directory.
-
-Structured files are still decoded by the gota codecs: keep the `json`, `yaml`
-and `toml` tags of file fields.

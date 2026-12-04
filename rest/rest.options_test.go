@@ -10,7 +10,7 @@ import (
 func TestOptionsDefaultsAreEmpty(t *testing.T) {
 	options := Options()
 	if options.prefix != "" || options.controllers != nil || options.middlewares != nil ||
-		options.interceptors != nil || options.handlers != nil {
+		options.guards != nil || options.interceptors != nil || options.handlers != nil {
 		t.Fatalf("Options() = %+v, want every property empty", options)
 	}
 }
@@ -19,6 +19,7 @@ func TestOptionsBuildersReturnTheOptionsAndAppendOrReplace(t *testing.T) {
 	options := Options()
 	controller := Controller("A", nil, value[IController](nil))
 	middleware := Middleware("B", nil, value[IMiddleware](nil))
+	guard := Guard("C", nil, value[IGuard](nil))
 	interceptor := Interceptor("D", nil, value[IInterceptor](nil))
 	handler := NewHandler(func(native fiberext.Context) error { return native.Next() })
 
@@ -26,6 +27,7 @@ func TestOptionsBuildersReturnTheOptionsAndAppendOrReplace(t *testing.T) {
 		WithPrefix("/v1").WithPrefix("/v2").
 		WithControllers(controller).WithControllers(controller).
 		WithMiddlewares(middleware).WithMiddlewares(middleware).
+		WithGuards(guard).WithGuards(guard).
 		WithInterceptors(interceptor).WithInterceptors(interceptor).
 		WithHandlers(handler).WithHandlers(handler)
 
@@ -38,6 +40,7 @@ func TestOptionsBuildersReturnTheOptionsAndAppendOrReplace(t *testing.T) {
 	for name, count := range map[string]int{
 		"controllers":  len(options.controllers),
 		"middlewares":  len(options.middlewares),
+		"guards":       len(options.guards),
 		"interceptors": len(options.interceptors),
 		"handlers":     len(options.handlers),
 	} {

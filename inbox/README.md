@@ -9,7 +9,7 @@ its own tables. The package imports no driver.
 
 ```text
 inbox/
-├── inbox.config.go          Config, Validate
+├── inbox.config.go          Config, Validate, the Default constants
 ├── inbox.module.go          Register
 ├── inbox.service.go         Service: Accept, Start, Stop, Update
 ├── inbox.tokens.go          tokens and Provide* helpers
@@ -47,7 +47,8 @@ receipt returns `Duplicate` with `Existing` and does not call `apply`.
 
 `ErrExpired` means **possibly already applied, possibly never applied**:
 dead-letter the message for inspection and never drop it as accepted. Size
-`Window` above the longest time a message can wait before its first delivery.
+`Window` above the longest time a message can be delivered or redelivered
+after it was produced (see below).
 
 Conflict detection is the consumer's: when one `MessageId` could carry
 different content, store a digest in `Attributes` and compare it with
@@ -55,17 +56,26 @@ different content, store a digest in `Attributes` and compare it with
 
 ## Retention and the watermark
 
-`Config.Window` is how long receipts are kept; zero keeps them forever,
-runs no purge and never rejects by age. With a window, `Purge(Window,
-PurgeBatch)` runs every `PurgeInterval` (a full batch continues at once). The
-store keeps one purge **watermark**, the latest `now − olderThan` any purge
+`Config.Window` is how long receipts are kept: `DefaultWindow` (two weeks)
+when zero. `Purge(Window, PurgeBatch)` runs every `PurgeInterval` (default one
+minute, `DefaultPurgeInterval`; a full batch continues at once) and deletes at
+most `PurgeBatch` receipts (default 500, `DefaultPurgeBatch`). A negative
+`Window`, for example `-1s`, keeps receipts forever, runs no purge and never
+rejects by age.
+
+Size `Window` above the longest time a message can be delivered or redelivered
+after it was produced: the producer's retry horizon, its replay window (the
+outbox's `Retention`, a week by default) and the transport's queueing time.
+The default is twice the outbox's default retention.
+
+The store keeps one purge **watermark**, the latest `now − olderThan` any purge
 used. It never moves back, and `Accept` rejects a message produced before
 `watermark + Margin` with `ErrExpired`, so a redelivery of a purged receipt can
 never apply twice. `Margin` is the largest clock skew between producers and the
-store. `ProducedAt`, the producer's clock, is required while `Window > 0` and
-is not stored. A store skips the age check for a receipt without `ProducedAt`;
-a receipt that has one is still checked against the watermark after `Window`
-drops to zero, because the watermark never moves back.
+store. `ProducedAt`, the producer's clock, is required unless `Window` is
+negative, and is not stored. A store skips the age check for a receipt without
+`ProducedAt`; a receipt that has one is still checked against the watermark
+after `Window` becomes negative, because the watermark never moves back.
 
 ## Example: PostgreSQL store and a message handler
 
@@ -110,19 +120,13 @@ var _ inbox.IStore[DocumentTx] = (*InboxStore)(nil)
 func NewInboxStore(pool *pgxpool.Pool) *InboxStore { return &InboxStore{pool: pool} }
 
 func (store *InboxStore) Accept(ctx context.Context, receipt inbox.Receipt, margin time.Duration, apply func(context.Context, DocumentTx) error) (inbox.Acceptance, error) {
+	// READ COMMITTED, PostgreSQL's default: each statement sees what committed
+	// before it started.
 	tx, err := store.pool.Begin(ctx)
 	if err != nil {
 		return inbox.Acceptance{}, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
-	// FOR SHARE excludes a concurrent purge, which updates this row.
-	var watermark time.Time
-	if err = tx.QueryRow(ctx, `SELECT at FROM inbox_watermark FOR SHARE`).Scan(&watermark); err != nil {
-		return inbox.Acceptance{}, err
-	}
-	if !receipt.ProducedAt.IsZero() && receipt.ProducedAt.Before(watermark.Add(margin)) {
-		return inbox.Acceptance{}, inbox.ErrExpired
-	}
 	if receipt.Attributes == nil {
 		receipt.Attributes = inbox.Attributes{}
 	}
@@ -137,6 +141,17 @@ func (store *InboxStore) Accept(ctx context.Context, receipt inbox.Receipt, marg
 			receipt.Owner, receipt.MessageId).Scan(&existing.Attributes, &existing.CreatedAt)
 		return inbox.Acceptance{Duplicate: true, Existing: &existing}, err
 	}
+	if !receipt.ProducedAt.IsZero() {
+		// Read the watermark after the INSERT, in its own statement and
+		// without a lock: see the explanation below.
+		var watermark time.Time
+		if err = tx.QueryRow(ctx, `SELECT at FROM inbox_watermark`).Scan(&watermark); err != nil {
+			return inbox.Acceptance{}, err
+		}
+		if receipt.ProducedAt.Before(watermark.Add(margin)) {
+			return inbox.Acceptance{}, inbox.ErrExpired // the rollback removes the receipt
+		}
+	}
 	if err = apply(ctx, tx); err != nil {
 		return inbox.Acceptance{}, err
 	}
@@ -149,6 +164,7 @@ func (store *InboxStore) Purge(ctx context.Context, olderThan time.Duration, lim
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
+	// The new watermark and the deletions it allows commit together.
 	var watermark time.Time
 	if err = tx.QueryRow(ctx, `UPDATE inbox_watermark SET at = greatest(at, now() - make_interval(secs => $1)) RETURNING at`,
 		olderThan.Seconds()).Scan(&watermark); err != nil {
@@ -163,10 +179,26 @@ func (store *InboxStore) Purge(ctx context.Context, olderThan time.Duration, lim
 }
 ```
 
-`FOR SHARE` on the watermark row makes `Accept` and `Purge` serialize: the
-purge's `UPDATE` waits for running accepts and the other way round. The unique
-key serializes concurrent accepts of one message: the second `INSERT` waits
-for the first to commit, then reports a duplicate.
+`Accept` takes no lock on the watermark row, so a purge never waits for a
+running `apply` and accepts never queue behind a purge. It stays correct
+because of the order of its statements. A purge commits its watermark and its
+deletions in one transaction, so a redelivered message whose old receipt a
+purge deletes meets one of three cases:
+
+- the purge has not deleted the old receipt yet: the `INSERT` conflicts with it
+  and `Accept` reports a duplicate;
+- the purge deleted it but has not committed: the `INSERT` waits for the purge
+  on the unique key, then inserts; the `SELECT` that follows starts after the
+  purge committed and sees its watermark, so `Accept` rejects the message;
+- the purge committed before the `INSERT`: the `SELECT` sees its watermark too.
+
+The watermark read must be a statement of its own after the `INSERT`: a
+subquery inside the `INSERT` would read the snapshot taken before the wait.
+The transaction must be `READ COMMITTED` (under `REPEATABLE READ` the second
+case fails with a serialization error, which is safe to retry). An expired
+message rolls back, so its receipt is never committed. The unique key also
+serializes concurrent accepts of one message: the second `INSERT` waits for
+the first to commit, then reports a duplicate.
 
 ### Handler
 
@@ -264,11 +296,13 @@ against its in-memory test double (`TestInboxStoreContract`, not exported).
   parallel.
 - `CreatedAt` comes from the store's clock.
 - `Purge` deletes at most `limit` receipts older than `olderThan` and raises
-  the watermark to `now − olderThan`; it never lowers it.
-- `Accept` rejects a message produced before `watermark + margin` with
-  `ErrExpired` and writes nothing. A receipt with a zero `ProducedAt` skips
-  this check.
-- An accept racing a purge never applies a redelivered message twice.
+  the watermark to `now − olderThan`, in one unit of work; it never lowers it.
+- `Accept` of a message without a receipt rejects it with `ErrExpired` when it
+  was produced before `watermark + margin`, and writes nothing. A receipt with
+  a zero `ProducedAt` skips this check.
+- An accept racing a purge never applies a redelivered message twice: it reads
+  the watermark after recording the receipt, or excludes the purge with a
+  lock.
 
 ## Errors
 

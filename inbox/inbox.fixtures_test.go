@@ -189,14 +189,15 @@ var _ IStore[*memoryTx] = (*memoryStore)(nil)
 func (store *memoryStore) Accept(ctx context.Context, receipt Receipt, margin time.Duration, apply func(context.Context, *memoryTx) error) (Acceptance, error) {
 	store.watermark.RLock()
 	defer store.watermark.RUnlock()
-	if !store.mark.IsZero() && !receipt.ProducedAt.IsZero() && receipt.ProducedAt.Before(store.mark.Add(margin)) {
-		return Acceptance{}, ErrExpired
-	}
 	key := receiptKey{receipt.Owner, receipt.MessageId}
 	store.mu.Lock()
 	if existing, found := store.receipts[key]; found {
 		store.mu.Unlock()
 		return Acceptance{Duplicate: true, Existing: cloneReceipt(existing)}, nil
+	}
+	if !store.mark.IsZero() && !receipt.ProducedAt.IsZero() && receipt.ProducedAt.Before(store.mark.Add(margin)) {
+		store.mu.Unlock()
+		return Acceptance{}, ErrExpired
 	}
 	if store.inflight[key] {
 		store.mu.Unlock()

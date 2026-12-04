@@ -5,8 +5,8 @@ package rest
 // @UseInterceptors, @UseFilters and @SetMetadata decorators, and of
 // MiddlewareConsumer.forRoutes. A resource holds a path and its endpoints, one
 // Operation per method with its handler; what the resource lists applies to
-// all of them, and each operation may add its own. Guards and exception
-// filters apply only through a resource or an operation; middlewares and
+// all of them, and each operation may add its own. Exception filters apply
+// only through a resource or an operation; middlewares, guards and
 // interceptors may also be global (RegisterOptions).
 //
 // Create it with NewResource and configure it with the With methods; each
@@ -63,8 +63,9 @@ func (resource *Resource) WithMiddlewares(middlewares ...IMiddleware) *Resource 
 	return resource
 }
 
-// WithGuards appends guards that run for every endpoint of the resource, after
-// the middlewares, in the order given; every one must allow the request.
+// WithGuards appends guards that run for every endpoint of the resource,
+// after the middlewares and the module's global guards, in the order given;
+// every one must allow the request.
 func (resource *Resource) WithGuards(guards ...IGuard) *Resource {
 	resource.guards = append(resource.guards, guards...)
 	return resource
@@ -88,7 +89,8 @@ func (resource *Resource) WithFilters(filters ...IExceptionFilter) *Resource {
 
 // WithValue sets the value of key, replacing any set before. Guards and
 // interceptors read it through request.Resource().Value(key): the roles a
-// route needs, a cache duration, an audit label.
+// route needs, a cache duration, an audit label, a mark that the resource is
+// public. An endpoint sets its own with Operation.WithValue.
 func (resource *Resource) WithValue(key, value any) *Resource {
 	if resource.values == nil {
 		resource.values = map[any]any{}

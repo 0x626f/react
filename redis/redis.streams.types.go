@@ -25,8 +25,8 @@ const (
 )
 
 // StreamsConsumerConfig overrides per-subscription read concurrency and
-// batch size. The output channel capacity always comes from StreamsConfig
-// so memory use remains bounded at service level.
+// batch size. The output channel is unbuffered, so a subscription holds at
+// most ConsumerCount × BatchSize fetched entries.
 type StreamsConsumerConfig struct {
 	ConsumerCount int
 	BatchSize     int64

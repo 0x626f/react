@@ -19,11 +19,16 @@ type ILogger = author.ILogger
 type ILifecycle interface {
 	// Await blocks until the application's context ends.
 	Await()
-	// Shutdown runs the shutdown hooks and ends the application's context.
-	Shutdown()
-	// AddHook registers resource close work that runs on Shutdown.
+	// Shutdown runs the shutdown hooks, ends the application's context and
+	// returns the hooks' failures: their panics, and the hooks still running
+	// when the shutdown timeout passed.
+	Shutdown() error
+	// AddHook registers resource close work that runs on Shutdown, in reverse
+	// registration order, so a resource closes before the resources it was
+	// built on.
 	AddHook(hook func())
-	// AddPreShutdownHook registers work that runs before the AddHook hooks.
+	// AddPreShutdownHook registers work that runs before the AddHook hooks, in
+	// reverse registration order.
 	AddPreShutdownHook(hook func())
 	// DeriveContext returns a context that ends with the application's context.
 	DeriveContext() (context.Context, context.CancelFunc)

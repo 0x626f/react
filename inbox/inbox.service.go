@@ -101,7 +101,8 @@ func (service *Service[Tx]) logError(message string, args ...any) {
 // store, which records the receipt and runs apply in one unit of work. A
 // committed receipt returns Duplicate with Existing and does not call apply.
 // It fails with ErrInvalid when Owner is empty, when MessageId is not a valid
-// outbox.MessageId (see MessageId.Validate), when apply is nil, or when ProducedAt is unset while Window is greater than zero, and with
+// outbox.MessageId (see MessageId.Validate), when apply is nil, or when
+// ProducedAt is unset unless Window is negative, and with
 // ErrExpired for a message older than the purge watermark plus Margin. It
 // works in every status.
 func (service *Service[Tx]) Accept(ctx context.Context, receipt Receipt, apply func(context.Context, Tx) error) (Acceptance, error) {
@@ -111,8 +112,8 @@ func (service *Service[Tx]) Accept(ctx context.Context, receipt Receipt, apply f
 		return Acceptance{}, fmt.Errorf("%w: the receipt has no owner", ErrInvalid)
 	case apply == nil:
 		return Acceptance{}, fmt.Errorf("%w: apply is required", ErrInvalid)
-	case settings.Window > 0 && receipt.ProducedAt.IsZero():
-		return Acceptance{}, fmt.Errorf("%w: ProducedAt is required while the window is set", ErrInvalid)
+	case settings.window() > 0 && receipt.ProducedAt.IsZero():
+		return Acceptance{}, fmt.Errorf("%w: ProducedAt is required unless the window is negative", ErrInvalid)
 	}
 	if err := receipt.MessageId.Validate(); err != nil {
 		return Acceptance{}, fmt.Errorf("%w: %w", ErrInvalid, err)
@@ -141,7 +142,7 @@ func (service *Service[Tx]) Update(_ context.Context, value config.IConfig) (boo
 	return true, nil
 }
 
-// Start runs the purge loop when Window is greater than zero. The loop runs on
+// Start runs the purge loop unless Window is negative. The loop runs on
 // a context the service owns, not on the application's: ctx bounds the call
 // only. Starting a running service does nothing. When an earlier Stop returned
 // at its context, Start first waits for that run's purge loop, so two purge
@@ -158,7 +159,7 @@ func (service *Service[Tx]) Start(ctx context.Context) error {
 	settings := *service.config.Load()
 	loopCtx, stop := context.WithCancel(context.WithoutCancel(service.appCtx))
 	run := &inboxRun{stop: stop}
-	if settings.Window > 0 {
+	if settings.window() > 0 {
 		run.loop.Go(func() { service.purgeLoop(loopCtx, settings) })
 	}
 	service.run = run
@@ -204,18 +205,19 @@ func (service *Service[Tx]) awaitDraining(ctx context.Context) error {
 	}
 }
 
-// purgeLoop deletes receipts older than Window. A full batch continues at
-// once; a partial batch or an error waits PurgeInterval.
+// purgeLoop deletes receipts older than the window. A full batch continues at
+// once; a partial batch or an error waits the purge interval.
 func (service *Service[Tx]) purgeLoop(ctx context.Context, settings Config) {
+	window, batch := settings.window(), settings.purgeBatch()
 	for ctx.Err() == nil {
-		purged, err := service.store.Purge(ctx, settings.Window.Value(), settings.PurgeBatch)
+		purged, err := service.store.Purge(ctx, window, batch)
 		switch {
 		case err != nil && ctx.Err() == nil:
 			service.logError("purge failed: %s", err)
-		case err == nil && purged >= settings.PurgeBatch:
+		case err == nil && purged >= batch:
 			continue
 		}
-		timer := time.NewTimer(settings.PurgeInterval.Value())
+		timer := time.NewTimer(settings.purgeInterval())
 		select {
 		case <-timer.C:
 		case <-ctx.Done():

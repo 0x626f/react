@@ -23,9 +23,11 @@ func ProvideConfig(config *Config) gioc.IProvider {
 	return gioc.ValueProvider(ConfigToken, config, true)
 }
 
-// Config is the PostgreSQL server and its pool. Give either URL or the
-// server fields (Host, Port, Database, User, Password, SSLMode). Pool sizes and
-// lifetimes left at zero keep pgx's defaults (or the URL's pool_* parameters).
+// Config is the PostgreSQL server and its pool. Give either URL (credentials
+// included) or the server fields (Host, Port, Database, User, Password);
+// SSLMode applies to both. Pool sizes and lifetimes left at zero keep pgx's
+// defaults (or the URL's pool_* parameters). The session timeouts left at
+// zero keep the server's settings (or the URL's parameters of the same name).
 type Config struct {
 	URL string `env:"POSTGRES_URL" json:"url,omitempty" yaml:"url,omitempty" toml:"url,omitempty"`
 
@@ -49,6 +51,17 @@ type Config struct {
 	// ConnectTimeout bounds opening the pool and its first ping;
 	// DefaultConnectTimeout when zero.
 	ConnectTimeout react.Duration `env:"POSTGRES_CONNECT_TIMEOUT" json:"connectTimeout,omitempty" yaml:"connectTimeout,omitempty" toml:"connectTimeout,omitempty"`
+	// StatementTimeout makes the server cancel any statement of a pooled
+	// connection that runs longer (statement_timeout), whatever the caller's
+	// context. Zero keeps the server's setting, which by default is no limit.
+	// At least one millisecond when set.
+	StatementTimeout react.Duration `env:"POSTGRES_STATEMENT_TIMEOUT" json:"statementTimeout,omitempty" yaml:"statementTimeout,omitempty" toml:"statementTimeout,omitempty"`
+	// IdleInTransactionTimeout makes the server end a session that stays idle
+	// inside an open transaction for longer
+	// (idle_in_transaction_session_timeout), releasing its locks. Zero keeps
+	// the server's setting, which by default is no limit. At least one
+	// millisecond when set.
+	IdleInTransactionTimeout react.Duration `env:"POSTGRES_IDLE_IN_TRANSACTION_TIMEOUT" json:"idleInTransactionTimeout,omitempty" yaml:"idleInTransactionTimeout,omitempty" toml:"idleInTransactionTimeout,omitempty"`
 }
 
 var sslModes = map[string]bool{"": true, "disable": true, "allow": true, "prefer": true, "require": true, "verify-ca": true, "verify-full": true}
@@ -59,8 +72,13 @@ func (config *Config) Validate() error {
 		return react.InvalidField(ErrConfig, "postgres", "configuration is required")
 	}
 	if config.URL != "" {
-		if config.Host != "" || config.Port != 0 || config.Database != "" {
+		switch {
+		case config.Host != "" || config.Port != 0 || config.Database != "":
 			return react.InvalidField(ErrConfig, "url", "give either url or host, port and database")
+		case config.User != "":
+			return react.InvalidField(ErrConfig, "user", "must be part of url")
+		case config.Password != "":
+			return react.InvalidField(ErrConfig, "password", "must be part of url")
 		}
 		if _, err := pgxext.NewConfig().WithURL(config.URL); err != nil {
 			return react.InvalidField(ErrConfig, "url", "must be a PostgreSQL connection URL")
@@ -93,6 +111,10 @@ func (config *Config) Validate() error {
 		return react.InvalidField(ErrConfig, "healthCheckPeriod", "must not be negative")
 	case config.ConnectTimeout < 0:
 		return react.InvalidField(ErrConfig, "connectTimeout", "must not be negative")
+	case config.StatementTimeout < 0 || config.StatementTimeout > 0 && config.StatementTimeout.Value() < time.Millisecond:
+		return react.InvalidField(ErrConfig, "statementTimeout", "must be zero or at least one millisecond")
+	case config.IdleInTransactionTimeout < 0 || config.IdleInTransactionTimeout > 0 && config.IdleInTransactionTimeout.Value() < time.Millisecond:
+		return react.InvalidField(ErrConfig, "idleInTransactionTimeout", "must be zero or at least one millisecond")
 	}
 	return nil
 }
@@ -145,5 +167,11 @@ func (config *Config) PoolConfig() (*pgxext.Config, error) {
 		built.WithHealthCheckPeriod(value)
 	}
 	built.WithConnectTimeout(config.Connect())
+	if value := config.StatementTimeout.Value(); value > 0 {
+		built.ConnConfig.RuntimeParams["statement_timeout"] = strconv.FormatInt(value.Milliseconds(), 10)
+	}
+	if value := config.IdleInTransactionTimeout.Value(); value > 0 {
+		built.ConnConfig.RuntimeParams["idle_in_transaction_session_timeout"] = strconv.FormatInt(value.Milliseconds(), 10)
+	}
 	return built, nil
 }

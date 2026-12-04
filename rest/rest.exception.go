@@ -82,7 +82,14 @@ func (exception *Exception) Error() string {
 	return "rest: " + http.StatusText(exception.status) + ": " + exception.message + ": " + exception.cause.Error()
 }
 
-func (exception *Exception) Unwrap() error { return exception.cause }
+// Unwrap is the cause; nil for a nil *Exception too, so that errors.Is and
+// errors.AsType can walk past one.
+func (exception *Exception) Unwrap() error {
+	if exception == nil {
+		return nil
+	}
+	return exception.cause
+}
 
 // Response is the JSON answer of the exception.
 func (exception *Exception) Response() *Response {

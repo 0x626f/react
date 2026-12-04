@@ -316,8 +316,7 @@ const (
 	// Accepted acknowledges the message.
 	Accepted Disposition = iota + 1
 	// Retrying consumes the retry budget and delivers the message again,
-	// after the policy's delay. It is the Retry outcome; the name differs
-	// because Retry is the legacy retry-state type of this package.
+	// after the policy's delay.
 	Retrying
 	// Rejected dead-letters the message without retrying it.
 	Rejected

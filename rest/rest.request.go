@@ -12,8 +12,9 @@ import (
 
 // nativeRequest is the IRequest of one fiber context.
 type nativeRequest struct {
-	native   fiberext.Context
-	resource *Resource
+	native    fiberext.Context
+	resource  *Resource
+	operation *Operation
 	// route is the matched pattern with the prefix; wildcard names its
 	// {*name} parameter, which fiber keeps under "*".
 	route    string
@@ -33,6 +34,8 @@ func (request *nativeRequest) Path() string { return request.native.Path() }
 func (request *nativeRequest) Route() string { return request.route }
 
 func (request *nativeRequest) Resource() *Resource { return request.resource }
+
+func (request *nativeRequest) Operation() *Operation { return request.operation }
 
 func (request *nativeRequest) Param(name string) string {
 	if name != "" && name == request.wildcard {

@@ -41,8 +41,10 @@ func Setup(root *gioc.Module) (*Process, error) {
 // a Lifecycle shutdown, then runs the shutdown hooks that release
 // infrastructure. Services start themselves, for example by registering with
 // the runtime.ConfigurationService and calling its Start while the domain is
-// constructed; Run starts nothing. A second call fails with ErrRan. A shutdown
-// hook that panics is returned as an error after every hook has run.
+// constructed; Run starts nothing. A second call fails with ErrRan. It returns
+// the result of Lifecycle.Shutdown: the hooks' panics, and the hooks that had
+// not finished when the shutdown timeout passed (ErrShutdownTimeout), after
+// which Run returns without waiting for them.
 func (process *Process) Run() error {
 	if !process.ran.CompareAndSwap(false, true) {
 		return ErrRan
@@ -52,14 +54,14 @@ func (process *Process) Run() error {
 }
 
 // Shutdown runs the shutdown hooks and ends the application's context, for a
-// process that is never Run. After Run it does nothing more. It returns an
-// error when a shutdown hook panicked, the same on every call.
+// process that is never Run. After Run it does nothing more. It returns the
+// result of Lifecycle.Shutdown, the same on every call.
 func (process *Process) Shutdown() error {
 	return process.shutdown()
 }
 
 // captureLifecycle ensures partial construction still closes resources. The
-// returned shutdown reports the hooks' panics as an error.
+// returned shutdown reports the result of Lifecycle.Shutdown.
 func captureLifecycle() (*gioc.Module, func() error) {
 	var lifecycle *Lifecycle
 	module := gioc.NewModule("ApplicationLifecycleCaptureModule").Global().Provide(

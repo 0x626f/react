@@ -23,6 +23,10 @@ var (
 	// ErrTopologyNotReady reports a publication to a registered exchange while
 	// the registry is not applied on the current connection. It is retryable.
 	ErrTopologyNotReady = errors.New("rmq: topology is not ready")
+	// ErrBlocked reports a publication refused without sending while the
+	// broker blocks the publisher connection for a resource alarm (memory or
+	// disk). The error carries the broker's reason. It is retryable.
+	ErrBlocked = errors.New("rmq: publishing is blocked by the broker")
 	// ErrPolicy rejects an invalid ConsumerPolicy.
 	ErrPolicy = errors.New("rmq: invalid consumer policy")
 	// ErrEndpoint rejects an invalid endpoint registration or an endpoint that

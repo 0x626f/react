@@ -31,8 +31,8 @@ func TestStreamsIntegrationPublishConsumeAndAck(t *testing.T) {
 	if err != nil {
 		t.Fatalf("Consume: %v", err)
 	}
-	if capacity := cap(messages); capacity != streams.config.ChannelSize {
-		t.Fatalf("message channel capacity = %d, want %d", capacity, streams.config.ChannelSize)
+	if capacity := cap(messages); capacity != 0 {
+		t.Fatalf("message channel capacity = %d, want an unbuffered channel", capacity)
 	}
 	if streams.pool.WorkerCount() != streams.config.WorkerCount {
 		t.Fatalf("pool workers = %d, want %d", streams.pool.WorkerCount(), streams.config.WorkerCount)
@@ -207,10 +207,14 @@ func newStreamsIntegrationService(
 	}
 	streams, err := gioc.Get[*StreamsService](container, StreamsServiceToken)
 	if err != nil {
-		lifecycle.Shutdown()
+		_ = lifecycle.Shutdown()
 		t.Fatalf("resolve streams service: %v", err)
 	}
-	t.Cleanup(lifecycle.Shutdown)
+	t.Cleanup(func() {
+		if err := lifecycle.Shutdown(); err != nil {
+			t.Errorf("shutdown: %v", err)
+		}
+	})
 	return lifecycle, streams
 }
 

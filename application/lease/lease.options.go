@@ -16,11 +16,13 @@ type RegisterOptions[S comparable] struct {
 	refresh     time.Duration
 	callTimeout time.Duration
 	now         func() time.Time
+	noLifecycle bool
 }
 
 // Options returns empty RegisterOptions. Defaults: the TTL, refresh interval and
-// call timeout are DefaultTTL, DefaultRefresh and DefaultCallTimeout, and
-// leases expire by time.Now. WithKey is required.
+// call timeout are DefaultTTL, DefaultRefresh and DefaultCallTimeout, leases
+// expire by time.Now, and the registry refreshes its leases on the
+// application's lifecycle and releases them at shutdown. WithKey is required.
 func Options[S comparable]() *RegisterOptions[S] {
 	return &RegisterOptions[S]{}
 }
@@ -53,9 +55,21 @@ func (options *RegisterOptions[S]) WithCallTimeout(timeout time.Duration) *Regis
 	return options
 }
 
-// WithClock sets the clock leases expire by. The default is time.Now.
+// WithClock sets the clock leases expire by. The default is time.Now. A lease
+// context's deadline is a timer armed for the time this clock says is left.
 func (options *RegisterOptions[S]) WithClock(now func() time.Time) *RegisterOptions[S] {
 	options.now = now
+	return options
+}
+
+// WithLifecycle chooses whether Register ties the registry to the
+// application's lifecycle: Run on the application's context
+// (react.ApplicationContextToken), and a shutdown hook
+// (react.ApplicationLifecycleToken) that releases every held lease with Close.
+// The default is true. Set false to call Run and Close yourself, for example
+// to pass Run an onLost callback.
+func (options *RegisterOptions[S]) WithLifecycle(enabled bool) *RegisterOptions[S] {
+	options.noLifecycle = !enabled
 	return options
 }
 

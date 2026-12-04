@@ -23,6 +23,9 @@ type ConsumerPolicy struct {
 	Prefetch int
 	// HandlerTimeout bounds one Handle call; zero means no deadline. The
 	// handler context is detached from intake so accepted work drains on stop.
+	// Keep it below the broker's consumer_timeout (30 minutes by default):
+	// past it the broker closes the channel and redelivers every message the
+	// channel holds unacknowledged.
 	HandlerTimeout time.Duration
 	// SubscribeTimeout bounds opening the subscription, which waits for the
 	// connection while it reconnects; zero means no deadline of its own, so

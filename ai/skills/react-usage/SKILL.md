@@ -235,9 +235,11 @@ if err != nil {
 	log.Fatal(err)
 }
 lifecycle.Await()
+_ = lifecycle.Shutdown()
 ```
 
-Without `EnableShutDownHooks`, infrastructure is not closed on shutdown.
+The caller owns shutdown in a bare container: without `lifecycle.Shutdown()`,
+the hooks never run and infrastructure is not closed.
 
 ## 5. Configuration
 
@@ -271,12 +273,16 @@ var ConfigModule = config.Register(config.Options[*AppConfig]().
 	))
 ```
 
-- Listed dotenv files set process environment variables. Gota maps the resulting
-  environment to fields tagged `env`. JSON, YAML and TOML files then overlay the
-  configuration in source order, each decoded by its gota codec: keys match
+- Precedence, lowest to highest: `env` default tags, then JSON, YAML and TOML
+  files in source order, then listed dotenv files, then the process
+  environment, which wins, even when a variable is set to an empty value. An
+  empty variable of a field with a `default` tag takes the default, which a
+  structured file still replaces.
+  Dotenv values are decoded into fields tagged `env` and never enter the
+  process environment. Each structured file is decoded by its gota codec: keys match
   the `json`, `yaml` or `toml` tag of the file's format, so tag file fields
   with all three, and keys that match no field are ignored. Missing dotenv
-  files are skipped. `FileOnly` uses just the structured files.
+  files are skipped. `WithFileOnly(true)` uses just the structured files.
 - `config.Source(path, true)` resolves a relative path against the directory of
   the running executable (not the Go file, and not `go run`'s temporary
   directory). Unmarked relative paths use the working directory and absolute
@@ -397,6 +403,11 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
 - Needs `reactpostgres.ConfigToken`, `react.LoggerToken`, the application
   context and lifecycle. It opens and pings the pool within `connectTimeout`
   and closes it on shutdown.
+- The config takes `url` or the server fields; a `user` or `password` next to
+  `url` is a validation error. Set `statementTimeout` and
+  `idleInTransactionTimeout` so the server cancels a runaway statement and
+  ends a session left idle in a transaction. Zero keeps the server's setting;
+  when set, each is at least 1ms.
 - Repositories take `*pgxext.DataSource` (a `react.IHealthChecker`); the raw
   `*pgxpool.Pool` is under `react.PostgresPoolToken`. Use `pgxext` for queries
   and transactions; check its `go doc` for the pinned version.
@@ -405,7 +416,15 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
 ### Redis
 
 - `reactredis.Register(nil)` provides `*reactredis.Service` (`ServiceToken`) from
-  `reactredis.ConfigToken`.
+  `reactredis.ConfigToken`. The config names one deployment: `url`, `host`
+  and `port`, `addresses` with `cluster`, or `addresses` with `masterName`
+  (Sentinel, with `sentinelUser` and `sentinelPassword`). With `url`, setting
+  `tls`, `user`, `password`, `database`, `cluster`, `masterName` or the
+  Sentinel credentials is a validation error naming the field; use
+  `rediss://` for TLS. `Config.NewClient()` builds a client you own and close.
+- Every helper (`Set`, `Get`, `Scan`, `Add`, `Delete`, …) takes `ctx` first.
+  `Scan(ctx, pattern, count)` returns a lazy `iter.Seq2[string, error]`; in
+  cluster mode it scans every primary.
 - `reactredis.Register(reactredis.Options().WithStreams(true))` adds the streams
   service. It also needs `reactredis.ProvideStreamsConfig(&config)` (start from
   `reactredis.DefaultStreamsConfig()`).
@@ -413,16 +432,29 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
   succeeds; skip `Ack` to retry. Requesting more consumers than the remaining
   `WorkerCount` returns `ErrStreamsWorkerCapacity`. Cancel the `Consume`
   context to release its workers.
+- `Consume` channels are unbuffered: each reader holds at most `BatchSize`
+  fetched entries and keeps them fresh every `RefreshInterval` (zero means a
+  third of `ReclaimAfter`, and it must be below it) until the receiver takes
+  them. Set `TrimInterval` to delete entries every group acknowledged (zero
+  trims nothing). `MaximumStreamLength` is a capacity cap that may drop
+  unacknowledged entries, not retention.
+- In cluster mode a stream name needs a hash tag (`{orders}`), or `Consume`
+  fails with `ErrStreamsHashTag`. A reader that stops leaves the group only
+  when it owns no pending entry.
+- The streams service closes in the close tier (`AddHook`), after the
+  pre-shutdown hooks stopped the services that consume its channels.
 
 ### RabbitMQ
 
 - `reactrmq.Register(...)` is the only entry point: it brings the shared
   `*reactrmq.Service` (built from `reactrmq.ModuleConfigToken`) and the
-  endpoints. There is no `reactrmq.Module()`.
-- Declare topology with `reactrmq.NewExchange`, `NewQueue`, `Bind` and
-  `service.CreateQueues`. `queue.WithDeadLetterQueue()` adds `<queue>.dlq`.
+  endpoints. A container holds one registration.
+- Declare topology with `reactrmq.NewExchange`, `NewQueue` and `Bind` in the
+  endpoint's `Topology()` (or `service.Declare(ctx, …)`); `CreateQueues(ctx, …)`
+  is not reapplied on reconnect. `queue.WithDeadLetterQueue()` adds `<queue>.dlq`.
 - Use `reactrmq.PublishConfirmed(ctx, service, exchange, publication)` when a
-  publication must not be lost; handle `reactrmq.ErrUnroutable` and `reactrmq.ErrNacked` with
+  publication must not be lost; handle `reactrmq.ErrUnroutable`, `reactrmq.ErrNacked` and
+  `reactrmq.ErrBlocked` (a resource alarm blocks publishing) with
   `errors.Is`. Build publications with `reactrmq.NewPublication(destination,
   routing, message)`: `reactrmq.Mandatory` fails an unroutable publication with
   `ErrUnroutable`, `reactrmq.Discardable` lets the broker drop it.
@@ -433,8 +465,7 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
   Consumers return `Accepted`, `Retrying` or `Rejected` and run under a
   `ConsumerPolicy` (`Concurrency`, `Prefetch`, timeouts, `Retry{Budget, Delay,
   MaxDelay}`); topology is `Topology{Exchanges, Queues, Routes}` with no
-  `Queue.Bindings`. A producer is an `IProducer`; the legacy consumer and
-  producer services are removed.
+  `Queue.Bindings`. A producer is an `IProducer`.
 - In every `ConsumerPolicy`, give `Retry` a budget or a delay (a zero `Retry`
   is invalid), declare a dead-letter route on the queue (`WithDeadLetterQueue`)
   or set `DiscardRejected`, and set `DrainTimeout` or `HandlerTimeout` so a
@@ -477,8 +508,10 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
   `WithMiddlewares`, `WithGuards`, `WithInterceptors`, `WithFilters` on both.
   Resource's stages wrap the endpoint's; the endpoint's filters answer first.
   Inject enhancers that need services into the controller's constructor.
-  Options carry only global middlewares and interceptors (`rest.Middleware`,
-  `rest.Interceptor`); there are no global guards or filters.
+  Options carry global middlewares, guards and interceptors (`rest.Middleware`,
+  `rest.Guard`, `rest.Interceptor`); global guards run before the resource's
+  and endpoint's, and read `request.Operation().Value(k)` or
+  `request.Resource().Value(k)` for public marks. There are no global filters.
 - Return `*rest.Exception` (`rest.NotFound(msg)`, `rest.NewException(status,
   msg)`) for client errors; any other error is a logged 500. Map domain errors
   to responses with an `IExceptionFilter` (`Resource.WithFilters`, one shared
@@ -500,14 +533,14 @@ var PostgresModule = reactpostgres.Register(reactpostgres.Options().WithReposito
   the handlers set before the pipeline.
 - Controllers and enhancers are singletons serving concurrent requests. The
   server binds during construction (a taken port fails composition with
-  `rest.ErrServer`). The module never drains it: inject
-  `rest.ResolveShutdownHook(values)` (`rest.ShutdownHookToken`) and call it
-  from a pre-shutdown hook so requests finish before infrastructure closes. It
-  refuses new requests, drains within `Config.ShutdownTimeout`, cancels the
-  rest and waits `Config.AbortTimeout`; `rest.ErrAbandoned` reports handlers
-  that ignored their context. Without it the server only closes, undrained,
-  with the application's resources, or with the application context when
-  shutdown hooks are disabled. Set `Config.RequestTimeout` to bound
+  `rest.ErrServer`). The module drains it from a pre-shutdown hook
+  (`Server.Drain`, bounded by `Config.ShutdownTimeout`): it refuses new
+  requests, cancels the rest and waits `Config.AbortTimeout`, streamed bodies
+  included; `rest.ErrAbandoned` reports handlers that ignored their context.
+  It closes undrained only with the application context when shutdown hooks
+  are disabled. `readTimeout` defaults to 30s (negative disables it) and
+  `idleTimeout` to 120s. `writeTimeout` defaults to none (zero or negative):
+  set it only when no endpoint streams. Set `Config.RequestTimeout` to bound
   handlers (503 on expiry) and honor `ctx` in them; a `SendStream` body keeps
   its `ctx` until that deadline, so set it above the longest stream. `rest.ServerToken` resolves the `*rest.Server`
   (`Address`, `Routes`, `Probe`); tests use `Config{Host: "127.0.0.1"}` (port 0)
@@ -537,16 +570,29 @@ unit-of-work type, and test them against the "Store requirements" sections of
 - The sink's `Dependencies()` lists the runtime keys of the services it
   delivers through, and the sink must inject those services so that they are
   registered before the outbox.
-- Delivery is at least once. `inbox.ErrExpired` means "possibly applied":
-  dead-letter the message, never drop it. Read `outbox/README.md` and
-  `inbox/README.md` before using either.
+- The runtime starts both services and stops them at shutdown, before the
+  infrastructure closes: add no hook for them.
+- `outbox.Config.Retry.Budget` 0 means `DefaultRetryBudget` (10 attempts); a
+  negative budget retries without limit. `Retention` 0 means
+  `DefaultRetention` (7 days); a negative one keeps records forever.
+- `inbox.Config.Window` 0 means `DefaultWindow` (14 days); a negative one
+  keeps receipts forever. `Accept` requires `ProducedAt` unless the window is
+  negative.
+- Delivery is at least once and unordered, neither per destination nor per
+  key: a receiver that needs order restores it. `inbox.ErrExpired` means
+  "possibly applied": dead-letter the message, never drop it. Read
+  `outbox/README.md` and `inbox/README.md` before using either.
 
 ### Leases, cipher, observability
 
 - `lease.Register(lease.Options[S]().WithKey(…))` gives a
   `*lease.Registry[S]` (`react.LeaseRegistryToken`) over `react.LeaseStoreToken`
   (there is no built-in store: provide your own `lease.IStore`).
-  Its holder identity is the application's ID and tag; with a nil store the registry is nil and guards nothing. `Release`,
+  Its holder identity is the application's ID and tag; a missing store or empty instance ID fails composition with
+  `lease.ErrOptions`. The registry refreshes on the application lifecycle and
+  releases at shutdown (`WithLifecycle(false)` opts out); a lease's context
+  ends at its expiry (`lease.ErrExpired`). Send `lease.FenceOf(ctx)` with
+  downstream writes so they can reject a stale holder. `Release`,
   `Retain` and `Close` return store failures.
 - `cipher.Register()` provides the stateless `*cipher.Service`
   (`cipher.ServiceToken`); `Import` the module where it is injected. The
@@ -556,7 +602,10 @@ unit-of-work type, and test them against the "Store requirements" sections of
   - encryption: `AES256GCM()`, `AES128GCM()`, `ChaCha20Poly1305()`,
     `XChaCha20Poly1305()` give `Encrypt(ctx, key, plaintext, associatedData...)`
     and `Decrypt(ctx, key, ciphertext, associatedData...)` (32-byte keys; 16 for
-    AES-128). `Decrypt` only opens its own algorithm's ciphertexts;
+    AES-128). `Decrypt` only opens its own algorithm's ciphertexts; for key
+    rotation, `algorithm.Keyring(cipher.KeyringOptions{Keys, Primary, Unkeyed})`
+    gives `Encrypt`/`Decrypt` carrying an authenticated key ID, plus
+    `NeedsRotation` (`ErrUnknownKey`);
   - hashing: `SHA256()`, `SHA384()`, `SHA512()`, `SHA512_256()`, `SHA3_256()`,
     `SHA3_512()`, `BLAKE2b_256()`, `BLAKE2b_512()` give `Digest`,
     `DigestReader`, `New`, `Size` and the keyed `HMAC`, `VerifyHMAC`, `NewHMAC`;
@@ -572,7 +621,9 @@ unit-of-work type, and test them against the "Store requirements" sections of
 - `service.PasswordHasher(cipher.PasswordOptions{})` validates the argon2id
   cost settings once (zero fields take the RFC 9106 defaults) and returns an
   immutable `*cipher.PasswordHasher` to share: `Hash`, `Verify`, `NeedsRehash`
-  (argon2id, with bcrypt accepted on verify; `ErrPasswordMismatch`).
+  (argon2id, with bcrypt accepted on verify; `ErrPasswordMismatch`). Hash and
+  Verify wait for one of `MaxConcurrent` slots (default GOMAXPROCS); when ctx
+  ends first they return `ErrPasswordHasherBusy`.
 - `observability.Module()` provides the logger (from `react.LoggerConfigToken`)
   and a new `*observability.Service` per consumer. A service without a logger
   returns `observability.ErrNoLogger`; set it once with `SetLogger`. Enrich
@@ -582,7 +633,17 @@ unit-of-work type, and test them against the "Store requirements" sections of
 ## 8. Shutdown and health
 
 - Register resource close work with `lifecycle.AddHook`; work that must finish
-  before resources close (draining workers) with `AddPreShutdownHook`.
+  before resources close (draining workers) with `AddPreShutdownHook`. Each
+  group runs in reverse registration order, so register a resource after the
+  resources it depends on. All hooks together are bounded by
+  `application.Options().WithShutdownTimeout` (default 25s). `WithCloseTimeout`
+  keeps part of it for the close hooks (zero means a fifth, 5s by default);
+  the pre-shutdown hooks get the rest. If they overrun it, the close hooks
+  start anyway and get what is left, at least the close timeout. A negative
+  close timeout, or one not below the shutdown timeout, fails composition
+  with `ErrBootstrap`. `lifecycle.Shutdown()` returns an error
+  (`ErrShutdownTimeout`, hook panics).
+  The rest server, runtime services and lease registry stop themselves.
 - React's infrastructure modules close their own clients and pools: don't close
   a resolved pool, client or connection yourself.
 - Infrastructure services implement `react.IHealthChecker` (`Probe(ctx)`).

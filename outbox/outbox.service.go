@@ -18,7 +18,8 @@ import (
 
 // Service appends records inside the consumer's unit of work and
 // delivers them through the consumer's sink. It is a runtime.IDynamicService:
-// the ConfigurationService starts, stops and updates it. Append and Replay
+// the ConfigurationService starts, stops and updates it, and stops it at
+// application shutdown, before the infrastructure it uses closes. Append and Replay
 // work in every status; each reads one snapshot of the current config per
 // call, so an update never races with them.
 type Service[Tx any] struct {

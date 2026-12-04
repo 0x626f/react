@@ -46,10 +46,10 @@ func (service *Service) declare(ctx context.Context, owner string, topology Topo
 	for {
 		// Readiness is awaited without the lock: the reconnect that makes the
 		// service ready takes declareMu to reapply the registry.
-		if err = service.WaitReadyContext(ctx); err != nil {
+		if err = service.WaitReady(ctx); err != nil {
 			return fmt.Errorf("rmq: declare %q: %w", owner, err)
 		}
-		retry, err := service.declareOnce(owner, shot)
+		retry, err := service.declareOnce(ctx, owner, shot)
 		if !retry {
 			return err
 		}
@@ -58,8 +58,9 @@ func (service *Service) declare(ctx context.Context, owner string, topology Topo
 
 // declareOnce declares shot on the current connection and, once the broker
 // accepted it, records it for owner. It reports retry when the connection was
-// lost, so that Declare waits for the reconnect and tries again.
-func (service *Service) declareOnce(owner string, shot snapshot) (bool, error) {
+// lost, so that Declare waits for the reconnect and tries again. The topology
+// timeout bounds the broker calls, derived from ctx.
+func (service *Service) declareOnce(ctx context.Context, owner string, shot snapshot) (bool, error) {
 	service.declareMu.Lock()
 	defer service.declareMu.Unlock()
 	if service.Restarting() {
@@ -68,7 +69,7 @@ func (service *Service) declareOnce(owner string, shot snapshot) (bool, error) {
 	if err := service.checkConflicts(owner, shot); err != nil {
 		return false, err
 	}
-	err := service.apply(shot)
+	err := service.applyWithin(ctx, shot)
 	switch {
 	case err == nil:
 		// declareMu keeps other declarations out since the conflict check.
@@ -200,7 +201,7 @@ func (service *Service) reapply(ctx context.Context, pending, retryHard bool) er
 		if hard && !retryHard || pending && !waiting {
 			continue
 		}
-		err := service.apply(registry[owner])
+		err := service.applyWithin(ctx, registry[owner])
 		if err == nil {
 			delete(unapplied, owner)
 			service.forgetRejection(owner)
@@ -312,6 +313,37 @@ func recoverable(err error) bool {
 	return !ok || amqpErr.Recover
 }
 
+// errTopologyTimeout is the cause of a topology application that exceeded the
+// topology timeout.
+var errTopologyTimeout = errors.New("rmq: topology timeout")
+
+// applyWithin is apply bounded by the topology timeout, a child of ctx.
+// amqp091 calls take no context, so when the timeout passes the connection is
+// closed: the pending calls fail as a lost connection, and the reconnect
+// retries. Only the timeout closes it: when ctx itself ends first, the calls
+// run on to their end.
+func (service *Service) applyWithin(ctx context.Context, shot snapshot) error {
+	if shot.empty() {
+		return nil
+	}
+	timeout := service.config().topologyTimeout()
+	bounded, cancel := context.WithTimeoutCause(ctx, timeout, errTopologyTimeout)
+	defer cancel()
+	stop := context.AfterFunc(bounded, func() {
+		if !errors.Is(context.Cause(bounded), errTopologyTimeout) {
+			return
+		}
+		service.logWarning("RabbitMQ topology declaration exceeded %s; reconnecting", timeout)
+		_ = service.closeConnection()
+	})
+	defer stop()
+	err := service.apply(shot)
+	if err != nil && errors.Is(context.Cause(bounded), errTopologyTimeout) {
+		return fmt.Errorf("%w: %w", errTopologyTimeout, err)
+	}
+	return err
+}
+
 // apply declares shot on a channel of the current connection, in dependency
 // order: dead-letter queues, exchanges, queues, then routes.
 func (service *Service) apply(shot snapshot) error {
@@ -353,19 +385,37 @@ func declareQueue(channel IChannel, queue Queue) error {
 	return nil
 }
 
-// openRaw opens a channel on the current connection without waiting for
-// readiness.
+// openRaw opens a channel on the current consumer connection without waiting
+// for readiness.
 func (service *Service) openRaw() (IChannel, error) {
-	if service.open != nil {
-		return service.open()
-	}
 	service.mu.RLock()
 	connection := service.connection
 	service.mu.RUnlock()
+	return service.openOn(connection)
+}
+
+// openPublisher opens a channel on the current publisher connection without
+// waiting for readiness.
+func (service *Service) openPublisher() (IChannel, error) {
+	service.mu.RLock()
+	connection := service.publisher
+	service.mu.RUnlock()
+	return service.openOn(connection)
+}
+
+// openOn opens a channel on connection, or with service.open in tests.
+func (service *Service) openOn(connection IConnection) (IChannel, error) {
+	if service.open != nil {
+		return service.open()
+	}
 	if connection == nil || connection.IsClosed() {
 		return nil, errConnectionLost
 	}
-	return connection.Channel()
+	channel, err := connection.Channel()
+	if err != nil {
+		return nil, err
+	}
+	return channel, nil
 }
 
 // Readiness reports the connection, the topology registry and the consumers

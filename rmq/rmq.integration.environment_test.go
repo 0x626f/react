@@ -52,7 +52,7 @@ func integrationBroker(t *testing.T, configure ...func(*application.RegisterOpti
 	if err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(lifecycle.Shutdown)
+	t.Cleanup(func() { _ = lifecycle.Shutdown() })
 	service, err := gioc.Get[*Service](container, ServiceToken)
 	if err != nil {
 		t.Fatal(err)
@@ -66,7 +66,7 @@ func uniqueName(prefix string) string { return fmt.Sprintf("%s-%d", prefix, time
 func deleteLater(t *testing.T, service *Service, queues []string, exchanges []string) {
 	t.Helper()
 	t.Cleanup(func() {
-		channel, err := service.ChannelContext(context.Background())
+		channel, err := service.Channel(context.Background())
 		if err != nil {
 			return
 		}

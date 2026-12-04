@@ -7,10 +7,10 @@ var (
 	// *react.FieldError naming the field.
 	ErrConfig = errors.New("rest: invalid configuration")
 	// ErrRegistration rejects an invalid Register call: an empty, duplicate or
-	// reserved token (the module's own, ServerToken and ShutdownHookToken, and
-	// ServerInjections), a nil or zero provider, constructor or handler, a handler
-	// with an invalid config, an empty injection, a constructor that returned
-	// nil, or an invalid prefix.
+	// reserved token (the module's own, ServerToken, and ServerInjections), a
+	// nil or zero provider, constructor or handler, a handler with an invalid
+	// config, an empty injection, a constructor that returned nil, or an
+	// invalid prefix.
 	ErrRegistration = errors.New("rest: invalid registration")
 	// ErrRoute rejects a controller's resources: none, a nil or repeated
 	// resource, a malformed path or constraint arguments, no or a nil endpoint,
@@ -27,8 +27,9 @@ var (
 	// ErrAbandoned reports requests that kept running after a stop ended
 	// their context and its abort wait (Config.AbortTimeout) ran out.
 	ErrAbandoned = errors.New("rest: requests outlived the shutdown")
-	// ErrPanic wraps a recovered panic. From a pipeline stage, the exception
-	// filters receive it; from a handler, a filter or the response's
-	// writing, the default answer, 500, is written.
+	// ErrPanic is wrapped by the *PanicError of a recovered panic. From a
+	// pipeline stage, the exception filters receive it; from a handler, a
+	// filter or the response's writing, the default answer, 500, is written.
+	// The default answer logs the panic's stack.
 	ErrPanic = errors.New("rest: request handler panicked")
 )

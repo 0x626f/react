@@ -9,10 +9,6 @@ import (
 	"github.com/0x626f/react/observability"
 )
 
-// routeKey is the fiber local under which a pipeline leaves its route
-// pattern for the access log.
-type routeKey struct{}
-
 // AccessLogConfig describes the handler AccessLog builds. Create it with
 // NewAccessLogConfig and configure it with the With methods; each returns the
 // config for chaining and replaces the value set before. AccessLog reads the
@@ -88,8 +84,7 @@ func AccessLog(config *AccessLogConfig) *Handler {
 			if level == author.NONE {
 				return
 			}
-			route, _ := native.Locals(routeKey{}).(string)
-			server.logAt(level, "HTTP %s %s %d %sms%s", native.Method(), route, native.Response().StatusCode(), elapsed, requestIdSuffix(requestIdOf(native)))
+			server.logAt(level, "HTTP %s %s %d %sms%s", native.Method(), routeOf(native), native.Response().StatusCode(), elapsed, requestIdSuffix(requestIdOf(native)))
 		}
 		server.accessLogs = append(server.accessLogs, record)
 		return func(native fiberext.Context) error {

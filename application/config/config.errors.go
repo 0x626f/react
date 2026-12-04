@@ -13,6 +13,7 @@ var (
 	ErrType = errors.New("config: type is not a struct")
 	// ErrFormat rejects an unsupported file extension.
 	ErrFormat = errors.New("config: unsupported file format")
-	// ErrDecode reports invalid environment input.
+	// ErrDecode reports environment, dotenv or structured file input that does
+	// not decode; its message never quotes the value.
 	ErrDecode = errors.New("config: invalid input")
 )

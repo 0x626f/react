@@ -20,14 +20,17 @@ type confirmingChannel interface {
 // PublishConfirmed publishes to exchange (the default exchange when empty) and
 // returns once the broker confirmed it within ctx: ErrUnroutable when a
 // Mandatory publication reached no queue, ErrNacked when the broker refused
-// it, ErrPublication when the publication has no Routing. A timeout or a lost
-// connection after the send leaves acceptance uncertain, so the caller treats
-// the error as retryable.
+// it, ErrPublication when the publication has no Routing, and ErrBlocked,
+// without sending, while a resource alarm blocks publishing. A timeout or a
+// lost connection after the send leaves acceptance uncertain, so the caller
+// treats the error as retryable.
 //
-// The publication goes on an idle confirm-mode channel of the service, or on
-// a new one; each channel carries one publication at a time, so a returned
-// message is never attributed to another publication. Concurrent calls use
-// separate channels and never wait for each other.
+// The publication goes on an idle confirm-mode channel of the service's
+// publisher connection, or on a new one; each channel carries one
+// publication at a time, so a returned message is never attributed to
+// another publication. Concurrent calls use separate channels, up to
+// ModuleConfig.MaxConfirmChannels; beyond it a call waits within ctx for a
+// channel to come free.
 func PublishConfirmed(ctx context.Context, service *Service, exchange string, publication *Publication) error {
 	if ctx == nil {
 		return fmt.Errorf("rabbit publish context is required")
@@ -41,22 +44,16 @@ func PublishConfirmed(ctx context.Context, service *Service, exchange string, pu
 	if err := service.checkTopology(exchange, publication.Destination); err != nil {
 		return err
 	}
+	if err := service.checkBlocked(); err != nil {
+		return err
+	}
 	channel, err := service.confirms.take(ctx, service)
 	if err != nil {
 		return err
 	}
 	err = channel.publish(ctx, exchange, publication)
-	service.confirms.give(channel, err, service.idleConfirmChannels())
+	service.confirms.give(channel, err, service.config().idleConfirmChannels())
 	return err
-}
-
-// idleConfirmChannels is the configured number of idle confirm-mode channels
-// to keep.
-func (service *Service) idleConfirmChannels() int {
-	if service.Config == nil || service.Config.IdleConfirmChannels == 0 {
-		return DefaultIdleConfirmChannels
-	}
-	return service.Config.IdleConfirmChannels
 }
 
 // confirmed is a channel in confirm mode with its return listener.
@@ -108,26 +105,63 @@ func wasReturned(returned <-chan amqp091.Return) bool {
 	}
 }
 
-// confirmPool keeps the idle confirm-mode channels of one service. A channel
-// of a lost connection is closed, and dropped when it is next taken.
+// confirmPool keeps the confirm-mode channels of one service: it counts the
+// open ones, idle or busy, and keeps the idle ones for reuse. A channel of a
+// lost connection is closed, and dropped when it is next taken.
 type confirmPool struct {
 	mu   sync.Mutex
 	idle []*confirmed
+	// open counts the channels taken or idle, and those being opened.
+	open int
+	// freed closes when a channel goes idle or is closed; nil until a caller
+	// waits.
+	freed chan struct{}
 }
 
-// take returns an idle open channel, or opens one within ctx.
+// take returns an idle open channel, or opens one on the publisher
+// connection within ctx. When the service's MaxConfirmChannels are open and
+// none is idle, it waits within ctx for one to be given back.
 func (pool *confirmPool) take(ctx context.Context, service *Service) (*confirmed, error) {
-	pool.mu.Lock()
-	for len(pool.idle) > 0 {
-		last := pool.idle[len(pool.idle)-1]
-		pool.idle = pool.idle[:len(pool.idle)-1]
-		if !last.channel.IsClosed() {
+	limit := service.config().maxConfirmChannels()
+	for {
+		pool.mu.Lock()
+		for len(pool.idle) > 0 {
+			last := pool.idle[len(pool.idle)-1]
+			pool.idle = pool.idle[:len(pool.idle)-1]
+			if !last.channel.IsClosed() {
+				pool.mu.Unlock()
+				return last, nil
+			}
+			pool.open--
+		}
+		if pool.open < limit {
+			pool.open++
 			pool.mu.Unlock()
-			return last, nil
+			channel, err := pool.openConfirmed(ctx, service)
+			if err != nil {
+				pool.release()
+			}
+			return channel, err
+		}
+		if pool.freed == nil {
+			pool.freed = make(chan struct{})
+		}
+		freed := pool.freed
+		pool.mu.Unlock()
+		select {
+		case <-freed:
+		case <-ctx.Done():
+			return nil, fmt.Errorf("rmq: wait for one of %d confirm channels: %w", limit, ctx.Err())
+		case <-service.done():
+			return nil, fmt.Errorf("rmq: wait for a confirm channel: %w", service.Ctx.Err())
 		}
 	}
-	pool.mu.Unlock()
-	opened, err := service.ChannelContext(ctx)
+}
+
+// openConfirmed opens a channel on the publisher connection within ctx and
+// puts it in confirm mode.
+func (pool *confirmPool) openConfirmed(ctx context.Context, service *Service) (*confirmed, error) {
+	opened, err := service.channel(ctx, service.openPublisher)
 	if err != nil {
 		return nil, err
 	}
@@ -139,6 +173,22 @@ func (pool *confirmPool) take(ctx context.Context, service *Service) (*confirmed
 	return channel, nil
 }
 
+// release forgets one open channel and wakes the waiting callers.
+func (pool *confirmPool) release() {
+	pool.mu.Lock()
+	defer pool.mu.Unlock()
+	pool.open--
+	pool.wakeLocked()
+}
+
+// wakeLocked wakes the callers waiting for a channel; pool.mu is held.
+func (pool *confirmPool) wakeLocked() {
+	if pool.freed != nil {
+		close(pool.freed)
+		pool.freed = nil
+	}
+}
+
 // give keeps channel for the next publication when the outcome err leaves
 // no confirmation or return pending on it and fewer than limit channels are
 // idle, and otherwise closes it.
@@ -147,9 +197,11 @@ func (pool *confirmPool) give(channel *confirmed, err error, limit int) {
 	pool.mu.Lock()
 	if settled && len(pool.idle) < limit && !channel.channel.IsClosed() {
 		pool.idle = append(pool.idle, channel)
+		pool.wakeLocked()
 		pool.mu.Unlock()
 		return
 	}
 	pool.mu.Unlock()
 	_ = channel.channel.Close()
+	pool.release()
 }

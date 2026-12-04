@@ -40,12 +40,8 @@ func TestOutboxConfigValidateRejectsEachInvalidField(t *testing.T) {
 		{"no retry delay", func(config *Config) { config.Retry.Delay = 0 }, "retry.delay"},
 		{"max delay below the delay", func(config *Config) { config.Retry.MaxDelay = react.Duration(time.Millisecond) }, "retry.maxDelay"},
 		{"negative max delay", func(config *Config) { config.Retry.MaxDelay = -1 }, "retry.maxDelay"},
-		{"negative budget", func(config *Config) { config.Retry.Budget = -1 }, "retry.budget"},
-		{"negative retention", func(config *Config) { config.Retention = -1 }, "retention"},
-		{"retention without a purge interval", func(config *Config) { config.Retention, config.PurgeBatch = react.Duration(time.Hour), 1 }, "purgeInterval"},
-		{"retention without a purge batch", func(config *Config) {
-			config.Retention, config.PurgeInterval = react.Duration(time.Hour), react.Duration(time.Minute)
-		}, "purgeBatch"},
+		{"negative purge interval", func(config *Config) { config.PurgeInterval = -1 }, "purgeInterval"},
+		{"negative purge batch", func(config *Config) { config.PurgeBatch = -1 }, "purgeBatch"},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
@@ -70,6 +66,10 @@ func TestOutboxConfigValidateAcceptsValidConfigs(t *testing.T) {
 	if err := config.Validate(); err != nil {
 		t.Fatalf("Validate() with retention and a budget = %v", err)
 	}
+	config.Retention, config.Retry.Budget = -1, -1
+	if err := config.Validate(); err != nil {
+		t.Fatalf("Validate() keeping records forever with no budget = %v", err)
+	}
 	if err := (*Config)(nil).Validate(); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("nil Validate() = %v, want ErrInvalid", err)
 	}
@@ -93,14 +93,39 @@ func TestRetryTracksAttemptsOnlyForABudgetOrAGrowingDelay(t *testing.T) {
 		retry Retry
 		want  bool
 	}{
-		{Retry{Delay: second}, false},
-		{Retry{Delay: second, MaxDelay: second}, false},
-		{Retry{Delay: second, MaxDelay: 2 * second}, true},
+		{Retry{Delay: second}, true},
+		{Retry{Delay: second, Budget: -1}, false},
+		{Retry{Delay: second, MaxDelay: second, Budget: -1}, false},
+		{Retry{Delay: second, MaxDelay: 2 * second, Budget: -1}, true},
 		{Retry{Delay: second, Budget: 3}, true},
 	}
 	for _, test := range tests {
 		if got := test.retry.tracksAttempts(); got != test.want {
 			t.Errorf("%+v tracksAttempts() = %v, want %v", test.retry, got, test.want)
 		}
+	}
+}
+
+func TestConfigZeroValuesUseTheDocumentedDefaults(t *testing.T) {
+	config := validConfig()
+	if got := config.retention(); got != DefaultRetention {
+		t.Errorf("retention() = %s, want DefaultRetention", got)
+	}
+	if got := config.purgeInterval(); got != DefaultPurgeInterval {
+		t.Errorf("purgeInterval() = %s, want DefaultPurgeInterval", got)
+	}
+	if got := config.purgeBatch(); got != DefaultPurgeBatch {
+		t.Errorf("purgeBatch() = %d, want DefaultPurgeBatch", got)
+	}
+	if got := config.Retry.limit(); got != DefaultRetryBudget {
+		t.Errorf("limit() = %d, want DefaultRetryBudget", got)
+	}
+	config.Retention, config.PurgeInterval, config.PurgeBatch, config.Retry.Budget = react.Duration(time.Hour), react.Duration(time.Second), 7, 4
+	if config.retention() != time.Hour || config.purgeInterval() != time.Second || config.purgeBatch() != 7 || config.Retry.limit() != 4 {
+		t.Errorf("explicit values were not kept: %+v", config)
+	}
+	config.Retention, config.Retry.Budget = -1, -1
+	if config.retention() != 0 || config.Retry.limit() != 0 {
+		t.Errorf("negative values give retention %s and budget %d, want 0 (none) for both", config.retention(), config.Retry.limit())
 	}
 }

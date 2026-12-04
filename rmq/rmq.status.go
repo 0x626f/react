@@ -167,3 +167,13 @@ func (service *Service) report(endpoint, code, format string, args ...any) {
 	}
 	_ = service.Observability.Info(ctx, format, args...)
 }
+
+// warn writes one structured warning record, like report without a code.
+func (service *Service) warn(endpoint, format string, args ...any) {
+	if service.Observability == nil {
+		service.logWarning("RabbitMQ endpoint %s: "+format, append([]any{endpoint}, args...)...)
+		return
+	}
+	ctx := observability.WithAttribute(context.Background(), "component", "rmq")
+	_ = service.Observability.Warning(observability.WithAttribute(ctx, "endpoint", endpoint), format, args...)
+}

@@ -9,8 +9,9 @@ import (
 	"github.com/0x626f/react"
 )
 
-// Provider registers one controller, global middleware or global interceptor
-// of the module. Create it with Controller, Middleware or Interceptor.
+// Provider registers one controller, global middleware, global guard or
+// global interceptor of the module. Create it with Controller, Middleware,
+// Guard or Interceptor.
 type Provider[T any] struct {
 	token       gioc.Token
 	injections  []gioc.Token
@@ -31,6 +32,16 @@ func Middleware(token gioc.Token, injections []gioc.Token, constructor gioc.Cons
 	return newProvider(token, injections, constructor)
 }
 
+// Guard registers a global guard under token, with the injections listed:
+// it runs for every endpoint of every controller, before the resources' and
+// endpoints' own guards, so that a controller added without guards is not
+// public by mistake. An endpoint the guard must let through says so with a
+// value the guard reads (Resource.WithValue, Operation.WithValue). The token
+// is private to the module.
+func Guard(token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[IGuard]) *Provider[IGuard] {
+	return newProvider(token, injections, constructor)
+}
+
 // Interceptor registers a global interceptor under token, with the injections
 // listed: it wraps every controller. An interceptor that only some
 // controllers use goes in their resources (Resource.WithInterceptors). The
@@ -42,7 +53,7 @@ func Interceptor(token gioc.Token, injections []gioc.Token, constructor gioc.Con
 // reservedTokens are the tokens no registered provider may take: the
 // module's own and those the server injects, which a provider of the module
 // would shadow.
-var reservedTokens = slices.Concat([]gioc.Token{ServerToken, ShutdownHookToken}, ServerInjections)
+var reservedTokens = slices.Concat([]gioc.Token{ServerToken}, ServerInjections)
 
 func newProvider[T any](token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[T]) *Provider[T] {
 	return &Provider[T]{token: token, injections: slices.Clone(injections), constructor: constructor}
@@ -87,12 +98,13 @@ type plan struct {
 	handlers     []*Handler
 	controllers  []gioc.Token
 	middlewares  []gioc.Token
+	guards       []gioc.Token
 	interceptors []gioc.Token
 }
 
 // tokens are every provider token of the plan, which the server injects.
 func (plan *plan) tokens() []gioc.Token {
-	return slices.Concat(plan.controllers, plan.middlewares, plan.interceptors)
+	return slices.Concat(plan.controllers, plan.middlewares, plan.guards, plan.interceptors)
 }
 
 // collector gathers the providers of Register and every reason they fail.
@@ -128,11 +140,10 @@ func collect[T any](collector *collector, kind string, providers []*Provider[T])
 
 // Register builds the REST module, the only entry point of the package: an
 // HTTP server (ServerToken, exported) that mounts every controller under the
-// prefix and listens once the container constructs it, and its ShutdownHook
-// (ShutdownHookToken, exported). The application
+// prefix and listens once the container constructs it. The application
 // provides the *Config (ProvideConfig), the application module and a logger;
-// the constructors of the controllers and of the global middlewares and
-// interceptors resolve from the modules the result imports, so call Import on
+// the constructors of the controllers and of the global middlewares, guards
+// and interceptors resolve from the modules the result imports, so call Import on
 // it for the services they inject. Their tokens are private to the module. A
 // container holds one such module, so all controllers go into one Options
 // chain; a feature package exports its Controller providers for that chain.
@@ -141,16 +152,16 @@ func collect[T any](collector *collector, kind string, providers []*Provider[T])
 // Each of a controller's resources lists its endpoints, a method and a handler
 // each, and says what applies to its path: its middlewares, guards,
 // interceptors and exception filters; an endpoint adds its own. A request runs
-// the global, the resource's and the endpoint's middlewares, the resource's
-// then the endpoint's guards, the global interceptors around the resource's
-// around the endpoint's, and the handler; an error goes to the endpoint's
-// exception filters, then the resource's, then the default answer (see
-// IExceptionFilter).
+// the global, the resource's and the endpoint's middlewares, the global, the
+// resource's then the endpoint's guards, the global interceptors around the
+// resource's around the endpoint's, and the handler; an error goes to the
+// endpoint's exception filters, then the resource's, then the default answer
+// (see IExceptionFilter).
 //
-// The module does not drain the server: the consumer injects the ShutdownHook
-// and calls it when requests should stop, for example from a pre-shutdown
-// hook. When the application closes its resources, the server closes without
-// a drain (Server.Close) if the hook did not stop it before. When the
+// The module drains the server (Server.Drain) from a pre-shutdown hook of the
+// application lifecycle, so that requests finish before the resources they
+// use close, and closes it (Server.Close) from a shutdown hook; a stop that
+// began before, such as a Drain of your own, makes both wait for it. When the
 // application runs no shutdown hooks (application WithShutdownHooks(false)),
 // the server closes, without a drain, when the application context ends.
 //
@@ -169,6 +180,7 @@ func Register(options *RegisterOptions) *gioc.Module {
 		controllers:  collect(collector, "controller", options.controllers),
 		interceptors: collect(collector, "interceptor", options.interceptors),
 		middlewares:  collect(collector, "middleware", options.middlewares),
+		guards:       collect(collector, "guard", options.guards),
 	}
 	if prefix := options.prefix; prefix != "" {
 		if compiled, err := compilePattern(prefix); err != nil || prefix == "/" || compiled.fiber != prefix {
@@ -188,20 +200,13 @@ func Register(options *RegisterOptions) *gioc.Module {
 		failure := collector.failure
 		return module.Provide(gioc.FactoryProvider(ServerToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (*Server, error) {
 			return nil, failure
-		}), true), shutdownHookProvider())
+		}), true))
 	}
 	injections := slices.Concat(ServerInjections, plan.tokens())
 	server := gioc.FactoryProvider(ServerToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*Server, error) {
 		return newServer(plan, values)
 	}), true)
-	return module.Provide(append(collector.providers, server, shutdownHookProvider())...)
-}
-
-// shutdownHookProvider provides the server's ShutdownHook, exported.
-func shutdownHookProvider() gioc.IProvider {
-	return gioc.FactoryProvider(ShutdownHookToken, gioc.NewFactory(gioc.Inject(ServerToken), gioc.Singleton, func(values gioc.Injections) (ShutdownHook, error) {
-		return ResolveServer(values).shutdownHook, nil
-	}), true)
+	return module.Provide(append(collector.providers, server)...)
 }
 
 // ResolveServer returns the *Server injected as ServerToken. It panics when

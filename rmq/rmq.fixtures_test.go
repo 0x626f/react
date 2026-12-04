@@ -198,24 +198,64 @@ func (lifecycle *recordingLifecycle) add(tier *[]func(), hook func()) {
 	*tier = append(*tier, hook)
 }
 
-// Shutdown runs the pre-shutdown hooks, then the shutdown hooks.
-func (lifecycle *recordingLifecycle) Shutdown() {
+// Shutdown runs the pre-shutdown hooks, then the shutdown hooks, each group in
+// reverse registration order, as the application lifecycle does.
+func (lifecycle *recordingLifecycle) Shutdown() error {
 	lifecycle.mu.Lock()
-	hooks := slices.Concat(lifecycle.preShutdown, lifecycle.shutdown)
+	preShutdown, shutdown := slices.Clone(lifecycle.preShutdown), slices.Clone(lifecycle.shutdown)
 	lifecycle.mu.Unlock()
+	slices.Reverse(preShutdown)
+	slices.Reverse(shutdown)
+	hooks := slices.Concat(preShutdown, shutdown)
 	for _, hook := range hooks {
 		hook()
 	}
+	return nil
 }
 
 // fakeConnection is an IConnection whose channels come from Service.open.
 type fakeConnection struct {
 	mu     sync.Mutex
 	closed bool
+	// blocks is the listener NotifyBlocked registered; a test sends to it as
+	// the broker does at a resource alarm.
+	blocks chan amqp091.Blocking
+	// channels counts the calls of Channel.
+	channels int
+	// closing closes with the connection; nil until whenClosed asks for it.
+	closing chan struct{}
+}
+
+// whenClosed closes once the connection is closed.
+func (connection *fakeConnection) whenClosed() <-chan struct{} {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	if connection.closing == nil {
+		connection.closing = make(chan struct{})
+		if connection.closed {
+			close(connection.closing)
+		}
+	}
+	return connection.closing
 }
 
 func (connection *fakeConnection) NotifyClose(notifications chan Error) chan Error {
 	return notifications
+}
+
+func (connection *fakeConnection) NotifyBlocked(blocks chan amqp091.Blocking) chan amqp091.Blocking {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	connection.blocks = blocks
+	return blocks
+}
+
+// block sends a block or an unblock to the registered listener.
+func (connection *fakeConnection) block(block amqp091.Blocking) {
+	connection.mu.Lock()
+	blocks := connection.blocks
+	connection.mu.Unlock()
+	blocks <- block
 }
 
 func (connection *fakeConnection) IsClosed() bool {
@@ -225,14 +265,27 @@ func (connection *fakeConnection) IsClosed() bool {
 }
 
 func (connection *fakeConnection) Channel() (*amqp091.Channel, error) {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	connection.channels++
 	return nil, errConnectionLost
 }
 
 func (connection *fakeConnection) Close() error {
 	connection.mu.Lock()
 	defer connection.mu.Unlock()
+	if !connection.closed && connection.closing != nil {
+		close(connection.closing)
+	}
 	connection.closed = true
 	return nil
+}
+
+// opened is the number of channels asked of the connection.
+func (connection *fakeConnection) opened() int {
+	connection.mu.Lock()
+	defer connection.mu.Unlock()
+	return connection.channels
 }
 
 // scriptedConsumer is an IConsumer whose handler is a function.

@@ -13,6 +13,7 @@ import (
 	"github.com/0x626f/fiberext"
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
+	"github.com/valyala/fasthttp"
 )
 
 // rolesKey is the resource value guards read the required role from.
@@ -299,5 +300,137 @@ func TestHandlersThatRunAfterThePipelineSeeARequestContextThatDidNotEnd(t *testi
 	harness.call(t, http.MethodGet, "/ping", "").expect(t, http.StatusOK, "pong")
 	if err := <-after; err != nil {
 		t.Fatalf("context after the pipeline = %v, want it still live", err)
+	}
+}
+
+// BenchmarkPipelineServesARequest measures one request through a global
+// middleware, a guard, a global interceptor and the handler, without the
+// network: the allocations are the server's and fiber's.
+func BenchmarkPipelineServesARequest(b *testing.B) {
+	pass := MiddlewareFunc(func(ctx context.Context, request IRequest, next Next) (IResponse, error) { return next(ctx) })
+	harness := mustCompose(b, Options().
+		WithMiddlewares(Middleware("Pass", nil, value[IMiddleware](pass))).
+		WithInterceptors(Interceptor("Wrap", nil, value[IInterceptor](InterceptorFunc(pass)))).
+		WithControllers(Controller("Ping", nil, value[IController](&controller{resources: []*Resource{
+			NewResource("/ping").
+				WithGuards(GuardFunc(func(context.Context, IRequest) (bool, error) { return true, nil })).
+				WithEndpoint(Get(func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil })),
+		}}))))
+	handler := harness.server.app.Handler()
+	native := &fasthttp.RequestCtx{}
+	native.Request.SetRequestURI("/ping")
+	b.ReportAllocs()
+	for b.Loop() {
+		handler(native)
+		if native.Response.StatusCode() != http.StatusOK {
+			b.Fatalf("status = %d, want 200", native.Response.StatusCode())
+		}
+		native.Response.Reset()
+		native.Request.ResetUserValues()
+	}
+}
+
+// publicKey marks a resource or an endpoint a global guard lets through.
+type publicKey struct{}
+
+func TestGlobalGuardsRunBeforeTheResourceAndEndpointGuards(t *testing.T) {
+	trace := &trace{}
+	guard := func(name string) GuardFunc {
+		return func(context.Context, IRequest) (bool, error) {
+			trace.add(name)
+			return true, nil
+		}
+	}
+	harness := mustCompose(t, Options().
+		WithGuards(Guard("First", nil, value[IGuard](guard("global:1"))), Guard("Second", nil, value[IGuard](guard("global:2")))).
+		WithControllers(Controller("Orders", nil, value[IController](&controller{resources: []*Resource{
+			NewResource("/orders").WithGuards(guard("resource")).
+				WithEndpoint(Get(func(context.Context, IRequest) (IResponse, error) { return OK("orders"), nil }).WithGuards(guard("endpoint"))),
+		}}))))
+
+	harness.call(t, http.MethodGet, "/orders", "").expect(t, http.StatusOK, "orders")
+	if want := []string{"global:1", "global:2", "resource", "endpoint"}; !slices.Equal(trace.all(), want) {
+		t.Fatalf("guards ran %v, want %v", trace.all(), want)
+	}
+}
+
+func TestGlobalGuardsProtectEveryControllerUnlessMarkedPublic(t *testing.T) {
+	authenticated := GuardFunc(func(_ context.Context, request IRequest) (bool, error) {
+		if request.Operation().Value(publicKey{}) == true || request.Resource().Value(publicKey{}) == true {
+			return true, nil
+		}
+		if request.Header("Authorization") == "" {
+			return false, Unauthorized("")
+		}
+		return true, nil
+	})
+	answer := func(context.Context, IRequest) (IResponse, error) { return OK("ok"), nil }
+	harness := mustCompose(t, Options().
+		WithGuards(Guard("Authenticated", nil, value[IGuard](authenticated))).
+		WithControllers(Controller("Articles", nil, value[IController](&controller{resources: []*Resource{
+			NewResource("/articles").
+				WithEndpoint(Get(answer).WithValue(publicKey{}, true)).
+				WithEndpoint(Post(answer)),
+			NewResource("/health").WithValue(publicKey{}, true).WithEndpoint(Get(answer)),
+			NewResource("/admin").WithEndpoint(Get(answer)),
+		}}))))
+
+	unauthorized := `{"statusCode":401,"message":"Unauthorized"}`
+	harness.call(t, http.MethodGet, "/articles", "").expect(t, http.StatusOK, "ok")
+	harness.call(t, http.MethodHead, "/articles", "").expect(t, http.StatusOK, "")
+	harness.call(t, http.MethodGet, "/health", "").expect(t, http.StatusOK, "ok")
+	harness.call(t, http.MethodPost, "/articles", "x").expect(t, http.StatusUnauthorized, unauthorized)
+	harness.call(t, http.MethodGet, "/admin", "").expect(t, http.StatusUnauthorized, unauthorized)
+	harness.call(t, http.MethodGet, "/admin", "", "Authorization", "Bearer token").expect(t, http.StatusOK, "ok")
+}
+
+func TestPanicsAreLoggedWithTheirStackButAnsweredWithout(t *testing.T) {
+	var caught error
+	harness := mustCompose(t, Options().WithControllers(
+		static("Panicking", MethodGet, NewResource("/panicking"), func(context.Context, IRequest) (IResponse, error) {
+			panic("controller broke")
+		}),
+		Controller("Filtered", nil, value[IController](&controller{resources: []*Resource{
+			NewResource("/filtered").
+				WithFilters(FilterFunc(func(_ context.Context, _ IRequest, err error) IResponse {
+					caught = err
+					return nil
+				})).
+				WithEndpoint(Get(func(context.Context, IRequest) (IResponse, error) { panic("filtered broke") })),
+		}})),
+	))
+
+	for _, path := range []string{"/panicking", "/filtered"} {
+		reply := harness.call(t, http.MethodGet, path, "")
+		reply.expect(t, http.StatusInternalServerError, `{"statusCode":500,"message":"Internal Server Error"}`)
+		if strings.Contains(reply.body, "goroutine") || strings.Contains(reply.body, "broke") {
+			t.Fatalf("%s answered %q, which reveals the panic", path, reply.body)
+		}
+	}
+	logged := harness.logger.logged()
+	if len(logged) != 2 {
+		t.Fatalf("logged %q, want both panics", logged)
+	}
+	for _, entry := range logged {
+		if !strings.Contains(entry, "panicked:") || !strings.Contains(entry, "goroutine ") || !strings.Contains(entry, "rest.pipeline_test.go") {
+			t.Fatalf("logged %q, want the panic with the stack of the panicking handler", entry)
+		}
+	}
+	panicked, ok := errors.AsType[*PanicError](caught)
+	if !ok || !errors.Is(caught, ErrPanic) || panicked.Value != "filtered broke" || len(panicked.Stack) == 0 {
+		t.Fatalf("the filter caught %v, want a *PanicError of ErrPanic with the value and the stack", caught)
+	}
+	if strings.Contains(caught.Error(), "goroutine") {
+		t.Fatalf("the panic's text %q holds the stack", caught.Error())
+	}
+}
+
+func TestPanicsOutsideThePipelineAreLoggedWithTheirStack(t *testing.T) {
+	harness := mustCompose(t, Options().WithHandlers(NewHandler(func(fiberext.Context) error { panic("handler broke") })))
+
+	reply := harness.call(t, http.MethodGet, "/anything", "")
+	reply.expect(t, http.StatusInternalServerError, `{"statusCode":500,"message":"Internal Server Error"}`)
+	if logged := harness.logger.logged(); len(logged) != 1 || !strings.Contains(logged[0], "handler broke") || !strings.Contains(logged[0], "rest.pipeline_test.go") {
+		t.Fatalf("logged %q, want the panic with the stack of the panicking handler", logged)
 	}
 }

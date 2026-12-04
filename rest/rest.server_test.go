@@ -1,11 +1,24 @@
 package rest
 
 import (
+	"bufio"
 	"context"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/tls"
+	"crypto/x509"
+	"crypto/x509/pkix"
+	"encoding/pem"
 	"errors"
+	"io"
+	"math/big"
 	"net"
 	"net/http"
+	"os"
+	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 	"time"
 
@@ -13,6 +26,7 @@ import (
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
 	"github.com/0x626f/react/observability"
+	"github.com/gofiber/fiber/v3"
 )
 
 func TestServerShutdownDrainsOpenRequests(t *testing.T) {
@@ -157,5 +171,181 @@ func TestServerRoutesListTheHeadRoutesFiberAddsForGetRoutes(t *testing.T) {
 	}
 	if routes := harness.server.Routes(); !slices.Equal(routes, want) {
 		t.Fatalf("routes = %v, want %v", routes, want)
+	}
+}
+
+// readUntilClosed reads conn until the server closes it, and fails the test
+// when that takes more than five seconds.
+func readUntilClosed(t *testing.T, conn net.Conn) {
+	t.Helper()
+	if err := conn.SetReadDeadline(time.Now().Add(5 * time.Second)); err != nil {
+		t.Fatalf("set deadline: %v", err)
+	}
+	if _, err := io.Copy(io.Discard, conn); err != nil {
+		if netError, ok := errors.AsType[net.Error](err); ok && netError.Timeout() {
+			t.Fatal("the server kept the connection open, want it closed by the timeout")
+		}
+	}
+}
+
+func TestReadTimeoutDisconnectsAClientThatSendsAPartialRequest(t *testing.T) {
+	config := localConfig()
+	config.ReadTimeout = react.Duration(100 * time.Millisecond)
+	harness, err := compose(t, config, Register(nil))
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	conn, err := net.Dial("tcp", harness.server.Address().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /ping HTTP/1.1\r\nHost: shop\r\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+
+	readUntilClosed(t, conn)
+}
+
+func TestIdleTimeoutClosesAnIdleKeepAliveConnection(t *testing.T) {
+	config := localConfig()
+	config.IdleTimeout = react.Duration(100 * time.Millisecond)
+	harness, err := compose(t, config, Register(Options().WithControllers(
+		static("Ping", MethodGet, NewResource("/ping"), func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil }),
+	)))
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	conn, err := net.Dial("tcp", harness.server.Address().String())
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	defer conn.Close()
+	if _, err := io.WriteString(conn, "GET /ping HTTP/1.1\r\nHost: shop\r\n\r\n"); err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	response, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("read response: %v", err)
+	}
+	response.Body.Close()
+	if response.StatusCode != http.StatusOK || response.Close {
+		t.Fatalf("response = %d, close %v, want 200 on a kept-alive connection", response.StatusCode, response.Close)
+	}
+
+	readUntilClosed(t, conn)
+}
+
+// selfSigned writes a certificate for 127.0.0.1 and its key into a
+// temporary directory and returns their files and a pool that trusts it.
+func selfSigned(t *testing.T) (certFile, keyFile string, roots *x509.CertPool) {
+	t.Helper()
+	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatalf("generate key: %v", err)
+	}
+	template := &x509.Certificate{
+		SerialNumber: big.NewInt(1),
+		Subject:      pkix.Name{CommonName: "rest test"},
+		NotBefore:    time.Now().Add(-time.Hour),
+		NotAfter:     time.Now().Add(time.Hour),
+		IPAddresses:  []net.IP{net.IPv4(127, 0, 0, 1)},
+		KeyUsage:     x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+	}
+	der, err := x509.CreateCertificate(rand.Reader, template, template, &key.PublicKey, key)
+	if err != nil {
+		t.Fatalf("create certificate: %v", err)
+	}
+	certificate, err := x509.ParseCertificate(der)
+	if err != nil {
+		t.Fatalf("parse certificate: %v", err)
+	}
+	privateKey, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatalf("marshal key: %v", err)
+	}
+	directory := t.TempDir()
+	certFile, keyFile = filepath.Join(directory, "server.pem"), filepath.Join(directory, "server.key")
+	if err := os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der}), 0o600); err != nil {
+		t.Fatalf("write certificate: %v", err)
+	}
+	if err := os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: privateKey}), 0o600); err != nil {
+		t.Fatalf("write key: %v", err)
+	}
+	roots = x509.NewCertPool()
+	roots.AddCert(certificate)
+	return certFile, keyFile, roots
+}
+
+func TestServerServesTLSWithTheConfiguredCertificate(t *testing.T) {
+	certFile, keyFile, roots := selfSigned(t)
+	config := localConfig()
+	config.CertFile, config.KeyFile = certFile, keyFile
+	harness, err := compose(t, config, Register(Options().WithControllers(
+		static("Ping", MethodGet, NewResource("/ping"), func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil }),
+	)))
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	transport := &http.Transport{TLSClientConfig: &tls.Config{RootCAs: roots, MaxVersion: tls.VersionTLS11}}
+	client := &http.Client{Transport: transport}
+	request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "https://"+harness.server.Address().String()+"/ping", nil)
+	if response, err := client.Do(request); err == nil {
+		response.Body.Close()
+		t.Fatal("a TLS 1.1 client was served, want TLS 1.2 or later only")
+	}
+
+	transport.TLSClientConfig.MaxVersion = 0
+	response, err := client.Do(request)
+	if err != nil {
+		t.Fatalf("GET over TLS: %v", err)
+	}
+	defer response.Body.Close()
+	body, _ := io.ReadAll(response.Body)
+	if response.StatusCode != http.StatusOK || string(body) != "pong" || response.TLS == nil {
+		t.Fatalf("reply = %d %q over TLS %v, want 200 pong over TLS", response.StatusCode, body, response.TLS != nil)
+	}
+}
+
+func TestServerFailsToComposeWithAnUnreadableCertificate(t *testing.T) {
+	config := localConfig()
+	config.CertFile, config.KeyFile = filepath.Join(t.TempDir(), "missing.pem"), filepath.Join(t.TempDir(), "missing.key")
+	if _, err := compose(t, config, Register(nil)); !errors.Is(err, ErrServer) {
+		t.Fatalf("compose = %v, want ErrServer for a certificate that cannot be read", err)
+	}
+}
+
+// failingListener fails every Accept with err.
+type failingListener struct {
+	net.Listener
+	err error
+}
+
+func (listener *failingListener) Accept() (net.Conn, error) { return nil, listener.err }
+
+func TestServeFailureIsLoggedAndReportedByProbe(t *testing.T) {
+	logger := &recordingLogger{}
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("listen: %v", err)
+	}
+	defer listener.Close()
+	failure := errors.New("accept failed")
+	server := &Server{
+		app:      fiber.New(),
+		listener: &failingListener{Listener: listener, err: failure},
+		logger:   logger,
+		ctx:      t.Context(),
+		served:   make(chan struct{}),
+	}
+
+	server.serve()
+
+	if logged := logger.logged(); len(logged) != 1 || !strings.Contains(logged[0], "stopped serving: accept failed") {
+		t.Fatalf("logged %q, want the serve failure", logged)
+	}
+	if err := server.Probe(t.Context()); !errors.Is(err, ErrServer) || !errors.Is(err, failure) {
+		t.Fatalf("probe = %v, want ErrServer with the failure", err)
 	}
 }

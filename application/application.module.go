@@ -1,13 +1,16 @@
 package application
 
 import (
+	"cmp"
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
 	"slices"
 	"sync"
 	"syscall"
+	"time"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -18,8 +21,9 @@ import (
 // (react.ApplicationLifecycleToken), the name, and the instance ID and tag. An
 // ID or tag not set with WithId or WithTag is generated once per module, as
 // "application-id-<uuid>" and "application-tag-<uuid>", so both tokens are
-// always provided. A missing name fails composition. Nil options are the
-// defaults of Options. Dynamic services come from runtime.Register.
+// always provided. A missing name or a negative shutdown timeout fails
+// composition with ErrBootstrap. Nil options are the defaults of Options.
+// Dynamic services come from runtime.Register.
 func Register(options *RegisterOptions) *gioc.Module {
 	if options == nil {
 		options = Options()
@@ -28,11 +32,24 @@ func Register(options *RegisterOptions) *gioc.Module {
 	if len(signals) == 0 {
 		signals = []os.Signal{os.Interrupt, syscall.SIGTERM}
 	}
-	module := gioc.NewModule("ApplicationModule[" + options.name + "]").Global().
-		Import(contextModule(options.parent, signals, !options.noShutdownHooks))
+	var problems []error
 	if options.name == "" {
+		problems = append(problems, fmt.Errorf("%w: the application name is required", ErrBootstrap))
+	}
+	if options.shutdownTimeout < 0 {
+		problems = append(problems, fmt.Errorf("%w: the shutdown timeout must not be negative", ErrBootstrap))
+	}
+	timeout := cmp.Or(options.shutdownTimeout, DefaultShutdownTimeout)
+	closeTimeout := cmp.Or(options.closeTimeout, timeout/5)
+	if options.closeTimeout < 0 || options.shutdownTimeout >= 0 && closeTimeout >= timeout {
+		problems = append(problems, fmt.Errorf("%w: the close timeout must not be negative and must be below the shutdown timeout", ErrBootstrap))
+	}
+	invalid := errors.Join(problems...)
+	module := gioc.NewModule("ApplicationModule[" + options.name + "]").Global().
+		Import(contextModule(options.parent, signals, !options.noShutdownHooks, timeout, closeTimeout, invalid))
+	if invalid != nil {
 		return module.Provide(gioc.FactoryProvider(react.ApplicationNameToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (string, error) {
-			return "", fmt.Errorf("%w: the application name is required", ErrBootstrap)
+			return "", invalid
 		}), true))
 	}
 	module.Provide(gioc.ValueProvider(react.ApplicationNameToken, options.name, true))
@@ -50,17 +67,21 @@ func Register(options *RegisterOptions) *gioc.Module {
 	return module
 }
 
-// contextModule provides the application's lifetime context and its Lifecycle.
-// The signal handler is installed when the container builds the Lifecycle, so
-// a module that is never built registers nothing.
-func contextModule(parent context.Context, interruptions []os.Signal, shutdownHooks bool) *gioc.Module {
+// contextModule provides the application's lifetime context and its Lifecycle,
+// or fails both with invalid when the options are invalid. The signal handler
+// is installed when the container builds the Lifecycle, so a module that is
+// never built registers nothing.
+func contextModule(parent context.Context, interruptions []os.Signal, shutdownHooks bool, timeout, closeTimeout time.Duration, invalid error) *gioc.Module {
 	if parent == nil {
 		parent = context.Background()
 	}
 	return gioc.NewModule("ApplicationContextModule").Global().Provide(
 		gioc.FactoryProvider(react.ApplicationLifecycleToken, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (*Lifecycle, error) {
+			if invalid != nil {
+				return nil, invalid
+			}
 			ctx, cancel, stop := interruptible(parent, interruptions)
-			return newLifecycle(ctx, cancel, stop, shutdownHooks), nil
+			return newLifecycle(ctx, cancel, stop, shutdownHooks, timeout, closeTimeout), nil
 		}), true),
 		gioc.FactoryProvider(react.ApplicationContextToken, gioc.NewFactory(gioc.Inject(react.ApplicationLifecycleToken), gioc.Singleton, func(values gioc.Injections) (context.Context, error) {
 			return ResolveLifecycle(values).ctx, nil

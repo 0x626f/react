@@ -20,10 +20,11 @@ import (
 	"github.com/rabbitmq/amqp091-go"
 )
 
-// recordingLogger is a react.ILogger that keeps error records.
+// recordingLogger is a react.ILogger that keeps error and warning records.
 type recordingLogger struct {
-	mu     sync.Mutex
-	errors []string
+	mu       sync.Mutex
+	errors   []string
+	warnings []string
 }
 
 func (logger *recordingLogger) record(msg string, args ...any) {
@@ -31,11 +32,15 @@ func (logger *recordingLogger) record(msg string, args ...any) {
 	defer logger.mu.Unlock()
 	logger.errors = append(logger.errors, fmt.Sprintf(msg, args...))
 }
-func (logger *recordingLogger) Log(string, ...any)            {}
-func (logger *recordingLogger) Trace(string, ...any)          {}
-func (logger *recordingLogger) Debug(string, ...any)          {}
-func (logger *recordingLogger) Info(string, ...any)           {}
-func (logger *recordingLogger) Warning(string, ...any)        {}
+func (logger *recordingLogger) Log(string, ...any)   {}
+func (logger *recordingLogger) Trace(string, ...any) {}
+func (logger *recordingLogger) Debug(string, ...any) {}
+func (logger *recordingLogger) Info(string, ...any)  {}
+func (logger *recordingLogger) Warning(msg string, args ...any) {
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	logger.warnings = append(logger.warnings, fmt.Sprintf(msg, args...))
+}
 func (logger *recordingLogger) Error(msg string, args ...any) { logger.record(msg, args...) }
 func (logger *recordingLogger) Fatal(msg string, args ...any) { logger.record(msg, args...) }
 func (logger *recordingLogger) Panic(msg string, args ...any) { logger.record(msg, args...) }
@@ -44,9 +49,14 @@ func (logger *recordingLogger) logged() []string {
 	defer logger.mu.Unlock()
 	return slices.Clone(logger.errors)
 }
+func (logger *recordingLogger) warned() []string {
+	logger.mu.Lock()
+	defer logger.mu.Unlock()
+	return slices.Clone(logger.warnings)
+}
 
 func TestModuleConfigValidate(t *testing.T) {
-	valid := ModuleConfig{Host: "broker", Port: 5671, User: "app", Password: "secret", VirtualHost: "operator", TLS: true, RetryCount: 3}
+	valid := ModuleConfig{Host: "broker", Port: 5671, User: "app", Password: "secret", VirtualHost: "operator", TLS: true, RetryDelay: react.Duration(time.Second)}
 	if err := valid.Validate(); err != nil {
 		t.Fatal(err)
 	}
@@ -54,14 +64,21 @@ func TestModuleConfigValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, change := range map[string]func(*ModuleConfig){
-		"url":                 func(config *ModuleConfig) { config.URL = "amqp://broker" },
-		"host":                func(config *ModuleConfig) { config.Host = "" },
-		"port":                func(config *ModuleConfig) { config.Port = 0 },
-		"password":            func(config *ModuleConfig) { config.Password = "" },
-		"dialTimeout":         func(config *ModuleConfig) { config.DialTimeout = -1 },
-		"retryCount":          func(config *ModuleConfig) { config.RetryCount = -1 },
-		"retryDelay":          func(config *ModuleConfig) { config.RetryDelay = -1 },
-		"idleConfirmChannels": func(config *ModuleConfig) { config.IdleConfirmChannels = -1 },
+		"url":                  func(config *ModuleConfig) { config.URL = "amqp://broker" },
+		"host":                 func(config *ModuleConfig) { config.Host = "" },
+		"port":                 func(config *ModuleConfig) { config.Port = 0 },
+		"password":             func(config *ModuleConfig) { config.Password = "" },
+		"dialTimeout":          func(config *ModuleConfig) { config.DialTimeout = -1 },
+		"retryDelay":           func(config *ModuleConfig) { config.RetryDelay = -1 },
+		"maxRetryDelay":        func(config *ModuleConfig) { config.MaxRetryDelay = react.Duration(time.Millisecond) },
+		"startupTimeout":       func(config *ModuleConfig) { config.StartupTimeout = -1 },
+		"topologyTimeout":      func(config *ModuleConfig) { config.TopologyTimeout = -1 },
+		"idleConfirmChannels":  func(config *ModuleConfig) { config.IdleConfirmChannels = -1 },
+		"maxConfirmChannels":   func(config *ModuleConfig) { config.MaxConfirmChannels, config.IdleConfirmChannels = 2, 3 },
+		"slowHandlerThreshold": func(config *ModuleConfig) { config.SlowHandlerThreshold = -1 },
+		"keyFile":              func(config *ModuleConfig) { config.CertFile = "client.pem" },
+		"externalAuth":         func(config *ModuleConfig) { config.ExternalAuth = true },
+		"tls":                  func(config *ModuleConfig) { config.TLS, config.CAFile = false, "ca.pem" },
 	} {
 		config := valid
 		change(&config)
@@ -132,7 +149,7 @@ func TestWithoutConfigTheApplicationRunsWithoutRabbitMQ(t *testing.T) {
 
 func TestAFailedConnectionIsLoggedWithoutCredentials(t *testing.T) {
 	logger := &recordingLogger{}
-	config := &ModuleConfig{Host: "127.0.0.1", Port: 1, User: "app", Password: "top-secret", DialTimeout: react.Duration(time.Second)}
+	config := &ModuleConfig{Host: "127.0.0.1", Port: 1, User: "app", Password: "top-secret", DialTimeout: react.Duration(time.Second), StartupTimeout: react.Duration(100 * time.Millisecond)}
 	if _, err := build(t, config, logger); err == nil {
 		t.Fatal("an unreachable broker was accepted")
 	}
@@ -261,7 +278,7 @@ func TestConfirmPoolReusesSettledOpenChannelsOnly(t *testing.T) {
 		busy = append(busy, take())
 	}
 	for _, channel := range busy {
-		service.confirms.give(channel, nil, service.idleConfirmChannels())
+		service.confirms.give(channel, nil, service.config().idleConfirmChannels())
 	}
 	if idle := len(service.confirms.idle); idle != 3 {
 		t.Fatalf("kept %d idle channels, want the configured 3", idle)
@@ -289,13 +306,13 @@ func TestWaitReadyGivesUpWhenTheApplicationEndsWhileTheBrokerIsDown(t *testing.T
 	service := &Service{ready: make(chan struct{}), application: application}
 	service.Ctx = t.Context()
 	end()
-	if err := service.WaitReadyContext(t.Context()); !errors.Is(err, context.Canceled) {
-		t.Fatalf("WaitReadyContext() = %v, want context.Canceled", err)
+	if err := service.WaitReady(t.Context()); !errors.Is(err, context.Canceled) {
+		t.Fatalf("WaitReady() = %v, want context.Canceled", err)
 	}
 	ready := make(chan struct{})
 	close(ready)
 	service.ready = ready
-	if err := service.WaitReadyContext(t.Context()); err != nil {
+	if err := service.WaitReady(t.Context()); err != nil {
 		t.Fatalf("a ready connection was refused at shutdown: %v", err)
 	}
 }

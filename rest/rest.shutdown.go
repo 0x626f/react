@@ -7,41 +7,13 @@ import (
 	"net"
 	"sync"
 
-	"github.com/0x626f/gioc"
+	"github.com/0x626f/fiberext"
+	"github.com/valyala/fasthttp"
 )
 
-// ShutdownHook stops the server gracefully: it refuses new requests, waits
-// up to Config.ShutdownTimeout for the pending ones, then ends the context of
-// those still running and waits up to Config.AbortTimeout for them to
-// return. It returns nil when every request finished in the drain; later
-// calls return the first call's result. ShutdownHookToken resolves it.
-//
-// The module never calls it: the consumer decides when the server drains,
-// for example from a pre-shutdown hook, so that requests finish before the
-// infrastructure they use closes:
-//
-//	lifecycle.AddPreShutdownHook(func() {
-//		if err := hook(); err != nil {
-//			logger.Error("REST drain: %s", err)
-//		}
-//	})
-//
-// Without that, the server stops only when the application closes its
-// resources (Server.Close), without a drain.
-//
-// Don't call it from a request (an admin drain endpoint) and wait for it
-// there: the drain waits for that request too, so it runs out both timeouts
-// and reports ErrAbandoned. Start it in a goroutine and answer at once.
-type ShutdownHook func() error
-
-// ResolveShutdownHook returns the ShutdownHook injected as
-// ShutdownHookToken. It panics when ShutdownHookToken is not provided.
-func ResolveShutdownHook(injections gioc.Injections) ShutdownHook {
-	return gioc.MustResolve[ShutdownHook](ShutdownHookToken, injections)
-}
-
-// handlers counts the requests running in a pipeline, so that the server can
-// wait for them.
+// handlers counts the requests running, so that the server can wait for
+// them: from enter until it returns, or, for a streamed body, until fasthttp
+// has written it (streams).
 type handlers struct {
 	mu      sync.Mutex
 	running int
@@ -94,6 +66,70 @@ func (handlers *handlers) wait(ctx context.Context) (int, error) {
 	}
 }
 
+// streams are the connections whose request answered with a streamed body
+// that fasthttp writes after enter returned, each with the request's
+// exchange (nil before a pipeline). Such a request still counts in handlers
+// until its connection goes idle, closes or is hijacked, which fasthttp
+// reports once the body is written or its writing failed.
+type streams struct {
+	mu      sync.Mutex
+	pending map[net.Conn]*exchange
+}
+
+// hold records the streaming request of conn.
+func (streams *streams) hold(conn net.Conn, held *exchange) {
+	streams.mu.Lock()
+	defer streams.mu.Unlock()
+	if streams.pending == nil {
+		streams.pending = map[net.Conn]*exchange{}
+	}
+	streams.pending[conn] = held
+}
+
+// release forgets the streaming request of conn and returns its exchange,
+// and whether there was one.
+func (streams *streams) release(conn net.Conn) (*exchange, bool) {
+	streams.mu.Lock()
+	defer streams.mu.Unlock()
+	held, ok := streams.pending[conn]
+	delete(streams.pending, conn)
+	return held, ok
+}
+
+// leave ends the request native carries when enter returns: it releases its
+// exchange and stops counting it, at once or, for a streamed body, once
+// fasthttp has written it (connState), as the body may still read the
+// request.
+func (server *Server) leave(native fiberext.Context) {
+	held := exchangeOf(native)
+	if conn := native.RequestCtx().Conn(); conn != nil && native.Response().IsBodyStream() {
+		server.streams.hold(conn, held)
+		return
+	}
+	server.done(held)
+}
+
+// done releases held, when not nil, and stops counting its request.
+func (server *Server) done(held *exchange) {
+	if held != nil {
+		held.release()
+	}
+	server.handlers.leave()
+}
+
+// connState is the fasthttp ConnState callback of the server. fasthttp writes
+// a response, its streamed body included, before the connection goes idle
+// for the next request, closes or is hijacked: the streaming request of the
+// connection is then done.
+func (server *Server) connState(conn net.Conn, state fasthttp.ConnState) {
+	switch state {
+	case fasthttp.StateIdle, fasthttp.StateClosed, fasthttp.StateHijacked:
+		if held, ok := server.streams.release(conn); ok {
+			server.done(held)
+		}
+	}
+}
+
 // stopResult is the outcome of the one stop of a server.
 type stopResult struct {
 	// drained is the drain's failure: nil when every request finished in it.
@@ -123,9 +159,9 @@ func (server *Server) Shutdown(ctx context.Context) error {
 // Close stops the server without a drain: it refuses new requests, ends the
 // context of the running ones at once and waits up to Config.AbortTimeout for
 // them to return. It returns ErrAbandoned when requests outlived the wait.
-// The module calls it when the application closes its resources; after
-// Shutdown or the ShutdownHook it returns what that stop found, minus the
-// drain's outcome.
+// The module calls it when the application closes its resources, after its
+// Drain; after a stop it returns what that stop found, minus the drain's
+// outcome.
 //
 // Don't call it from a request (an admin stop endpoint) and wait for it
 // there: the request's own context ends too, and the abort wait waits for
@@ -139,8 +175,17 @@ func (server *Server) Close() error {
 	return errors.Join(result.abandoned, result.closed)
 }
 
-// shutdownHook is the ShutdownHook of the server.
-func (server *Server) shutdownHook() error {
+// Drain is Shutdown with the drain bounded by Config.ShutdownTimeout. The
+// module calls it from a pre-shutdown hook of the application lifecycle, so
+// that requests finish before the resources they use close, and logs its
+// failure. Call it earlier, for example from a pre-shutdown hook of your
+// own, to drain before something else stops: later calls, and the module's,
+// return the first call's result.
+//
+// Don't call it from a request (an admin drain endpoint) and wait for it
+// there: the drain waits for that request too, so it runs out both timeouts
+// and reports ErrAbandoned. Start it in a goroutine and answer at once.
+func (server *Server) Drain() error {
 	// The drain bound must outlive server.abort, which a stop calls before
 	// it returns, and the application context, which ends before the hook
 	// runs.

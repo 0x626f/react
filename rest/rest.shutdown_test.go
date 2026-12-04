@@ -3,6 +3,7 @@ package rest
 import (
 	"context"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"sync"
@@ -39,7 +40,7 @@ func (harness *harness) callAsync(t *testing.T, path string) <-chan reply {
 	return replies
 }
 
-func TestShutdownHookDrainsPendingRequestsAndRefusesNewOnes(t *testing.T) {
+func TestDrainWaitsForPendingRequestsAndRefusesNewOnes(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	var others atomic.Int32
 	harness := mustCompose(t, Options().WithControllers(
@@ -53,13 +54,13 @@ func TestShutdownHookDrainsPendingRequestsAndRefusesNewOnes(t *testing.T) {
 	<-started
 
 	stopped := make(chan error, 1)
-	go func() { stopped <- harness.hook() }()
+	go func() { stopped <- harness.server.Drain() }()
 	eventually(t, harness.server.stopping.Load)
 	request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+harness.server.Address().String()+"/other", nil)
 	if response, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(request); err == nil {
 		response.Body.Close()
 		if response.StatusCode != http.StatusServiceUnavailable {
-			t.Fatalf("a request after the hook started = %d, want refused or 503", response.StatusCode)
+			t.Fatalf("a request after the drain started = %d, want refused or 503", response.StatusCode)
 		}
 	}
 	if err := harness.server.Probe(t.Context()); !errors.Is(err, ErrServer) {
@@ -69,13 +70,13 @@ func TestShutdownHookDrainsPendingRequestsAndRefusesNewOnes(t *testing.T) {
 	close(release)
 	(<-slow).expect(t, http.StatusOK, "done")
 	if err := <-stopped; err != nil {
-		t.Fatalf("hook = %v, want nil after a full drain", err)
+		t.Fatalf("drain = %v, want nil after a full drain", err)
 	}
 	if others.Load() != 0 {
-		t.Fatalf("the controller served %d requests after the hook started, want 0", others.Load())
+		t.Fatalf("the controller served %d requests after the drain started, want 0", others.Load())
 	}
-	if err := harness.hook(); err != nil {
-		t.Fatalf("second hook call = %v, want the first result, nil", err)
+	if err := harness.server.Drain(); err != nil {
+		t.Fatalf("second drain = %v, want the first result, nil", err)
 	}
 }
 
@@ -92,27 +93,52 @@ func TestStoppingServerAnswers503OnOpenConnections(t *testing.T) {
 	}
 }
 
-func TestApplicationShutdownClosesTheServerWithoutDraining(t *testing.T) {
+func TestApplicationShutdownDrainsTheServerBeforeClosingIt(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
-	defer close(release)
+	harness := mustCompose(t, Options().WithControllers(blocking(started, release, true)))
+	slow := harness.callAsync(t, "/slow")
+	<-started
+
+	shutdown := make(chan error, 1)
+	go func() { shutdown <- harness.lifecycle.Shutdown() }()
+	eventually(t, harness.server.stopping.Load)
+	close(release)
+
+	(<-slow).expect(t, http.StatusOK, "done")
+	if err := <-shutdown; err != nil {
+		t.Fatalf("lifecycle shutdown = %v, want nil", err)
+	}
+	if err := harness.server.Probe(t.Context()); !errors.Is(err, ErrServer) {
+		t.Fatalf("probe after the application shut down = %v, want ErrServer", err)
+	}
+	if logged := harness.logger.logged(); len(logged) != 0 {
+		t.Fatalf("logged %v, want nothing after a full drain", logged)
+	}
+}
+
+func TestApplicationShutdownAfterAnEarlierDrainLogsNothingMore(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
 	config := localConfig()
-	config.ShutdownTimeout = react.Duration(time.Hour)
-	harness, err := compose(t, config, Register(Options().WithControllers(blocking(started, release, true))))
+	config.ShutdownTimeout = react.Duration(10 * time.Millisecond)
+	config.AbortTimeout = react.Duration(10 * time.Millisecond)
+	harness, err := compose(t, config, Register(Options().WithControllers(blocking(started, release, false))))
 	if err != nil {
 		t.Fatalf("compose: %v", err)
 	}
 	slow := harness.callAsync(t, "/slow")
 	<-started
 
-	harness.lifecycle.Shutdown()
-
-	(<-slow).expect(t, http.StatusServiceUnavailable, `{"statusCode":503,"message":"Server is shutting down"}`)
-	if err := harness.server.Probe(t.Context()); !errors.Is(err, ErrServer) {
-		t.Fatalf("probe after the application shut down = %v, want ErrServer", err)
+	if err := harness.server.Drain(); !errors.Is(err, ErrAbandoned) {
+		t.Fatalf("drain = %v, want ErrAbandoned", err)
 	}
-	if logged := harness.logger.logged(); len(logged) != 0 {
-		t.Fatalf("logged %v, want nothing for requests the stop canceled", logged)
+	if err := harness.lifecycle.Shutdown(); err != nil {
+		t.Fatalf("lifecycle shutdown = %v, want nil", err)
 	}
+	if logged := harness.logger.logged(); len(logged) != 1 || !strings.Contains(logged[0], "abandoned 1 requests") {
+		t.Fatalf("logged %q, want only the drain's abandoned request", logged)
+	}
+	close(release)
+	(<-slow).expect(t, http.StatusOK, "done")
 }
 
 func TestRequestTimeoutEndsTheRequestContextWith503(t *testing.T) {
@@ -161,7 +187,7 @@ func TestShutdownReportsRequestsThatIgnoreTheirContext(t *testing.T) {
 	(<-slow).expect(t, http.StatusOK, "done")
 }
 
-func TestShutdownHookDrainsRequestsStillInAGlobalHandler(t *testing.T) {
+func TestDrainWaitsForRequestsStillInAGlobalHandler(t *testing.T) {
 	inHandler, release := make(chan struct{}), make(chan struct{})
 	slowAuth := NewHandler(func(native fiberext.Context) error {
 		if native.Path() == "/ping" {
@@ -177,12 +203,12 @@ func TestShutdownHookDrainsRequestsStillInAGlobalHandler(t *testing.T) {
 	<-inHandler
 
 	stopped := make(chan error, 1)
-	go func() { stopped <- harness.hook() }()
+	go func() { stopped <- harness.server.Drain() }()
 	eventually(t, harness.server.stopping.Load)
 	close(release)
 	(<-pending).expect(t, http.StatusOK, "pong")
 	if err := <-stopped; err != nil {
-		t.Fatalf("hook = %v, want nil after a full drain", err)
+		t.Fatalf("drain = %v, want nil after a full drain", err)
 	}
 }
 
@@ -235,12 +261,12 @@ func TestRequestTimeoutDuringADrainAnswersTimedOut(t *testing.T) {
 	<-started
 
 	stopped := make(chan error, 1)
-	go func() { stopped <- harness.hook() }()
+	go func() { stopped <- harness.server.Drain() }()
 	eventually(t, harness.server.stopping.Load)
 	close(proceed)
 	(<-pending).expect(t, http.StatusServiceUnavailable, `{"statusCode":503,"message":"Request timed out"}`)
 	if err := <-stopped; err != nil {
-		t.Fatalf("hook = %v, want nil after a full drain", err)
+		t.Fatalf("drain = %v, want nil after a full drain", err)
 	}
 }
 
@@ -288,5 +314,101 @@ func TestHandlersWaitReportsNoRequestsWhenTheLastOneReturnedAsTheContextEnded(t 
 		if left != 0 || err != nil {
 			t.Fatalf("wait = %d, %v, want 0, nil: no request was running", left, err)
 		}
+	}
+}
+
+// blockingStream is a streamed body that signals started on its first read
+// and ends once release closes.
+type blockingStream struct {
+	started func()
+	release chan struct{}
+	sent    bool
+}
+
+func (stream *blockingStream) Read(buffer []byte) (int, error) {
+	if stream.sent {
+		return 0, io.EOF
+	}
+	stream.started()
+	<-stream.release
+	stream.sent = true
+	return copy(buffer, "streamed"), io.EOF
+}
+
+// streaming is a controller of GET /stream that answers with a body stream
+// that fasthttp reads after the pipeline returned; the first read closes
+// started.
+func streaming(started, release chan struct{}) *Provider[IController] {
+	signal := sync.OnceFunc(func() { close(started) })
+	return static("Stream", MethodGet, NewResource("/stream"), func(_ context.Context, request IRequest) (IResponse, error) {
+		stream := &blockingStream{started: signal, release: release}
+		return nil, request.Native().SendStream(stream)
+	})
+}
+
+// running is how many requests the server counts.
+func (harness *harness) running() int {
+	harness.server.handlers.mu.Lock()
+	defer harness.server.handlers.mu.Unlock()
+	return harness.server.handlers.running
+}
+
+func TestDrainWaitsForAStreamedBodyToBeWritten(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	harness := mustCompose(t, Options().WithControllers(streaming(started, release)))
+	pending := harness.callAsync(t, "/stream")
+	<-started
+	if running := harness.running(); running != 1 {
+		t.Fatalf("running requests while the body streams = %d, want 1", running)
+	}
+
+	stopped := make(chan error, 1)
+	go func() { stopped <- harness.server.Drain() }()
+	eventually(t, harness.server.stopping.Load)
+	close(release)
+
+	(<-pending).expect(t, http.StatusOK, "streamed")
+	if err := <-stopped; err != nil {
+		t.Fatalf("drain = %v, want nil after the stream was written", err)
+	}
+	if running := harness.running(); running != 0 {
+		t.Fatalf("running requests after the drain = %d, want 0", running)
+	}
+}
+
+func TestCloseWaitsForAStreamedBodyUpToTheAbortTimeout(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	config := localConfig()
+	config.AbortTimeout = react.Duration(20 * time.Millisecond)
+	harness, err := compose(t, config, Register(Options().WithControllers(streaming(started, release))))
+	if err != nil {
+		t.Fatalf("compose: %v", err)
+	}
+	pending := harness.callAsync(t, "/stream")
+	<-started
+
+	if err := harness.server.Close(); !errors.Is(err, ErrAbandoned) {
+		t.Fatalf("close = %v, want ErrAbandoned for the body still streaming", err)
+	}
+	close(release)
+	(<-pending).expect(t, http.StatusOK, "streamed")
+	eventually(t, func() bool { return harness.running() == 0 })
+}
+
+func TestKeepAliveRequestsAfterAStreamAreCountedOnce(t *testing.T) {
+	started, release := make(chan struct{}), make(chan struct{})
+	close(release)
+	harness := mustCompose(t, Options().WithControllers(
+		streaming(started, release),
+		static("Ping", MethodGet, NewResource("/ping"), func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil }),
+	))
+
+	for range 3 {
+		harness.call(t, http.MethodGet, "/stream", "").expect(t, http.StatusOK, "streamed")
+		harness.call(t, http.MethodGet, "/ping", "").expect(t, http.StatusOK, "pong")
+	}
+	eventually(t, func() bool { return harness.running() == 0 })
+	if err := harness.server.Drain(); err != nil {
+		t.Fatalf("drain = %v, want nil with no request left", err)
 	}
 }

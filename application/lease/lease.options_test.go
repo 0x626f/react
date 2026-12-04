@@ -19,3 +19,13 @@ func TestOptionsAreValidatedBeforeAnyEarlyReturn(t *testing.T) {
 		}
 	}
 }
+
+func TestWithLifecycleReplacesTheChoiceAndDefaultsToTrue(t *testing.T) {
+	options := Options[platform]()
+	if options.noLifecycle {
+		t.Fatal("the lifecycle is off by default")
+	}
+	if chained := options.WithLifecycle(false).WithLifecycle(true).WithLifecycle(false); chained != options || !options.noLifecycle {
+		t.Fatalf("noLifecycle = %v on the same options, want true", options.noLifecycle)
+	}
+}

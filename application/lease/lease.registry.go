@@ -13,8 +13,9 @@ import (
 	"github.com/0x626f/react"
 )
 
-// Registry holds this instance's leases. A nil Registry guards nothing: every
-// resource is available, which is the behavior without a shared store.
+// Registry holds this instance's leases. A nil Registry holds nothing: Hold,
+// Check, Holder and Evict fail with ErrUnavailable, so a missing registry
+// never lets work on a resource proceed unguarded.
 type Registry[S comparable] struct {
 	store   IStore
 	key     func(S) (string, error)
@@ -40,12 +41,36 @@ type keyLock struct {
 	users int
 }
 
-// hold is one held resource. ctx ends when the lease is lost or released.
+// hold is one held resource. ctx ends when the lease is lost or released, and
+// at the latest when deadline fires at expires. expires and deadline change
+// only under the key's lock.
 type hold[S comparable] struct {
-	scope   S
-	ctx     context.Context
-	cancel  context.CancelFunc
-	expires time.Time
+	scope    S
+	fence    uint64
+	ctx      context.Context
+	cancel   context.CancelCauseFunc
+	expires  time.Time
+	deadline *time.Timer
+}
+
+// end stops the hold's deadline and ends its context with cause
+// (context.Canceled when nil); a context that has already ended keeps its
+// first cause.
+func (current *hold[S]) end(cause error) {
+	current.deadline.Stop()
+	current.cancel(cause)
+}
+
+// fenceKey keys the Fence of a lease context.
+type fenceKey struct{}
+
+// FenceOf returns the fencing token (Holder.Fence) of the lease whose context
+// Hold returned, or of a context derived from it. ok is false for any other
+// context. Send it with every write on the resource so the downstream system
+// can reject a stale holder.
+func FenceOf(ctx context.Context) (fence uint64, ok bool) {
+	fence, ok = ctx.Value(fenceKey{}).(uint64)
+	return fence, ok
 }
 
 // RegistryInjections are the dependencies of a Registry: its IStore and
@@ -55,10 +80,11 @@ type hold[S comparable] struct {
 var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
 
 // NewRegistry builds the registry of this application instance. Invalid
-// RegisterOptions fail with ErrOptions, and a store that is not an IStore fails,
-// before anything else is checked. An empty instance ID or a nil store
-// (react.LeaseStoreToken resolves nil) then gives a nil Registry, which guards
-// nothing.
+// RegisterOptions, an empty application name or instance ID, a nil store
+// (react.LeaseStoreToken resolves nil) and a store that is not an IStore fail
+// with ErrOptions: a registry that cannot guard its resources is never built.
+// It neither refreshes nor releases leases on its own; Register wires Run and
+// Close to the application's lifecycle.
 func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error) {
 	injections.Require(RegistryInjections...)
 	configured := gioc.MustResolve[*RegisterOptions[S]](react.LeaseConfigToken, injections)
@@ -74,17 +100,16 @@ func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error)
 	if err != nil {
 		return nil, err
 	}
-	var store IStore
-	if !react.IsNil(stored) {
-		var ok bool
-		if store, ok = stored.(IStore); !ok {
-			return nil, fmt.Errorf("%w: %s provides %T, not an IStore", ErrOptions, react.LeaseStoreToken, stored)
-		}
+	if react.IsNil(stored) {
+		return nil, fmt.Errorf("%w: %s provides no store", ErrOptions, react.LeaseStoreToken)
+	}
+	store, ok := stored.(IStore)
+	if !ok {
+		return nil, fmt.Errorf("%w: %s provides %T, not an IStore", ErrOptions, react.LeaseStoreToken, stored)
 	}
 	id := gioc.MustResolve[*string](react.ApplicationIdToken, injections)
-	if store == nil || id == nil || *id == "" {
-		// Without a shared store (for example without Redis) nothing is guarded.
-		return nil, nil
+	if id == nil || *id == "" {
+		return nil, fmt.Errorf("%w: the application instance ID is required", ErrOptions)
 	}
 	tag := ""
 	if value := gioc.MustResolve[*string](react.ApplicationTagToken, injections); value != nil {
@@ -106,19 +131,19 @@ func (registry *Registry[S]) Key(scope S) (string, error) {
 	return registry.key(scope)
 }
 
-// take creates the lease or extends this instance's own; it reports false when
-// another instance holds it. A missing key (expired, or the store restarted)
-// is taken again, so a holder that only missed refreshes keeps its resource.
-func (registry *Registry[S]) take(ctx context.Context, key string) (bool, error) {
+// take creates the lease or extends this instance's own, and returns it as
+// stored; it reports false when another instance holds it. A missing key
+// (expired, or the store restarted) is taken again under a new Fence.
+func (registry *Registry[S]) take(ctx context.Context, key string) (Holder, bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, registry.timeout)
 	defer cancel()
 	holder := registry.self
 	holder.Since = registry.now().UTC().Truncate(time.Second)
-	taken, err := registry.store.Take(ctx, key, holder, registry.ttl)
+	stored, taken, err := registry.store.Take(ctx, key, holder, registry.ttl)
 	if err != nil {
-		return false, fmt.Errorf("%w: %w", ErrUnavailable, err)
+		return Holder{}, false, fmt.Errorf("%w: %w", ErrUnavailable, err)
 	}
-	return taken, nil
+	return stored, taken, nil
 }
 
 func (registry *Registry[S]) holder(ctx context.Context, key string) (Holder, bool, error) {
@@ -134,7 +159,7 @@ func (registry *Registry[S]) holder(ctx context.Context, key string) (Holder, bo
 // Holder reads who holds a resource; found is false when nobody does.
 func (registry *Registry[S]) Holder(ctx context.Context, scope S) (Holder, bool, error) {
 	if registry == nil {
-		return Holder{}, false, nil
+		return Holder{}, false, ErrUnavailable
 	}
 	key, err := registry.Key(scope)
 	if err != nil {
@@ -148,7 +173,7 @@ func (registry *Registry[S]) Holder(ctx context.Context, scope S) (Holder, bool,
 // before a configuration is applied.
 func (registry *Registry[S]) Check(ctx context.Context, scopes []S) error {
 	if registry == nil {
-		return nil
+		return ErrUnavailable
 	}
 	for _, scope := range scopes {
 		key, err := registry.Key(scope)
@@ -166,15 +191,19 @@ func (registry *Registry[S]) Check(ctx context.Context, scopes []S) error {
 	return nil
 }
 
-// Hold takes a resource's lease, or returns the one already held. A held lease
-// whose deadline has passed is never returned: its context ends and the lease
-// is taken again. The returned context ends when the lease is lost (another
-// instance took it, or it expired unrefreshed) or released; work on the
-// resource must stop with it. Another holder is reported as a *ConflictError.
-// Hold, Release and the refresh of one resource run one at a time.
+// Hold takes a resource's lease, or returns the one already held. The returned
+// context carries the lease's fencing token (FenceOf) and ends when the lease
+// is lost (another instance took it, the store issued it again, or it reached
+// its deadline unrefreshed) or released; work on the resource must stop with
+// it. Its deadline is the TTL after the start of the store call that last
+// took or extended the lease, so it ends no later than the lease can expire in
+// the store, even when no refresh runs; context.Cause then reports
+// ErrExpired. A held lease whose context has ended is never returned: the
+// lease is taken again. Another holder is reported as a *ConflictError. Hold,
+// Release and the refresh of one resource run one at a time.
 func (registry *Registry[S]) Hold(ctx context.Context, scope S) (context.Context, error) {
 	if registry == nil {
-		return context.Background(), nil
+		return nil, ErrUnavailable
 	}
 	key, err := registry.Key(scope)
 	if err != nil {
@@ -184,18 +213,18 @@ func (registry *Registry[S]) Hold(ctx context.Context, scope S) (context.Context
 	started := registry.now()
 	registry.mu.Lock()
 	current := registry.holds[key]
-	if current != nil && !started.Before(current.expires) {
+	if current != nil && (current.ctx.Err() != nil || !started.Before(current.expires)) {
 		// Expired unrefreshed: another instance may hold the lease already,
 		// so the hold ends now rather than at the next refresh pass.
-		current.cancel()
+		current.end(ErrExpired)
 		delete(registry.holds, key)
 		current = nil
 	}
 	registry.mu.Unlock()
-	if current != nil && current.ctx.Err() == nil {
+	if current != nil {
 		return current.ctx, nil
 	}
-	taken, err := registry.take(ctx, key)
+	stored, taken, err := registry.take(ctx, key)
 	if err != nil {
 		return nil, err
 	}
@@ -210,9 +239,14 @@ func (registry *Registry[S]) Hold(ctx context.Context, scope S) (context.Context
 		}
 		return nil, &ConflictError[S]{Scope: scope, Key: key, Holder: holder}
 	}
-	leaseCtx, cancel := context.WithCancel(context.Background())
+	// The lease context is not derived from ctx, which bounds only this call:
+	// the lease outlives it until it is lost or released.
+	leaseCtx, cancel := context.WithCancelCause(context.WithValue(context.Background(), fenceKey{}, stored.Fence))
+	expires := started.Add(registry.ttl)
+	held := &hold[S]{scope: scope, fence: stored.Fence, ctx: leaseCtx, cancel: cancel, expires: expires}
+	held.deadline = time.AfterFunc(expires.Sub(registry.now()), func() { cancel(ErrExpired) })
 	registry.mu.Lock()
-	registry.holds[key] = &hold[S]{scope: scope, ctx: leaseCtx, cancel: cancel, expires: started.Add(registry.ttl)}
+	registry.holds[key] = held
 	registry.mu.Unlock()
 	return leaseCtx, nil
 }
@@ -280,15 +314,25 @@ func (registry *Registry[S]) Release(ctx context.Context, scope S) error {
 	if err != nil {
 		return err
 	}
+	return registry.release(ctx, key, new(error))
+}
+
+// release ends the hold of key and drops its lease from the store, unless
+// *outage is set, which it sets when the store fails.
+func (registry *Registry[S]) release(ctx context.Context, key string, outage *error) error {
 	defer registry.lock(key)()
 	registry.mu.Lock()
 	current := registry.holds[key]
 	delete(registry.holds, key)
 	registry.mu.Unlock()
 	if current != nil {
-		current.cancel()
+		current.end(context.Canceled)
 	}
-	return registry.drop(ctx, key)
+	if *outage != nil {
+		return nil
+	}
+	*outage = registry.drop(ctx, key)
+	return *outage
 }
 
 // drop removes this instance's lease of key from the store.
@@ -306,7 +350,7 @@ func (registry *Registry[S]) drop(ctx context.Context, key string) error {
 // it reports whether a lease was removed.
 func (registry *Registry[S]) Evict(ctx context.Context, scope S) (bool, error) {
 	if registry == nil {
-		return false, nil
+		return false, ErrUnavailable
 	}
 	key, err := registry.Key(scope)
 	if err != nil {
@@ -325,23 +369,38 @@ func (registry *Registry[S]) Evict(ctx context.Context, scope S) (bool, error) {
 	return removed, nil
 }
 
-// Close releases every held resource, on graceful shutdown. It returns the
-// joined Release failures.
+// Close releases every held resource, on graceful shutdown. No resource is
+// held when it returns. After the store fails once, the remaining leases are
+// not sent to it, so an outage costs one call timeout, not one per lease; they
+// stay in the store until their TTL ends, and the error, which wraps
+// ErrUnavailable, counts them.
 func (registry *Registry[S]) Close(ctx context.Context) error {
 	if registry == nil {
 		return nil
 	}
-	var failures []error
-	for _, scope := range registry.Held() {
-		failures = append(failures, registry.Release(ctx, scope))
+	registry.mu.Lock()
+	keys := slices.Sorted(maps.Keys(registry.holds))
+	registry.mu.Unlock()
+	var outage error
+	skipped := 0
+	for _, key := range keys {
+		if outage != nil {
+			skipped++
+		}
+		_ = registry.release(ctx, key, &outage)
 	}
-	return errors.Join(failures...)
+	if skipped > 0 {
+		return fmt.Errorf("%w; %d more leases were not released", outage, skipped)
+	}
+	return outage
 }
 
-// Run extends held leases every refresh interval until ctx ends. A lease
-// another instance took is lost at once; one that cannot be refreshed (the
-// store is unreachable) is kept until it would have expired, then lost.
-// onLost, when set, is called for each lost resource.
+// Run extends held leases every refresh interval until ctx ends; Register
+// starts it on the application's context unless WithLifecycle(false) is set.
+// A lease another instance took, or the store issued again under a new Fence,
+// is lost at once; one that cannot be refreshed (the store is unreachable) is
+// kept until it would have expired, then lost, and its context has already
+// ended by its deadline. onLost, when set, is called for each lost resource.
 func (registry *Registry[S]) Run(ctx context.Context, onLost func(S, error)) {
 	if registry == nil {
 		return
@@ -378,7 +437,8 @@ func (registry *Registry[S]) RefreshAll(ctx context.Context, onLost func(S, erro
 }
 
 // extend extends the lease of key unless *outage is set, which it sets when
-// the store fails. It returns the scope and the reason when the lease is lost.
+// the store fails, and pushes the hold's deadline to the TTL after the start
+// of the call. It returns the scope and the reason when the lease is lost.
 func (registry *Registry[S]) extend(ctx context.Context, key string, outage *error) (S, error) {
 	defer registry.lock(key)()
 	registry.mu.Lock()
@@ -389,17 +449,32 @@ func (registry *Registry[S]) extend(ctx context.Context, key string, outage *err
 		var none S
 		return none, nil
 	}
+	if current.ctx.Err() != nil {
+		// Its deadline passed before this refresh.
+		registry.forget(key, current, nil)
+		return current.scope, context.Cause(current.ctx)
+	}
 	started := registry.now()
-	taken, err := false, *outage
+	stored, taken, err := Holder{}, false, *outage
 	if err == nil {
-		taken, err = registry.take(ctx, key)
+		stored, taken, err = registry.take(ctx, key)
 		*outage = err
 	}
 	var lost error
 	switch {
+	case err == nil && taken && stored.Fence != current.fence:
+		// The store lost the lease and issued it again: work fenced with the
+		// old token is stale, so the hold ends and the new lease is dropped.
+		lost = fmt.Errorf("%w: the store issued the lease again", ErrExpired)
+		lost = errors.Join(lost, registry.drop(ctx, key))
+	case err == nil && taken && !current.deadline.Stop():
+		// The deadline fired while the store call ran.
+		lost = errors.Join(ErrExpired, registry.drop(ctx, key))
 	case err == nil && taken:
+		expires := started.Add(registry.ttl)
+		current.deadline.Reset(expires.Sub(registry.now()))
 		registry.mu.Lock()
-		current.expires = started.Add(registry.ttl)
+		current.expires = expires
 		registry.mu.Unlock()
 		return current.scope, nil
 	case err == nil:
@@ -409,11 +484,16 @@ func (registry *Registry[S]) extend(ctx context.Context, key string, outage *err
 	default:
 		return current.scope, nil
 	}
-	current.cancel()
+	registry.forget(key, current, lost)
+	return current.scope, lost
+}
+
+// forget ends current with cause and removes it from the held leases.
+func (registry *Registry[S]) forget(key string, current *hold[S], cause error) {
+	current.end(cause)
 	registry.mu.Lock()
 	delete(registry.holds, key)
 	registry.mu.Unlock()
-	return current.scope, lost
 }
 
 // TTL is how long a lease outlives its last refresh.

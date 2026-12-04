@@ -347,9 +347,9 @@ func TestReconnectReappliesTheRegistryBeforeTheServiceIsReady(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		service := fakeBroker(t, nil)
 		service.Logger = &recordingLogger{}
-		service.Config = &ModuleConfig{RetryCount: 1, RetryDelay: react.Duration(time.Second)}
+		service.Config = &ModuleConfig{RetryDelay: react.Duration(time.Second)}
 		service.reconnectRequests = make(chan struct{}, 1)
-		service.dial = func(context.Context, *ModuleConfig) (IConnection, error) { return &fakeConnection{}, nil }
+		service.dial = func(context.Context, *ModuleConfig, string) (IConnection, error) { return &fakeConnection{}, nil }
 		var readyWhileDeclaring []bool
 		channel := &fakeChannel{}
 		service.open = func() (IChannel, error) {
@@ -465,4 +465,72 @@ func TestDeclareRejectsAnOwnerThatLooksLikeASourceMember(t *testing.T) {
 			t.Fatalf("Declare(%q) = %v, want ErrTopology", owner, err)
 		}
 	}
+}
+
+// hangingChannel never answers a declaration until its connection closes,
+// then fails it as amqp091 does.
+type hangingChannel struct {
+	plainChannel
+	connection *fakeConnection
+}
+
+func (channel *hangingChannel) QueueDeclare(string, bool, bool, bool, bool, Args) (amqp091.Queue, error) {
+	<-channel.connection.whenClosed()
+	return amqp091.Queue{}, amqp091.ErrClosed
+}
+
+func TestATopologyThatHangsClosesTheConnectionAtTheTimeout(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := fakeBroker(t, nil)
+		service.Config = &ModuleConfig{TopologyTimeout: react.Duration(5 * time.Second)}
+		service.reconnectRequests = make(chan struct{}, 1)
+		connection := &fakeConnection{}
+		service.connection, service.publisher = connection, &fakeConnection{}
+		service.open = func() (IChannel, error) { return &hangingChannel{connection: connection}, nil }
+		started := time.Now()
+		retry, err := service.declareOnce(t.Context(), "jobs", mustSnapshot(t, Topology{Queues: Queues(NewQueue("jobs"))}))
+		if !retry || err != nil {
+			t.Fatalf("declareOnce() = %v, %v; want a retry after the reconnect", retry, err)
+		}
+		if waited := time.Since(started); waited != 5*time.Second || !connection.IsClosed() {
+			t.Fatalf("waited %v, connection closed %v; want the connection closed at the 5s timeout", waited, connection.IsClosed())
+		}
+		if !service.Restarting() || len(service.reconnectRequests) != 1 {
+			t.Fatal("a hanging declaration did not request a reconnect")
+		}
+
+		// The reapplication on reconnect is bounded the same way.
+		connection = &fakeConnection{}
+		service.connection = connection
+		service.registry = map[string]snapshot{"jobs": mustSnapshot(t, Topology{Queues: Queues(NewQueue("jobs"))})}
+		if err = service.reapplyTopology(t.Context()); !errors.Is(err, errTopologyTimeout) || !transportLost(err) || !connection.IsClosed() {
+			t.Fatalf("reapplyTopology() = %v, closed %v; want a lost connection at the timeout", err, connection.IsClosed())
+		}
+	})
+}
+
+func TestACancelledDeclarationDoesNotCloseTheConnection(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		service := fakeBroker(t, &fakeChannel{})
+		connection := &fakeConnection{}
+		service.connection = connection
+		ctx, cancel := context.WithCancel(t.Context())
+		cancel()
+		if err := service.applyWithin(ctx, mustSnapshot(t, Topology{Queues: Queues(NewQueue("jobs"))})); err != nil {
+			t.Fatal(err)
+		}
+		synctest.Wait()
+		if connection.IsClosed() {
+			t.Fatal("the caller's cancellation closed the shared connection")
+		}
+	})
+}
+
+func mustSnapshot(t *testing.T, topology Topology) snapshot {
+	t.Helper()
+	shot, err := newSnapshot(topology)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return shot
 }

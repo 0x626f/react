@@ -41,7 +41,6 @@ func moduleConfigFromURL(t *testing.T, rawURL string) *ModuleConfig {
 	config := &ModuleConfig{
 		Host:       host,
 		Port:       port,
-		RetryCount: 3,
 		RetryDelay: react.Duration(50 * time.Millisecond),
 	}
 	if parsed.User != nil {
@@ -106,7 +105,7 @@ func TestRmqIntegrationConfirmedPublishDeadLettersAndProbe(t *testing.T) {
 	// RabbitMQ 4 refuses transient non-exclusive queues: declare durable ones
 	// and delete them afterwards.
 	queue := NewQueue(uniqueName("operator-rmq-confirm")).SetDurable(true).WithDeadLetterQueue()
-	if _, err := rmqService.CreateQueues(queue); err != nil {
+	if _, err := rmqService.CreateQueues(t.Context(), queue); err != nil {
 		t.Fatalf("create queues: %v", err)
 	}
 	deleteLater(t, rmqService, []string{queue.Name, queue.Name + ".dlq"}, nil)
@@ -118,7 +117,7 @@ func TestRmqIntegrationConfirmedPublishDeadLettersAndProbe(t *testing.T) {
 	if err := PublishConfirmed(ctx, rmqService, "", NewPublication(queue.Name+".absent", Mandatory, amqp091.Publishing{Body: []byte("lost")})); !errors.Is(err, ErrUnroutable) {
 		t.Fatalf("unroutable publish: %v", err)
 	}
-	channel, err := rmqService.ChannelContext(ctx)
+	channel, err := rmqService.Channel(ctx)
 	if err != nil {
 		t.Fatal(err)
 	}

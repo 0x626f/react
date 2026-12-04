@@ -8,6 +8,9 @@ import (
 
 type IConnection interface {
 	NotifyClose(chan Error) chan Error
+	// NotifyBlocked reports when a resource alarm blocks and unblocks the
+	// connection's publishing.
+	NotifyBlocked(chan amqp091.Blocking) chan amqp091.Blocking
 	IsClosed() bool
 	Channel() (*amqp091.Channel, error)
 	Close() error

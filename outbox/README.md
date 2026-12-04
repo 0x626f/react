@@ -17,7 +17,7 @@ client.
 ```text
 outbox/
 ├── outbox.attributes.go        Attributes methods (Payload, WithPayload, Digest, Attempts)
-├── outbox.config.go            Config, Retry, Validate
+├── outbox.config.go            Config, Retry, Validate, the Default constants
 ├── outbox.delivery.go          delivery of one record, settlement, backoff
 ├── outbox.digest.go            Digest over RFC 8785 canonical JSON
 ├── outbox.message.id.go        JoinMessageId, DeriveMessageId
@@ -80,7 +80,7 @@ object. Reserved keys, all optional:
 | --- | --- | --- |
 | `payload` | producer, `WithPayload` | the body the sink sends; absent means the sink builds it from the consumer's data |
 | `digest` | `Service.Append`, when `Config.Digest` | SHA-256 of the RFC 8785 canonical JSON of the destination and attributes; a repeated append with a different digest is `ErrConflict` |
-| `attempts` | `Service`, when `Retry.Budget > 0` or `Retry.MaxDelay > Retry.Delay` | failed or lost attempts |
+| `attempts` | `Service`, when the retry policy has a budget (the default) or `Retry.MaxDelay > Retry.Delay`, and on every takeover | failed or lost attempts |
 
 A producer that sets `digest` or `attempts` fails `Append` with `ErrInvalid`.
 
@@ -104,25 +104,52 @@ pending and after it settles until it is purged.
   `DeliveryTimeout`, counts an attempt and releases with the backoff
   `Retry.Delay × 2^(n−1)` capped at `Retry.MaxDelay`, or fails at
   `Retry.Budget`.
-- A takeover of an expired lease counts as a lost attempt and is released with
-  the backoff delay before delivery, so a message that crashes the process
-  slows down and reaches the budget.
+- `Retry.Budget` is `DefaultRetryBudget` (10 attempts) when zero; a negative
+  budget, for example `-1`, retries for ever. After the budget the record is
+  settled as failed: it is never claimed again until `Replay`.
+- A takeover of an expired lease always counts as a lost attempt, whatever the
+  policy, and is released with at least `Retry.Delay` of backoff before it is
+  delivered, so a message that crashes the process slows down and reaches the
+  budget instead of looping across the fleet.
+- A claim that returns after the local lease ran out delivers nothing: the
+  record is released at once, unchanged, and no attempt is counted.
 - A store that returns more records than the claim's `Limit` breaks its
   contract: the service logs a warning and releases the extra records at once.
 - `Stop(ctx)` ends claiming, lets deliveries finish for `ShutdownTimeout`,
   cancels the rest, and returns at `ctx` at the latest. Unfinished records stay
   leased and expire. A later `Start` waits for the deliveries of a run whose
   `Stop` returned early, so two runs never overlap and `Workers` holds.
-- The service does not stop itself on an interruption signal: claiming ends
-  with the application context, deliveries continue. The process that owns the
-  runtime stops the key, for example from a pre-shutdown hook.
+- **Shutdown is automatic.** The runtime stops every running service at
+  application shutdown, in a pre-shutdown hook, before the infrastructure
+  hooks close the database pool. The outbox thus drains in-flight deliveries
+  for up to `ShutdownTimeout` and releases the rest unchanged; the consumer
+  adds no hook. The runtime bounds the whole stop with its shutdown duration
+  (`runtime.Options().WithShutdownDuration`, `runtime.DefaultShutdownDuration` by
+  default): keep `ShutdownTimeout` below it.
+- Retention: settled records are purged after `Retention`, `DefaultRetention`
+  (a week) when zero, every `PurgeInterval` (`DefaultPurgeInterval`, one
+  minute) at most `PurgeBatch` (`DefaultPurgeBatch`, 500) at a time. A
+  negative `Retention`, for example `-1s`, keeps them forever and runs no
+  purge. `Retention` is also the deduplication and replay window.
+
+### Ordering
+
+The outbox does **not** deliver in order, neither per destination nor per
+key. `Claim` returns the oldest claimable records first, but `Workers`
+deliveries run in parallel, a failed record waits its backoff while later ones
+are delivered, and a taken over record is delivered after its delay. Several
+processes claim concurrently as well. A receiver that needs order must restore
+it itself, for example from a version or sequence carried in the payload, and
+the inbox deduplicates redeliveries.
 
 ## Ports
 
 `IStore[Tx]` persists attributes verbatim. **The store's clock** is the
 only clock for `CreatedAt`, `UpdatedAt`, lease expiry, the retry gate and
-purge. An operation by an owner that no longer holds the record returns
-`ErrLeaseLost`. `Claim` orders by `CreatedAt`, then `MessageId`.
+purge. An operation by an owner that does not hold the record's lease returns
+`ErrLeaseLost`. `Claim` takes the oldest claimable records first and returns
+them ordered by `CreatedAt`, then `MessageId`; delivery itself is unordered
+(see [Ordering](#ordering)).
 
 `ISink.Deliver` returns nil only once the target durably accepted the
 record, and returns promptly when its context is cancelled.
@@ -147,7 +174,10 @@ CREATE TABLE outbox_records (
     created_at  timestamptz NOT NULL DEFAULT now(),
     updated_at  timestamptz NOT NULL DEFAULT now()       -- the lease clock
 );
-CREATE INDEX outbox_records_claim ON outbox_records (destination, created_at, message_id) WHERE state = 'pending';
+-- Claim walks this index once per destination, in created_at order. INCLUDE
+-- lets it skip records in backoff or under a live lease without the table.
+CREATE INDEX outbox_records_claim ON outbox_records (destination, created_at, message_id)
+    INCLUDE (owner, retry_at, updated_at) WHERE state = 'pending';
 CREATE INDEX outbox_records_purge ON outbox_records (updated_at) WHERE state <> 'pending';
 ```
 
@@ -215,12 +245,16 @@ func (store *OutboxStore) Append(ctx context.Context, tx DocumentTx, records ...
 func (store *OutboxStore) Claim(ctx context.Context, request outbox.Claim) ([]outbox.Record, error) {
 	rows, err := store.pool.Query(ctx, `
 		WITH picked AS (
-			SELECT message_id, owner <> '' AS takeover FROM outbox_records
-			WHERE state = 'pending' AND destination = ANY($2)
-			  AND ((owner = '' AND retry_at <= now())
-			    OR (owner <> '' AND updated_at + make_interval(secs => $4) <= now()))
-			ORDER BY created_at, message_id LIMIT $3
-			FOR UPDATE SKIP LOCKED)
+			SELECT candidate.message_id, candidate.takeover
+			FROM unnest($2::text[]) AS wanted (destination)
+			CROSS JOIN LATERAL (
+				SELECT message_id, owner <> '' AS takeover, created_at FROM outbox_records
+				WHERE state = 'pending' AND destination = wanted.destination
+				  AND ((owner = '' AND retry_at <= now())
+				    OR (owner <> '' AND updated_at + make_interval(secs => $4) <= now()))
+				ORDER BY created_at, message_id LIMIT $3
+				FOR UPDATE SKIP LOCKED) AS candidate
+			ORDER BY candidate.created_at, candidate.message_id LIMIT $3)
 		UPDATE outbox_records record SET owner = $1, updated_at = now()
 		FROM picked WHERE record.message_id = picked.message_id
 		RETURNING record.message_id, record.destination, record.attributes, picked.takeover, record.created_at, record.updated_at`,
@@ -319,6 +353,18 @@ The queries read time only from the database (`now()`), pass durations, and
 fence every settlement on `owner` and `state = 'pending'`. `FOR UPDATE SKIP
 LOCKED` makes concurrent claims exclusive without a global lock.
 
+The claim runs one ordered index scan per destination. An index on
+`(destination, created_at)` returns rows in `created_at` order for one
+destination only, so `destination = ANY($2) ORDER BY created_at LIMIT $3`
+would read every pending row of those destinations and sort them before the
+limit: a full sort of the backlog on every poll. The `LATERAL` join instead
+walks each destination's part of the index in order and stops after `$3`
+claimable rows; the outer query merges at most destinations × `$3` rows and
+keeps the oldest `$3`. The rows it locks but does not keep are free again when
+the statement's transaction ends. Records in backoff or under a live lease are
+skipped inside the index scan; a destination with a large backlog of such
+records still costs a scan over them, which `PollInterval` bounds.
+
 ### Sink
 
 The sink delivers through an `rmq` producer and returns `nil` only after the
@@ -390,16 +436,14 @@ outbox:
   pollInterval: 1s
   deliveryTimeout: 30s
   shutdownTimeout: 10s
-  retry: {delay: 5s, maxDelay: 5m, budget: 12}
+  retry: {delay: 5s, maxDelay: 5m, budget: 12}   # budget 0: 10 attempts; -1: no limit
   digest: true
-  retention: 168h        # keep settled records a week: the deduplication and replay window
-  purgeInterval: 1m
-  purgeBatch: 500
+  retention: 168h        # the default when omitted; -1s keeps settled records forever
+  purgeInterval: 1m      # the default when omitted
+  purgeBatch: 500        # the default when omitted
 inbox:
-  window: 336h           # longer than the producer's retry horizon plus queueing
+  window: 336h           # the default when omitted: above the outbox retention plus queueing
   margin: 1m
-  purgeInterval: 1m
-  purgeBatch: 500
 ```
 
 ```go
@@ -502,9 +546,8 @@ func (service *Service) CreateDocument(ctx context.Context, document Document) e
 ```
 
 A deliberate re-send of a settled record is `service.outbox.Replay(ctx, id)`.
-To stop the outbox before the connection closes, stop its key from a
-pre-shutdown hook:
-`services.Stop(outbox.ServiceToken, context.WithoutCancel(appCtx))`.
+The runtime stops the outbox at shutdown, before the connection closes: no
+hook is needed.
 
 ## Store requirements
 

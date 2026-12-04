@@ -18,7 +18,6 @@ import (
 	"github.com/0x626f/react"
 	"github.com/0x626f/react/application"
 	"github.com/gofiber/fiber/v3"
-	"github.com/valyala/fasthttp"
 )
 
 // ServerInjections are the dependencies of the server besides the module's
@@ -53,8 +52,8 @@ type Route struct {
 
 // Server is the HTTP server of the module (ServerToken). It is built and
 // listening once the container has constructed it, and it implements
-// react.IHealthChecker. It stops by the ShutdownHook (ShutdownHookToken),
-// Shutdown or Close, once.
+// react.IHealthChecker. It stops once, by Drain (which the module calls
+// before the application closes its resources), Shutdown or Close.
 type Server struct {
 	app      *fiber.App
 	listener net.Listener
@@ -77,8 +76,10 @@ type Server struct {
 	abortTimeout    time.Duration
 	requestTimeout  time.Duration
 
-	// handlers counts the running requests; stopping refuses new ones.
+	// handlers counts the running requests, streams those of them whose
+	// streamed body fasthttp still writes; stopping refuses new ones.
 	handlers handlers
+	streams  streams
 	stopping atomic.Bool
 	stopOnce sync.Once
 	stopped  stopResult
@@ -121,17 +122,18 @@ func (server *Server) serve() {
 }
 
 // enter is the first handler of every request. It counts the request as
-// running from here, so that a drain waits for it through every handler and
-// the error answer, and refuses it with 503, closing the connection, when it
-// arrives after a stop began. It gives the request the server's context,
+// running from here, so that a drain waits for it through every handler, the
+// error answer and the writing of a streamed body (Server.leave), and
+// refuses it with 503, closing the connection, when it arrives after a stop
+// began. It gives the request the server's context,
 // which ends when a stop gives up on the drain, so that handlers and the
 // pipeline derive from it. It answers an error the handlers return (no
 // route, a body over the limit) itself, while the request still counts. A
 // panic in a handler, the pipeline or the response's writing answers a 500
-// (ErrPanic) instead of ending the process.
+// (a *PanicError) instead of ending the process.
 func (server *Server) enter(native fiberext.Context) (err error) {
 	server.handlers.enter()
-	defer server.handlers.leave()
+	defer server.leave(native)
 	if server.stopping.Load() {
 		err = write(native, NewException(http.StatusServiceUnavailable, "Server is shutting down").Response().WithHeader(fiber.HeaderConnection, "close"))
 		server.recordAccess(native)
@@ -145,20 +147,17 @@ func (server *Server) enter(native fiberext.Context) (err error) {
 }
 
 // proceed runs the handlers after the current one. A panic in them restarts
-// the response and is an ErrPanic error, for the caller to answer.
+// the response and is a *PanicError, for the caller to answer.
 func proceed(native fiberext.Context) (err error) {
 	defer func() {
 		if recovered := recover(); recovered != nil {
+			panicked := newPanicError(recovered)
 			restart(native)
-			err = fmt.Errorf("%w: %v", ErrPanic, recovered)
+			err = panicked
 		}
 	}()
 	return native.Next()
 }
-
-// mountedKey is the fiber local holding the response header as the handlers
-// left it when the pipeline started.
-type mountedKey struct{}
 
 // restart resets the response after a panic, as what the panicking code
 // wrote is unreliable. It keeps the headers the handlers set before the
@@ -166,8 +165,8 @@ type mountedKey struct{}
 // handler before that, only the request ID header.
 func restart(native fiberext.Context) {
 	native.Response().Reset()
-	if mounted, ok := native.Locals(mountedKey{}).(*fasthttp.ResponseHeader); ok {
-		mounted.CopyTo(&native.Response().Header)
+	if exchange := exchangeOf(native); exchange != nil {
+		exchange.mounted.CopyTo(&native.Response().Header)
 		return
 	}
 	restoreRequestId(native)
@@ -188,8 +187,7 @@ func (server *Server) handleError(native fiberext.Context, err error) error {
 	if fiberError, ok := errors.AsType[*fiber.Error](err); ok {
 		err = NewException(fiberError.Code, fiberError.Message).WithCause(err)
 	}
-	route, _ := native.Locals(routeKey{}).(string)
-	return write(native, server.catch(native.Context(), &nativeRequest{native: native, route: route}, nil, err))
+	return write(native, server.catch(native.Context(), &nativeRequest{native: native, route: routeOf(native)}, nil, err))
 }
 
 // newServer builds, mounts and starts the server of plan from the resolved
@@ -221,6 +219,8 @@ func newServer(plan *plan, values gioc.Injections) (*Server, error) {
 		return nil, err
 	}
 	server.app = fiber.New(config.fiber(server.handleError).Config)
+	// fiber keeps a ConnState callback set before it serves.
+	server.app.Server().ConnState = server.connState
 	server.app.Use(server.enter)
 	for _, handler := range plan.handlers {
 		server.app.Use(handler.mount(server))
@@ -235,26 +235,42 @@ func newServer(plan *plan, values gioc.Injections) (*Server, error) {
 		return nil, fmt.Errorf("%w: listen on %s: %w", ErrServer, config.Address(), err)
 	}
 	go server.serve()
-	// The graceful drain is the consumer's (ShutdownHook); the application
-	// only closes the server with its resources, so that it never outlives
+	// The drain runs before the application closes the resources requests
+	// use; the close is the backstop, so that the server never outlives
 	// them.
+	lifecycle.AddPreShutdownHook(server.drainWithApplication)
 	lifecycle.AddHook(server.closeWithApplication)
 	server.endWithApplication(application.ResolveContext(values), lifecycle)
 	return server, nil
 }
 
-// closeWithApplication closes the server when the application ends, and
-// logs a failure to close.
+// drainWithApplication drains the server before the application closes its
+// resources, and logs a failure to drain. After an earlier stop (Drain,
+// Shutdown or Close) it does nothing more: that stop reported its outcome.
+func (server *Server) drainWithApplication() {
+	if server.stopping.Load() {
+		return
+	}
+	if err := server.Drain(); err != nil {
+		server.logger.Error("REST server did not drain cleanly: %s", err)
+	}
+}
+
+// closeWithApplication closes the server when the application closes its
+// resources, and logs a failure to close; after a stop that began before,
+// such as the drain, it only waits for it, as that stop reported its own
+// outcome.
 func (server *Server) closeWithApplication() {
-	if err := server.Close(); err != nil {
+	stopped := server.stopping.Load()
+	if err := server.Close(); err != nil && !stopped {
 		server.logger.Error("REST server did not close cleanly: %s", err)
 	}
 }
 
 // endWithApplication closes the server with the application context when
 // the lifecycle runs no shutdown hooks: nothing else would end it, as the
-// requests' context is detached from the application's. The ShutdownHook is
-// called from a hook too, so the server then closes without a drain.
+// requests' context is detached from the application's. The drain runs from
+// a hook too, so the server then closes without a drain.
 func (server *Server) endWithApplication(applicationCtx context.Context, lifecycle react.ILifecycle) {
 	if hooks, ok := lifecycle.(interface{ ShutdownHooksEnabled() bool }); ok && !hooks.ShutdownHooksEnabled() {
 		context.AfterFunc(applicationCtx, server.closeWithApplication)
@@ -263,10 +279,11 @@ func (server *Server) endWithApplication(applicationCtx context.Context, lifecyc
 
 // compile resolves the plan's providers, validates every controller's
 // resources and returns the route table under the plan's prefix, with one
-// pipeline per endpoint: the global middlewares and interceptors joined with
-// what the resource and the endpoint list.
+// pipeline per endpoint: the global middlewares, guards and interceptors
+// joined with what the resource and the endpoint list.
 func (server *Server) compile(plan *plan, values gioc.Injections) (*fiberext.Controller, error) {
 	middlewares := resolveAll[IMiddleware](plan.middlewares, values)
+	guards := resolveAll[IGuard](plan.guards, values)
 	interceptors := resolveAll[IInterceptor](plan.interceptors, values)
 
 	// mounted is one route of a pipeline, mounted once all are compiled.
@@ -310,11 +327,12 @@ func (server *Server) compile(plan *plan, values gioc.Injections) (*fiberext.Con
 				pipeline := &pipeline{
 					server:       server,
 					resource:     resource,
+					operation:    operation,
 					route:        joinPath(plan.prefix, resource.path),
 					wildcard:     compiled.wildcard,
 					handler:      operation.handler,
 					middlewares:  slices.Concat(middlewares, resource.middlewares, operation.middlewares),
-					guards:       slices.Concat(resource.guards, operation.guards),
+					guards:       slices.Concat(guards, resource.guards, operation.guards),
 					interceptors: slices.Concat(interceptors, resource.interceptors, operation.interceptors),
 					filters:      slices.Concat(operation.filters, resource.filters),
 				}

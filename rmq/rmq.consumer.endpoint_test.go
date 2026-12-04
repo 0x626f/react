@@ -3,6 +3,7 @@ package rmq
 import (
 	"context"
 	"errors"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -491,5 +492,38 @@ func TestSourcesRejectATypedNilMember(t *testing.T) {
 	})
 	if err := producers.Start(t.Context()); !errors.Is(err, ErrEndpoint) {
 		t.Fatalf("producer source Start() = %v, want ErrEndpoint", err)
+	}
+}
+
+func TestConsumerWarnsOnceAboutASlowHandler(t *testing.T) {
+	for name, test := range map[string]struct {
+		runs     time.Duration
+		warnings int
+	}{
+		"fast": {runs: 59 * time.Second, warnings: 0},
+		"slow": {runs: 3 * time.Minute, warnings: 1},
+	} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				broker := fakeBroker(t, &fakeChannel{})
+				logger := &recordingLogger{}
+				broker.Logger = logger
+				broker.Config = &ModuleConfig{SlowHandlerThreshold: react.Duration(time.Minute)}
+				endpoint := newConsumerEndpoint("jobs", broker, t.Context(), false, nil)
+				policy := ConsumerPolicy{Concurrency: 1, Retry: testRetry}
+				consumer := jobsConsumer(policy, func(context.Context, Message) (Disposition, error) {
+					time.Sleep(test.runs)
+					return Accepted, nil
+				})
+				delivery := jobsDelivery(deliveryOf(newAcknowledger(), "m1", 0))
+				delivery.service = broker
+				endpoint.settle(t.Context(), nil, consumer, policy, delivery)
+				synctest.Wait()
+				warned := logger.warned()
+				if len(warned) != test.warnings || test.warnings > 0 && !strings.Contains(warned[0], "HandlerTimeout") {
+					t.Fatalf("warned %q, want %d warnings", warned, test.warnings)
+				}
+			})
+		})
 	}
 }

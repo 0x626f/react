@@ -27,19 +27,34 @@ store; composition fails when it is missing or nil.
 runtime.Register(runtime.Options().
 	WithServiceStartDuration(10 * time.Second). // optional: zero means no deadline
 	WithServiceStopDuration(10 * time.Second).
-	WithServiceUpdateDuration(5 * time.Second))
+	WithServiceUpdateDuration(5 * time.Second).
+	WithShutdownDuration(15 * time.Second)) // optional: default runtime.DefaultShutdownDuration
 ```
 
 `runtime.Register(nil)` registers the defaults of `runtime.Options()`: the service is provided as
 `runtime.ConfigurationServiceToken`, the store comes from
-`runtime.ConfigurationStoreToken`, and no call has a deadline. A zero duration leaves the parent context as it is, so
+`runtime.ConfigurationStoreToken`, no call has a deadline of its own, and the
+stop at shutdown is bounded by `runtime.DefaultShutdownDuration` (20s). A zero
+start, stop or update duration leaves the parent context as it is, so
 the caller decides; the runtime maps no errors to codes. The parent context is
 the application's lifetime context for `Register` and `Update`, which includes
 their store `Load` and `Save` calls (bounded by `WithServiceUpdateDuration`), and
-the caller's context for `Start` and `Stop`. A signal ends the lifetime context
-before any shutdown hook runs, so a hook that must stop services passes its own
-context to `Stop`; `Register` and `Update` fail in a hook after a signal.
-`Start` and `Stop` take the context after the key, as the requirement specifies.
+the caller's context for `Start` and `Stop`. `Register` and `Update` fail in a
+shutdown hook after a signal, because a signal ends the lifetime context before
+any hook runs. `Start` and `Stop` take the context after the key, as the
+requirement specifies.
+
+The module adds a pre-shutdown hook to the application's lifecycle
+(`react.ApplicationLifecycleToken`, so it imports `application.Register`'s
+module). At shutdown it stops every running or failed service, dependents
+first, before the infrastructure close hooks run. It goes on after a service
+fails to stop, so every service gets its `Stop`, and logs the failures. The
+hook runs after the lifetime context has ended, so it stops the services under
+a context detached from that cancellation and bounded by
+`WithShutdownDuration`; each `Stop` is still bounded by
+`WithServiceStopDuration`. Keep the shutdown duration under the pre-shutdown
+part of the application's shutdown timeout: the shutdown timeout minus the
+close timeout (`WithCloseTimeout`), 20s by default.
 
 ## Register a service
 

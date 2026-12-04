@@ -105,7 +105,7 @@ func main() {
 process config (`T` implements `config.IConfig`). `WithProviders` projects
 values for the GIOC graph. The
 [configuration guide](application/config/README.md) covers source precedence,
-provider registration, application validation, and upgrading call sites.
+provider registration and application validation.
 
 ## Redis Example
 
@@ -113,11 +113,12 @@ provider registration, application validation, and upgrading call sites.
 package main
 
 import (
+    "context"
     "time"
 
     "github.com/0x626f/gioc"
-    "github.com/0x626f/react"
     "github.com/0x626f/react/application"
+    "github.com/0x626f/react/observability"
     reactredis "github.com/0x626f/react/redis"
 )
 
@@ -125,12 +126,12 @@ func resolveRedis(container *gioc.Container) (*reactredis.Service, error) {
     return gioc.Get[*reactredis.Service](container, reactredis.ServiceToken)
 }
 
-func cacheValue(service *reactredis.Service) error {
-    if err := service.Set("example:key", "value", time.Minute); err != nil {
+func cacheValue(ctx context.Context, service *reactredis.Service) error {
+    if err := service.Set(ctx, "example:key", "value", time.Minute); err != nil {
         return err
     }
 
-    value, ok, err := service.Get("example:key")
+    value, ok, err := service.Get(ctx, "example:key")
     if err != nil || !ok {
         return err
     }
@@ -148,16 +149,28 @@ func modules() []*gioc.Module {
 }
 ```
 
-`reactredis.ConfigToken` takes a `*redis.Config`: either `url` (`redis://` or
-`rediss://`) or the server fields (`host`, `port`, `user`, `password`,
-`database`, `tls`), plus explicit pool and timeout settings (`poolSize`,
+`reactredis.ConfigToken` takes a `*redis.Config` that names one deployment:
+`url` (`redis://` or `rediss://`, one node); `host` and `port` (one node);
+`addresses` with `cluster` (a Redis Cluster); or `addresses` with `masterName`
+(a Sentinel-managed primary, with `sentinelUser` and `sentinelPassword` for
+the Sentinel servers). The other fields are `user`, `password`, `database`,
+`tls` and explicit pool and timeout settings (`poolSize`,
 `minIdleConnections`, `maxRetries`, `dialTimeout`, `readTimeout`,
 `writeTimeout`, `connectTimeout`). It decodes from env, JSON, YAML or TOML and
-`Validate()` reports a `*react.FieldError`. The service pings within
-`connectTimeout`, logs failures through `react.ILogger`, closes the client on
-shutdown and is a `react.IHealthChecker` (`Probe`). A nil config resolves the
-service, and its streams to nil: the application runs without
-Redis.
+`Validate()` reports a `*react.FieldError`. With `url`, setting `tls`, `user`,
+`password`, `database`, `cluster`, `masterName` or the Sentinel credentials is
+a validation error that names the field: put them in the URL, and use
+`rediss://` for TLS. `Config.NewClient()` validates the config and builds a
+client the caller owns. The service pings within `connectTimeout`, logs
+failures through `react.ILogger`, closes the client on shutdown and is a
+`react.IHealthChecker` (`Probe`). A nil config resolves the service, and its
+streams, to nil: the application runs without Redis.
+
+Every helper (`Set`, `SetIfNotExists`, `Get`, `GetBool`, `Scan`, `Add`,
+`Size`, `Drop`, `IncludesMany`, `IncludesOne`, `Delete`) takes a context
+first. `Scan(ctx, pattern, count)` returns an `iter.Seq2[string, error]` that
+fetches one page at a time as the loop asks; in cluster mode it scans every
+primary.
 
 ### Redis Streams Feature
 
@@ -167,7 +180,6 @@ Redis Streams is opt-in. Provide both configurations and select the feature;
 ```go
 streamsConfig := reactredis.DefaultStreamsConfig()
 streamsConfig.WorkerCount = 8
-streamsConfig.ChannelSize = 128
 
 configModule := gioc.NewModule("RedisConfigModule").Global().Provide(
     reactredis.ProvideConfig(&reactredis.Config{URL: "redis://localhost:6379/0"}),
@@ -177,8 +189,8 @@ configModule := gioc.NewModule("RedisConfigModule").Global().Provide(
 redisModule := reactredis.Register(reactredis.Options().WithStreams(true))
 ```
 
-Publish JSON values and consume them through a bounded manual-acknowledgement
-channel:
+Publish JSON values and consume them through an unbuffered
+manual-acknowledgement channel:
 
 ```go
 type OrderCreated struct {
@@ -227,9 +239,23 @@ func publishOrder(ctx context.Context, streams *reactredis.StreamsService) error
 The service starts exactly `WorkerCount` pool workers. A `Consume` subscription
 reserves `ConsumerCount` of them until its context is cancelled; requesting
 more than the remaining capacity returns `ErrStreamsWorkerCapacity`.
-Every returned channel has `ChannelSize` capacity. Unacknowledged entries are
+Every returned channel is unbuffered, so each reader holds at most `BatchSize`
+fetched entries until the receiver takes them. The reader refreshes the
+entries it fetched but has not handed over every `RefreshInterval` (zero means
+a third of `ReclaimAfter`; it must be below `ReclaimAfter`), so they are never
+reclaimed from a live reader. Entries handed over and not acknowledged are
 reclaimed after `ReclaimAfter`; after `MaximumDeliveries`, they are atomically
 acknowledged and copied to `<stream><DeadLetterSuffix>` (default `:dead`).
+`TrimInterval` (zero, the default, trims nothing) deletes the entries every
+group of the stream has acknowledged. `MaximumStreamLength` caps each
+`Publish` with an approximate `MAXLEN`: it is a capacity limit, not retention,
+and may drop entries no group has acknowledged. In cluster mode a stream name
+needs a hash tag (`{orders}`), so it shares a slot with its dead-letter
+stream; otherwise `Consume` fails with `ErrStreamsHashTag`. When a
+subscription ends, each reader leaves the group only if it owns no pending
+entry, so its entries stay claimable. The streams service closes in the
+application's close tier (`AddHook`), after the pre-shutdown hooks have
+stopped the services that consume its channels.
 `Publish` confirms `XADD`; persistence and replication are Redis server policy.
 
 ## RabbitMQ Example
@@ -290,7 +316,9 @@ func created(ctx context.Context, producer rmq.IProducer) error {
 Provide `rmq.ModuleConfigToken` with `ProvideModuleConfig` or a config derivation, and import the result of `rmq.Register` (and `runtime.Register`).
 `ModuleConfig` takes either `url` (`amqp://` or `amqps://`) or the server fields
 (`host`, `port`, `user`, `password`, `virtualHost`, `tls`), plus `dialTimeout`,
-`retryCount`, `retryDelay` and `idleConfirmChannels`; it decodes from env, JSON, YAML or TOML and
+`retryDelay`, `maxRetryDelay`, `startupTimeout`, `topologyTimeout`,
+`idleConfirmChannels`, `maxConfirmChannels`, `slowHandlerThreshold`, `connectionName`
+and the TLS files `caFile`, `certFile` and `keyFile` with `externalAuth`; it decodes from env, JSON, YAML or TOML and
 `Validate()` reports a `*react.FieldError`. Leave `virtualHost` empty to use
 RabbitMQ's default `/` virtual host. A nil config resolves the service to nil:
 the application runs without RabbitMQ, and an endpoint cannot be composed.
@@ -300,8 +328,13 @@ the application runs without RabbitMQ, and an endpoint cannot be composed.
   closes. `*rmq.Service` is a `react.IHealthChecker` too. `config.URI()`
   carries credentials and is never logged; failures go to `react.ILogger`.
 - `rmq.PublishConfirmed(ctx, service, exchange, publication)` publishes on a
-  pooled confirm-mode channel, one publication per channel at a
-  time, and waits for the broker. A `rmq.Mandatory` publication nobody routes
+  pooled confirm-mode channel of the publisher connection (at most
+  `maxConfirmChannels` open; `rmq.ErrBlocked` while a resource alarm blocks
+  publishing), one publication per channel at a
+  time, and waits for the broker. Build a publication with
+  `rmq.NewPublication(destination, routing, message)`: the routing has no
+  default, and a publication without one fails with `rmq.ErrPublication`.
+  A `rmq.Mandatory` publication nobody routes
   fails with `rmq.ErrUnroutable`; a `rmq.Discardable` one to an exchange without
   a bound queue succeeds once confirmed. `rmq.ErrNacked` means the broker
   refused it. A timeout or lost connection after the send leaves acceptance
@@ -318,7 +351,9 @@ non-global module of consumers and producers and the package's only entry
 point; a container holds one, and it brings the shared connection. Import `runtime.Register` too: each endpoint registers with the `runtime.ConfigurationService` when GIOC
 constructs it, depends on the tokens of its injection list and starts at once,
 so a producer starts before the services that inject it and a consumer after the
-collaborators its handler uses. A start failure fails composition.
+collaborators its handler uses. A start failure fails composition. An
+endpoint token must not contain `[` or `]`: source members are registered as
+`<token>[<member>]`.
 
 ```go
 broker := rmq.Register(rmq.Options().
@@ -346,7 +381,7 @@ broker := rmq.Register(rmq.Options().
   gives up); `Retry{Budget, Delay, MaxDelay}` needs a budget or a delay. The
   queue must declare a dead-letter route unless the policy sets
   `DiscardRejected`. Delivery is at least once: handlers are idempotent. `Disposition` is `Accepted`,
-  `Retrying` (the Retry outcome; `rmq.Retry` is the legacy type) or `Rejected`.
+  `Retrying` or `Rejected`.
   Endpoints stop through a pre-shutdown hook, so consumers drain before the
   connection closes; `*rmq.Service` outlives the application context, so they
   still publish while draining. `Service.Readiness()` (connection, topology,
@@ -364,41 +399,10 @@ broker := rmq.Register(rmq.Options().
   the queue's dead-letter route.
 - `Service.Consume(ctx, queue, policy)` is the subscription underneath: a stream
   that survives reconnects; on stop, intake ends before the channel closes.
-- **Breaking:** `rmq.Module()` is removed: `rmq.Register` is the only entry point and
-  brings the shared connection; `RegisterOptions.Name` and `RegisterOptions.Imports` are gone (call `Import` on the result),
-  options are built with `rmq.Options()` and `With…` methods, and the module is
-  always `RmqModule`, one per container. The legacy `ConsumerService`, `ProducerService`,
-  `ConsumerConfig`, `IncomeMessage` and their tokens are removed; use endpoints.
-  `rmq.IProducer` is the producer contract (proposed as `rmq.IProvider`).
-  Publications are built with `rmq.NewPublication(destination, routing, message)`
-  and state their `rmq.Routing` (`rmq.Mandatory` or `rmq.Discardable`); one
-  without it fails with `rmq.ErrPublication`. The `Mandatary`, `Mandatory` and
-  `Immediate` fields and the `Publication` setters are removed, and
-  `PublishConfirmed` no longer forces mandatory routing.
-  `Subscription.Close` takes a context. Endpoint tokens must not contain `[`
-  or `]`.
-  `outbox/rmq` is removed: deliver outbox records from an `ISink` that
-  calls one of your producers.
-- **Breaking:** every gioc module is named `<Subject>Module` (for example `Outbox` is now `OutboxModule`, `Runtime[token]` is `RuntimeModule[token]`). The exported `outbox.ModuleToken`, `inbox.ModuleToken` and `rmq.ModuleToken` are removed: a module name is not a token.
-- **Breaking:** the options of `application`, `application/runtime`, `application/config`
-  and `application/lease` follow the same shape as `rmq`: the type is `RegisterOptions` (was
-  `Options`) and the builder is `Options()` (was `NewOptions()`). `redis.ForFeature`,
-  `redis.Module` and `redis.Streams` are replaced by `redis.Register(redis.Options().WithStreams(true))`;
-  `postgres.ForRepositories` and `postgres.Module` by
-  `postgres.Register(postgres.Options().WithRepositories(…))`. `nilvalue.Is` is now `react.IsNil`.
-- **Breaking:** the runtime tokens are removed from `react`; the application shell
-  composes the lifecycle, configuration and runtime modules instead:
-  - `react.RuntimeServiceToken` (`*runtime.Service`): resolve the lifecycle with
-    `react.ApplicationLifecycleToken` or `application.ResolveLifecycle` (`*application.Lifecycle`).
-  - `react.RuntimeSettingsToken` (`*runtime.Settings`): use `runtime.ConfigurationServiceToken`
-    or `runtime.ResolveConfigurationService` (`*runtime.ConfigurationService`).
-  - `react.RuntimeStoreToken` (`runtime.Store`): provide a `runtime.IConfigurationStore` with
-    `runtime.ProvideConfigurationStore`, which provides `runtime.ConfigurationStoreToken`.
-  - `react.ConfigurationToken` and `react.ManagedSettingsToken`: each service passes its initial
-    configuration when it registers with the `ConfigurationService`, under its own token; the
-    application's own configuration comes from `application/config.Register[T]`
-    (`react.ApplicationConfigToken`, `config.ResolveConfig[T]`).
-  - `react.RuntimeConfigToken` (`*runtime.Config`): pass `runtime.Options()` to `runtime.Register`.
+  `Subscription.Close(ctx)` waits within its context for the broker to cancel
+  the consumer.
+- Deliver outbox records from an `outbox.ISink` that calls one of your
+  producers and returns `nil` only after the broker confirms.
 
 ## PostgreSQL Example
 
@@ -434,6 +438,11 @@ before adding the module. The config takes either `url` or the server fields
 settings (`maxConnections`, `minConnections`, `maxConnectionLifetime`,
 `maxConnectionIdleTime`, `healthCheckPeriod`, `connectTimeout`); it decodes
 from env, JSON, YAML or TOML and `Validate()` reports a `*react.FieldError`.
+With `url`, a `user` or `password` field is a validation error: put the
+credentials in the URL. `statementTimeout` makes the server cancel a statement
+that runs longer, and `idleInTransactionTimeout` ends a session left idle
+inside a transaction. Zero keeps the server's setting; when set, each is at
+least 1ms.
 
 The module opens the pool, pings it within `connectTimeout`, logs a failure
 through `react.ILogger` and closes the pool on shutdown. It provides the
@@ -473,6 +482,10 @@ logging (`LoggerToken`, `LoggerConfigToken`, `ObservabilityServiceToken`) and
 the runtime tokens live in `application/runtime` (`runtime.ConfigurationServiceToken`, `runtime.ConfigurationStoreToken`). `react.types.go` holds the shared
 contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.ILifecycle`.
+
+Every module a package builds is named `<Subject>Module`, for example
+`OutboxModule`, `RmqModule` or `RuntimeModule[token]`. A module name is not a
+token.
 
 ## Observability
 
@@ -529,6 +542,11 @@ their type.
 ## Application Shell
 
 `application.Register`, `Setup`, and `Run` compose and run one GIOC graph.
+At shutdown the hooks together get `WithShutdownTimeout` (25s by default).
+`WithCloseTimeout` keeps part of it for the close hooks (`AddHook`): zero means
+a fifth, 5s by default, and the pre-shutdown hooks get the rest. If they
+overrun it, the close hooks start anyway and get what is left, at least the
+close timeout.
 The [application guide](application/README.md) shows process startup and
 shutdown. Its [runtime guide](application/runtime/README.md) covers services
 with dependencies and dynamic configuration updates. The [lease guide](application/lease/README.md)
@@ -539,7 +557,10 @@ shows how to register a store and coordinate ownership of resources.
 `cipher.Register()` builds a module that provides the stateless `*cipher.Service`,
 whose accessors return the encryption, hash and signature algorithms. Import it
 where the service is injected. `service.PasswordHasher(options)` returns the
-argon2id password hasher.
+argon2id password hasher. It runs at most `MaxConcurrent` derivations at once
+(default GOMAXPROCS). An algorithm's `Keyring(cipher.KeyringOptions{…})`
+encrypts under a primary key ID and decrypts under any held key, for key
+rotation.
 See the [cipher guide](cipher/README.md) for the algorithms, wire format and
 the full API.
 
@@ -606,8 +627,14 @@ PostgreSQL 16/17/18, Redis 7.2/8.10, and RabbitMQ 4.2.9/4.3.5.
 `outbox.Register[Tx]()` and `inbox.Register[Tx]()` build global modules that
 provide `*outbox.Service[Tx]` and `*inbox.Service[Tx]`: dynamic
 services the runtime manages. React ships contracts and services only. The consumer owns its tables and implements `outbox.IStore[Tx]`,
-`inbox.IStore[Tx]` and `outbox.ISink`. See [outbox/README.md](outbox/README.md)
-and [inbox/README.md](inbox/README.md).
+`inbox.IStore[Tx]` and `outbox.ISink`. The runtime stops both services at
+shutdown, so they need no hook. Delivery is at least once and unordered.
+`Retry.Budget` 0 means `outbox.DefaultRetryBudget` (10) and a negative budget
+has no limit. `Retention` 0 means `outbox.DefaultRetention` (7 days) and a
+negative one keeps records forever. The inbox `Window` 0 means
+`inbox.DefaultWindow` (14 days) and a negative one keeps receipts forever;
+`ProducedAt` is required unless the window is negative. See
+[outbox/README.md](outbox/README.md) and [inbox/README.md](inbox/README.md).
 
 ```go
 module := gioc.NewModule("DocumentsModule").Import(
@@ -640,10 +667,10 @@ github.com/0x626f/react
 │   │   ├── config.options.go  # RegisterOptions, Options and its With methods
 │   │   └── config.types.go  # IConfig, Projection, Provider, Resource, Source
 │   ├── lease/
-│   │   ├── lease.errors.go  # ErrOptions, ErrUnavailable
+│   │   ├── lease.errors.go  # ErrOptions, ErrUnavailable, ErrExpired
 │   │   ├── lease.module.go  # Register, ResolveRegistry, ResolveStore
 │   │   ├── lease.options.go  # RegisterOptions, Options and its With methods
-│   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry
+│   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry, FenceOf
 │   │   └── lease.types.go  # defaults, Holder, IStore, ConflictError
 │   ├── runtime/
 │   │   ├── runtime.errors.go  # ErrInvalid, ErrCycle, ErrUnknown, ErrRejected
@@ -651,15 +678,15 @@ github.com/0x626f/react
 │   │   ├── runtime.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── runtime.service.go  # ConfigurationService
 │   │   ├── runtime.tokens.go  # ConfigurationServiceToken, ConfigurationStoreToken, ProvideConfigurationStore
-│   │   └── runtime.types.go  # IDynamicService, IConfigurationStore, DynamicServiceStatus
+│   │   └── runtime.types.go  # DefaultShutdownDuration, IDynamicService, IConfigurationStore, DynamicServiceStatus
 │   ├── application.base.service.go  # BaseServiceInjections, BaseService, BaseConfigurableService, InjectFromBase
 │   ├── application.lifecycle.go  # Lifecycle
-│   ├── application.errors.go  # ErrBootstrap, ErrRan
+│   ├── application.errors.go  # ErrBootstrap, ErrRan, ErrShutdownTimeout
 │   ├── application.identity.go  # GeneratedIdPrefix, GeneratedTagPrefix, the generated instance ID and tag
 │   ├── application.module.go  # Register, ResolveName, ResolveId, ResolveTag, ResolveContext, ResolveLifecycle
 │   ├── application.options.go  # RegisterOptions, Options and its With methods
 │   ├── application.setup.go  # Setup, Process.Run
-│   ├── application.types.go  # ShutDownHook, Process
+│   ├── application.types.go  # DefaultShutdownTimeout, ShutDownHook, Process
 │   └── application.validation.go  # Satisfy
 ├── cipher/
 │   ├── README.md  # algorithms, wire format, API
@@ -669,6 +696,7 @@ github.com/0x626f/react
 │   ├── cipher.hash.go  # the hash types and their Digest methods
 │   ├── cipher.hmac.go  # HMAC, VerifyHMAC, NewHMAC of every hash type
 │   ├── cipher.key.go  # ParsePrivateKey, ParsePublicKey of every signature type
+│   ├── cipher.keyring.go  # KeyringOptions, Keyring and its keyed wire format
 │   ├── cipher.module.go  # Register, ServiceToken, ResolveService
 │   ├── cipher.password.go  # PasswordOptions, PasswordHasher, Service.PasswordHasher
 │   ├── cipher.service.go  # Service and its algorithm accessors, NewService
@@ -702,13 +730,13 @@ github.com/0x626f/react
 │   ├── outbox.tokens.go  # ServiceToken, StoreToken, SinkToken, ConfigToken, Provide* helpers
 │   └── outbox.types.go  # MessageId, records, IStore, ISink
 ├── postgres/
-│   ├── postgres.config.go  # ConfigToken, ProvideConfig, Config
+│   ├── postgres.config.go  # ConfigToken, ProvideConfig, Config, Validate, Connect, PoolConfig, DefaultConnectTimeout
 │   ├── postgres.errors.go  # ErrConfig, ErrInvalid
 │   ├── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, Register, ResolveDataSource, ResolvePool, Repository, WithRepository
 │   └── postgres.options.go  # RegisterOptions, Options and its With methods
 ├── redis/
-│   ├── redis.config.go  # ConfigToken, ProvideConfig, Config
-│   ├── redis.errors.go  # ErrConfig, ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost
+│   ├── redis.config.go  # ConfigToken, ProvideConfig, Config, Validate, Connect, NewClient, DefaultConnectTimeout
+│   ├── redis.errors.go  # ErrConfig, ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost, ErrStreamsHashTag
 │   ├── redis.module.go  # ServiceToken, Register, ResolveService
 │   ├── redis.options.go  # RegisterOptions, Options and its With methods
 │   ├── redis.service.go  # ServiceInjections, Service, NewService
@@ -719,30 +747,30 @@ github.com/0x626f/react
 ├── rest/
 │   ├── README.md  # REST guide
 │   ├── rest.accesslog.go  # AccessLog, AccessLogConfig, NewAccessLogConfig and its With methods
-│   ├── rest.config.go  # ProvideConfig, Config, DefaultShutdownTimeout, DefaultAbortTimeout
+│   ├── rest.config.go  # ProvideConfig, Config, DefaultReadTimeout, DefaultIdleTimeout, DefaultShutdownTimeout, DefaultAbortTimeout
 │   ├── rest.cors.go  # CORS, CORSConfig, NewCORSConfig and its With methods
 │   ├── rest.errors.go  # ErrConfig, ErrRegistration, ErrRoute, ErrServer, ErrAbandoned, ErrPanic
 │   ├── rest.exception.go  # Exception, NewException, BadRequest, NotFound, …
 │   ├── rest.handler.go  # Handler, NewHandler
 │   ├── rest.helmet.go  # Helmet, HelmetConfig, NewHelmetConfig and its With methods
-│   ├── rest.module.go  # Register, Provider, Controller, Middleware, Interceptor, ResolveServer, the ShutdownHook provider
+│   ├── rest.module.go  # Register, Provider, Controller, Middleware, Guard, Interceptor, ResolveServer
 │   ├── rest.options.go  # RegisterOptions, Options and its With methods
 │   ├── rest.pattern.go  # the resource path syntax and its compilation to fiber routes
-│   ├── rest.pipeline.go  # the request lifecycle and the default exception answer
+│   ├── rest.pipeline.go  # the request lifecycle, its pooled per-request state, PanicError and the default exception answer
 │   ├── rest.request.go  # the IRequest implementation, Body, Query, Params
 │   ├── rest.requestid.go  # RequestId, RequestIdConfig, NewRequestIdConfig and its With methods, DefaultRequestIdHeader, DefaultMaxRequestIdLength
 │   ├── rest.endpoint.go  # Operation, Endpoint, Get, Post, Put, Patch, Delete and its With methods
 │   ├── rest.resource.go  # Resource, NewResource, WithEndpoint and its With methods
 │   ├── rest.response.go  # Response, Respond, OK, Created, Accepted, NoContent
 │   ├── rest.server.go  # Server, ServerInjections, Route
-│   ├── rest.shutdown.go  # ShutdownHook, ResolveShutdownHook, Server.Shutdown, Server.Close
-│   └── rest.types.go  # ConfigToken, ServerToken, ShutdownHookToken, IController, IRequestHandler, the Method constants, IRequest, IResponse, IMiddleware, IGuard, …
+│   ├── rest.shutdown.go  # Server.Drain, Server.Shutdown, Server.Close, the request count and streamed bodies
+│   └── rest.types.go  # ConfigToken, ServerToken, IController, IRequestHandler, the Method constants, IRequest, IResponse, IMiddleware, IGuard, …
 ├── rmq/
 │   ├── README.md  # RabbitMQ guide
 │   ├── rmq.config.go  # ProvideModuleConfig, ModuleConfig, Dial, …
 │   ├── rmq.consumer.endpoint.go  # consumerEndpoint: start, drain, settle
 │   ├── rmq.delivery.go  # Delivery: Ack, Reject, Retry
-│   ├── rmq.errors.go  # ErrConfig, ErrTopology*, ErrPolicy, ErrEndpoint, ErrPublication, ErrUnroutable, ErrNacked, ErrConfirmUnsupported
+│   ├── rmq.errors.go  # ErrConfig, ErrBlocked, ErrTopology*, ErrPolicy, ErrEndpoint, ErrPublication, ErrUnroutable, ErrNacked, ErrConfirmUnsupported
 │   ├── rmq.interfaces.go  # IConnection, IChannel
 │   ├── rmq.options.go  # RegisterOptions, Options and its With methods
 │   ├── rmq.policy.go  # ConsumerPolicy, RetryPolicy

@@ -147,7 +147,7 @@ func (subscription *Subscription) release() error {
 // opening the channel; the consumer lives as long as life, because amqp091
 // cancels it when its context ends.
 func (subscription *Subscription) subscribe(wait, life context.Context) (IChannel, <-chan amqp091.Delivery, error) {
-	opened, err := subscription.service.ChannelContext(wait)
+	opened, err := subscription.service.Channel(wait)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -256,15 +256,18 @@ func (service *Service) done() <-chan struct{} {
 }
 
 func (service *Service) resubscribeDelay() time.Duration {
-	if service.Config != nil && service.Config.RetryDelay > 0 {
-		return service.Config.RetryDelay.Value()
-	}
-	return DefaultResubscribeDelay
+	return service.config().retryDelay()
 }
 
 func (service *Service) logError(format string, args ...any) {
 	if service.Logger != nil {
 		service.Logger.Error(format, args...)
+	}
+}
+
+func (service *Service) logWarning(format string, args ...any) {
+	if service.Logger != nil {
+		service.Logger.Warning(format, args...)
 	}
 }
 

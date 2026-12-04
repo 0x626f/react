@@ -1,14 +1,31 @@
 package outbox
 
 import (
+	"cmp"
 	"errors"
+	"time"
 
 	"github.com/0x626f/react"
 )
 
+// Defaults of the Config fields left at zero.
+const (
+	// DefaultRetryBudget is the delivery attempts of a record when
+	// Retry.Budget is zero.
+	DefaultRetryBudget = 10
+	// DefaultRetention is how long settled records are kept when Retention
+	// is zero: a week.
+	DefaultRetention = 7 * 24 * time.Hour
+	// DefaultPurgeInterval is the purge wait when PurgeInterval is zero.
+	DefaultPurgeInterval = time.Minute
+	// DefaultPurgeBatch is the purge size when PurgeBatch is zero.
+	DefaultPurgeBatch = 500
+)
+
 // Config configures the Service. Every bound and every switch is a
-// field; a zero value has the one meaning documented on it, and there is no
-// hidden default or limit. It implements config.IConfig.
+// field; a zero value has the one meaning documented on it, either a
+// documented Default constant or a stated behavior. It implements
+// config.IConfig.
 type Config struct {
 	// Workers is the number of concurrent deliveries; at least 1.
 	Workers int `json:"workers" yaml:"workers" toml:"workers"`
@@ -39,13 +56,14 @@ type Config struct {
 	// duplicate.
 	Digest bool `json:"digest,omitempty" yaml:"digest,omitempty" toml:"digest,omitempty"`
 	// Retention is how long settled records are kept: the deduplication and
-	// replay window. Zero keeps them forever and runs no purge.
+	// replay window. Zero means DefaultRetention. A negative value, for
+	// example -1s, keeps them forever and runs no purge.
 	Retention react.Duration `json:"retention,omitempty" yaml:"retention,omitempty" toml:"retention,omitempty"`
-	// PurgeInterval is the wait after a partial or failed purge; greater than
-	// zero when Retention is.
+	// PurgeInterval is the wait after a partial or failed purge;
+	// DefaultPurgeInterval when zero.
 	PurgeInterval react.Duration `json:"purgeInterval,omitempty" yaml:"purgeInterval,omitempty" toml:"purgeInterval,omitempty"`
-	// PurgeBatch is the most records one purge deletes; at least 1 when
-	// Retention is greater than zero.
+	// PurgeBatch is the most records one purge deletes; DefaultPurgeBatch
+	// when zero.
 	PurgeBatch int `json:"purgeBatch,omitempty" yaml:"purgeBatch,omitempty" toml:"purgeBatch,omitempty"`
 }
 
@@ -56,14 +74,43 @@ type Retry struct {
 	// MaxDelay caps the exponential growth. Zero keeps the delay constant.
 	// Otherwise at least Delay.
 	MaxDelay react.Duration `json:"maxDelay,omitempty" yaml:"maxDelay,omitempty" toml:"maxDelay,omitempty"`
-	// Budget is the maximum number of delivery attempts. Zero means no limit.
+	// Budget is the maximum number of delivery attempts, after which the
+	// record fails. Zero means DefaultRetryBudget. A negative value, for
+	// example -1, means no limit: a record that keeps failing, or keeps
+	// crashing its worker, is then retried for ever.
 	Budget int `json:"budget,omitempty" yaml:"budget,omitempty" toml:"budget,omitempty"`
 }
 
-// tracksAttempts reports whether the policy needs the attempts attribute: a
-// budget or a growing delay.
+// limit is the budget in force: 0 for no limit.
+func (retry Retry) limit() int {
+	if retry.Budget < 0 {
+		return 0
+	}
+	return cmp.Or(retry.Budget, DefaultRetryBudget)
+}
+
+// tracksAttempts reports whether the policy needs the attempts attribute of a
+// failed attempt: a budget or a growing delay. A takeover always counts.
 func (retry Retry) tracksAttempts() bool {
-	return retry.Budget > 0 || retry.MaxDelay > retry.Delay
+	return retry.limit() > 0 || retry.MaxDelay > retry.Delay
+}
+
+// retention is the retention in force: 0 when records are kept forever.
+func (config *Config) retention() time.Duration {
+	if config.Retention < 0 {
+		return 0
+	}
+	return cmp.Or(config.Retention.Value(), DefaultRetention)
+}
+
+// purgeInterval is the purge wait in force.
+func (config *Config) purgeInterval() time.Duration {
+	return cmp.Or(config.PurgeInterval.Value(), DefaultPurgeInterval)
+}
+
+// purgeBatch is the purge size in force.
+func (config *Config) purgeBatch() int {
+	return cmp.Or(config.PurgeBatch, DefaultPurgeBatch)
 }
 
 // Validate checks every bound; the error is a *react.FieldError naming the
@@ -106,19 +153,11 @@ func (config *Config) Validate() error {
 	if config.Retry.MaxDelay < 0 || (config.Retry.MaxDelay > 0 && config.Retry.MaxDelay < config.Retry.Delay) {
 		invalid("retry.maxDelay", "must be zero or at least retry.delay")
 	}
-	if config.Retry.Budget < 0 {
-		invalid("retry.budget", "must not be negative")
+	if config.PurgeInterval < 0 {
+		invalid("purgeInterval", "must not be negative")
 	}
-	if config.Retention < 0 {
-		invalid("retention", "must not be negative")
-	}
-	if config.Retention > 0 {
-		if config.PurgeInterval <= 0 {
-			invalid("purgeInterval", "must be greater than zero when retention is set")
-		}
-		if config.PurgeBatch < 1 {
-			invalid("purgeBatch", "must be at least 1 when retention is set")
-		}
+	if config.PurgeBatch < 0 {
+		invalid("purgeBatch", "must not be negative")
 	}
 	return errors.Join(failures...)
 }

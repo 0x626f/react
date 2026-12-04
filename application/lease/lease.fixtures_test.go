@@ -2,8 +2,11 @@ package lease
 
 import (
 	"context"
+	"slices"
 	"sync"
 	"time"
+
+	"github.com/0x626f/react"
 )
 
 // memoryStore keeps leases in process memory for tests. Leases expire by Now,
@@ -13,6 +16,8 @@ type memoryStore struct {
 
 	mu     sync.Mutex
 	leases map[string]memoryLease
+	// fences is the last Fence issued per key; it outlives the leases.
+	fences map[string]uint64
 }
 
 type memoryLease struct {
@@ -39,22 +44,25 @@ func (store *memoryStore) live(key string) (memoryLease, bool) {
 	return lease, found
 }
 
-func (store *memoryStore) Take(_ context.Context, key string, holder Holder, ttl time.Duration) (bool, error) {
+func (store *memoryStore) Take(_ context.Context, key string, holder Holder, ttl time.Duration) (Holder, bool, error) {
 	store.mu.Lock()
 	defer store.mu.Unlock()
 	if store.leases == nil {
-		store.leases = map[string]memoryLease{}
+		store.leases, store.fences = map[string]memoryLease{}, map[string]uint64{}
 	}
 	current, found := store.live(key)
 	if found && current.holder.ApplicationID != holder.ApplicationID {
-		return false, nil
+		return Holder{}, false, nil
 	}
 	if found {
 		current.holder.ApplicationTag = holder.ApplicationTag
 		holder = current.holder
+	} else {
+		store.fences[key]++
+		holder.Fence = store.fences[key]
 	}
 	store.leases[key] = memoryLease{holder: holder, expires: store.now().Add(ttl)}
-	return true, nil
+	return holder, true, nil
 }
 
 func (store *memoryStore) Holder(_ context.Context, key string) (Holder, bool, error) {
@@ -86,4 +94,36 @@ func (store *memoryStore) Keys() []string {
 		}
 	}
 	return keys
+}
+
+// fakeLifecycle is a react.ILifecycle whose Shutdown runs the close hooks
+// newest first, then ends its context.
+type fakeLifecycle struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	hooks  []func()
+}
+
+var _ react.ILifecycle = (*fakeLifecycle)(nil)
+
+func newFakeLifecycle(parent context.Context) *fakeLifecycle {
+	ctx, cancel := context.WithCancel(parent)
+	return &fakeLifecycle{ctx: ctx, cancel: cancel}
+}
+
+func (lifecycle *fakeLifecycle) Await()              { <-lifecycle.ctx.Done() }
+func (lifecycle *fakeLifecycle) AddHook(hook func()) { lifecycle.hooks = append(lifecycle.hooks, hook) }
+func (lifecycle *fakeLifecycle) AddPreShutdownHook(hook func()) {
+	lifecycle.hooks = append(lifecycle.hooks, hook)
+}
+func (lifecycle *fakeLifecycle) DeriveContext() (context.Context, context.CancelFunc) {
+	return context.WithCancel(lifecycle.ctx)
+}
+
+func (lifecycle *fakeLifecycle) Shutdown() error {
+	for _, hook := range slices.Backward(lifecycle.hooks) {
+		hook()
+	}
+	lifecycle.cancel()
+	return nil
 }

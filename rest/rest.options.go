@@ -8,14 +8,15 @@ type RegisterOptions struct {
 	prefix       string
 	controllers  []*Provider[IController]
 	middlewares  []*Provider[IMiddleware]
+	guards       []*Provider[IGuard]
 	interceptors []*Provider[IInterceptor]
 	handlers     []*Handler
 }
 
 // Options returns empty RegisterOptions. Defaults: no prefix, so resources
 // are mounted at their own path; no controller, so every request answers 404;
-// no global middleware, interceptor or fiber handler. Guards and exception
-// filters are never global: each resource and endpoint lists its own.
+// no global middleware, guard, interceptor or fiber handler. Exception filters
+// are never global: each resource and endpoint lists its own.
 func Options() *RegisterOptions {
 	return &RegisterOptions{}
 }
@@ -40,6 +41,15 @@ func (options *RegisterOptions) WithControllers(providers ...*Provider[IControll
 // own middlewares.
 func (options *RegisterOptions) WithMiddlewares(providers ...*Provider[IMiddleware]) *RegisterOptions {
 	options.middlewares = append(options.middlewares, providers...)
+	return options
+}
+
+// WithGuards appends global guards (see Guard); they run for every endpoint
+// of every controller in the order given, after the middlewares and before
+// the resources' and endpoints' own guards. Every guard must allow a request.
+// The default is none, so an endpoint without guards of its own is public.
+func (options *RegisterOptions) WithGuards(providers ...*Provider[IGuard]) *RegisterOptions {
+	options.guards = append(options.guards, providers...)
 	return options
 }
 

@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"runtime"
 	"strconv"
 	"strings"
 
@@ -55,15 +56,27 @@ type PasswordOptions struct {
 	// MaxBcryptCost caps the cost of a stored bcrypt hash, for the same
 	// reason: each step doubles the work. Default 12, at most 31.
 	MaxBcryptCost int
+	// MaxConcurrent bounds how many derivations (Hash, and the argon2id or
+	// bcrypt work of Verify) one PasswordHasher runs at once; the others wait
+	// for a slot until their context ends. It bounds peak memory to about
+	// MaxConcurrent × MaxMemory KiB, which an unbounded burst of logins would
+	// otherwise multiply until the process runs out of memory. Default
+	// runtime.GOMAXPROCS(0) at construction: the derivations are CPU bound, so
+	// more of them at once adds memory and latency but no throughput. Must
+	// not be negative.
+	MaxConcurrent int
 }
 
 // PasswordHasher hashes passwords with argon2id into PHC strings and verifies
 // them, also accepting bcrypt hashes so existing credentials keep working. It
-// is immutable and safe for concurrent use. Get it from Service.PasswordHasher:
-// a zero PasswordHasher has no settings, and its methods return
-// ErrInvalidPasswordOptions.
+// is immutable and safe for concurrent use; at most MaxConcurrent derivations
+// run at once. Get it from Service.PasswordHasher: a zero PasswordHasher has no
+// settings, and its methods return ErrInvalidPasswordOptions.
 type PasswordHasher struct {
 	options PasswordOptions
+	// slots holds one token per running derivation; its capacity is
+	// options.MaxConcurrent.
+	slots chan struct{}
 }
 
 // PasswordHasher returns a PasswordHasher for options, with the defaults
@@ -83,6 +96,7 @@ func (*Service) PasswordHasher(options PasswordOptions) (*PasswordHasher, error)
 	options.MaxSaltLength = cmp.Or(options.MaxSaltLength, options.SaltLength)
 	options.MaxKeyLength = cmp.Or(options.MaxKeyLength, options.KeyLength)
 	options.MaxBcryptCost = cmp.Or(options.MaxBcryptCost, defaultMaxBcryptCost)
+	options.MaxConcurrent = cmp.Or(options.MaxConcurrent, runtime.GOMAXPROCS(0))
 
 	var problems []error
 	if options.Memory < 8*uint32(options.Threads) {
@@ -108,15 +122,22 @@ func (*Service) PasswordHasher(options PasswordOptions) (*PasswordHasher, error)
 			bcrypt.MaxCost,
 		))
 	}
+	if options.MaxConcurrent < 0 {
+		problems = append(problems, errors.New("concurrency cap must not be negative"))
+	}
 	if len(problems) > 0 {
 		return nil, fmt.Errorf("%w: %w", ErrInvalidPasswordOptions, errors.Join(problems...))
 	}
-	return &PasswordHasher{options: options}, nil
+	return &PasswordHasher{
+		options: options,
+		slots:   make(chan struct{}, options.MaxConcurrent),
+	}, nil
 }
 
 // Hash returns the argon2id PHC string of password under a fresh random salt.
-// The derivation runs to completion once started; the context is checked on
-// entry only.
+// It waits for one of the MaxConcurrent derivation slots; when ctx ends first
+// it returns an error wrapping ErrPasswordHasherBusy and the context's cause.
+// The derivation runs to completion once started.
 func (hasher *PasswordHasher) Hash(ctx context.Context, password []byte) (string, error) {
 	if err := hasher.usable(ctx); err != nil {
 		return "", err
@@ -131,6 +152,10 @@ func (hasher *PasswordHasher) Hash(ctx context.Context, password []byte) (string
 		threads: hasher.options.Threads,
 		salt:    salt,
 	}
+	if err := hasher.acquire(ctx); err != nil {
+		return "", err
+	}
+	defer hasher.release()
 	parameters.key = argon2.IDKey(
 		password,
 		salt,
@@ -144,8 +169,9 @@ func (hasher *PasswordHasher) Hash(ctx context.Context, password []byte) (string
 
 // Verify checks password against an argon2id PHC string or a bcrypt hash. It
 // returns ErrPasswordMismatch for a wrong password and ErrInvalidPasswordHash
-// for a malformed, unsupported or over-cap hash. The context is checked on
-// entry only.
+// for a malformed, unsupported or over-cap hash. A well-formed hash waits for
+// a derivation slot as Hash does, returning an error wrapping
+// ErrPasswordHasherBusy when ctx ends first.
 func (hasher *PasswordHasher) Verify(
 	ctx context.Context,
 	password []byte,
@@ -162,6 +188,10 @@ func (hasher *PasswordHasher) Verify(
 		if cost > hasher.options.MaxBcryptCost {
 			return fmt.Errorf("%w: bcrypt cost exceeds the configured cap", ErrInvalidPasswordHash)
 		}
+		if err = hasher.acquire(ctx); err != nil {
+			return err
+		}
+		defer hasher.release()
 		err = bcrypt.CompareHashAndPassword([]byte(encoded), password)
 		switch {
 		case err == nil:
@@ -183,6 +213,10 @@ func (hasher *PasswordHasher) Verify(
 		len(parameters.key) > int(hasher.options.MaxKeyLength) {
 		return fmt.Errorf("%w: cost exceeds the configured caps", ErrInvalidPasswordHash)
 	}
+	if err = hasher.acquire(ctx); err != nil {
+		return err
+	}
+	defer hasher.release()
 	derived := argon2.IDKey(
 		password,
 		parameters.salt,
@@ -204,6 +238,23 @@ func (hasher *PasswordHasher) usable(ctx context.Context) error {
 		return fmt.Errorf("%w: get the hasher from Service.PasswordHasher", ErrInvalidPasswordOptions)
 	}
 	return cipherContext(ctx).Err()
+}
+
+// acquire waits for a derivation slot, or for ctx to end. A successful
+// acquire is paired with release.
+func (hasher *PasswordHasher) acquire(ctx context.Context) error {
+	ctx = cipherContext(ctx)
+	select {
+	case hasher.slots <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("%w: %w", ErrPasswordHasherBusy, context.Cause(ctx))
+	}
+}
+
+// release frees the slot taken by acquire.
+func (hasher *PasswordHasher) release() {
+	<-hasher.slots
 }
 
 // NeedsRehash reports whether encoded should be replaced by a fresh Hash after

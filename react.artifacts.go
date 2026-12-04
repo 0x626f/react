@@ -42,8 +42,9 @@ const (
 	LeaseStoreToken gioc.Token = "LeaseStore"
 	// LeaseConfigToken resolves the registry's *lease.RegisterOptions[S].
 	LeaseConfigToken gioc.Token = "LeaseConfig"
-	// LeaseRegistryToken resolves the *lease.Registry[S]; nil when the
-	// application instance ID is empty, which guards nothing.
+	// LeaseRegistryToken resolves the *lease.Registry[S]. Without a store or
+	// an application instance ID it fails composition instead of guarding
+	// nothing.
 	LeaseRegistryToken gioc.Token = "LeaseRegistry"
 )
 

@@ -37,27 +37,38 @@ func (service *Service[Tx]) deliver(run *outboxRun, record Record, claimedAt tim
 	lease := &deliveryLease{deadline: claimedAt.Add(settings.LeaseDuration.Value() - settings.LeaseMargin.Value())}
 	attributes := record.Attributes
 	attempts := attributes.Attempts()
-	tracked := settings.Retry.tracksAttempts()
+	// A claim that took the whole local lease delivers nothing. Its record is
+	// handed back at once, fenced on the owner, rather than left to expire:
+	// an expiry would count as a lost attempt although none was made.
+	deadline := lease.deadline
+	late := !time.Now().Before(deadline)
+	if late {
+		deadline = time.Now().Add(settings.LeaseDuration.Value())
+	}
 
-	if record.Takeover && tracked {
-		// The previous owner lost the record: count that attempt first, and
-		// persist the count with the backoff delay before delivering, so a
-		// message that crashes the process slows down and reaches the budget.
+	if record.Takeover {
+		// The previous owner lost the record: count that attempt first,
+		// whatever the policy, and persist the count with at least the
+		// Retry.Delay backoff before delivering, so a message that crashes
+		// the process slows down and reaches the budget.
 		attempts++
+		attributes = attributes.withAttempts(attempts)
 		if budgetReached(settings.Retry, attempts) {
-			service.settle(run, record, lease, func(ctx context.Context) error {
+			service.settle(run, record, deadline, func(ctx context.Context) error {
 				return service.store.Fail(ctx, record.MessageId, record.Owner, Failure{Reason: "lease expired"})
 			})
 			return
 		}
-		attributes = attributes.withAttempts(attempts)
 		delay := settings.Retry.backoff(attempts)
-		service.settle(run, record, lease, func(ctx context.Context) error {
+		service.settle(run, record, deadline, func(ctx context.Context) error {
 			return service.store.Release(ctx, record.MessageId, record.Owner, delay, attributes)
 		})
 		return
 	}
-	if !time.Now().Before(lease.deadline) {
+	if late {
+		service.settle(run, record, deadline, func(ctx context.Context) error {
+			return service.store.Release(ctx, record.MessageId, record.Owner, 0, record.Attributes)
+		})
 		return
 	}
 
@@ -66,7 +77,7 @@ func (service *Service[Tx]) deliver(run *outboxRun, record Record, claimedAt tim
 	switch {
 	case err == nil:
 		if time.Now().Before(lease.deadline) {
-			service.settle(run, record, lease, func(ctx context.Context) error {
+			service.settle(run, record, lease.deadline, func(ctx context.Context) error {
 				return service.store.Complete(ctx, record.MessageId, record.Owner)
 			})
 		}
@@ -74,19 +85,19 @@ func (service *Service[Tx]) deliver(run *outboxRun, record Record, claimedAt tim
 		// Another owner delivers it, or the record expires on the store.
 	default:
 		if terminal, ok := errors.AsType[*TerminalError](err); ok {
-			service.settle(run, record, lease, func(ctx context.Context) error {
+			service.settle(run, record, lease.deadline, func(ctx context.Context) error {
 				return service.store.Fail(ctx, record.MessageId, record.Owner, Failure{Reason: terminal.Error()})
 			})
 			return
 		}
 		if errors.Is(cause, errStopped) {
 			// A stop is not a failed attempt.
-			service.settle(run, record, lease, func(ctx context.Context) error {
+			service.settle(run, record, lease.deadline, func(ctx context.Context) error {
 				return service.store.Release(ctx, record.MessageId, record.Owner, 0, record.Attributes)
 			})
 			return
 		}
-		service.retryOrFail(run, record, lease, attributes, attempts, tracked, err)
+		service.retryOrFail(run, record, lease, attributes, attempts, settings.Retry.tracksAttempts(), err)
 	}
 }
 
@@ -99,20 +110,21 @@ func (service *Service[Tx]) retryOrFail(run *outboxRun, record Record, lease *de
 	}
 	if budgetReached(run.settings.Retry, attempts) {
 		reason := fmt.Sprintf("delivery attempts exhausted: %s", cause)
-		service.settle(run, record, lease, func(ctx context.Context) error {
+		service.settle(run, record, lease.deadline, func(ctx context.Context) error {
 			return service.store.Fail(ctx, record.MessageId, record.Owner, Failure{Reason: reason})
 		})
 		return
 	}
 	delay := run.settings.Retry.backoff(attempts)
-	service.settle(run, record, lease, func(ctx context.Context) error {
+	service.settle(run, record, lease.deadline, func(ctx context.Context) error {
 		return service.store.Release(ctx, record.MessageId, record.Owner, delay, attributes)
 	})
 }
 
 // budgetReached reports whether attempts used up a finite budget.
 func budgetReached(retry Retry, attempts int) bool {
-	return retry.Budget > 0 && attempts >= retry.Budget
+	limit := retry.limit()
+	return limit > 0 && attempts >= limit
 }
 
 // attemptResult is the outcome of one sink call.
@@ -180,11 +192,12 @@ func (service *Service[Tx]) renewLoop(ctx context.Context, cancel context.Cancel
 	}
 }
 
-// settle runs call until it succeeds, the lease is lost, or the local lease
-// deadline passes, waiting RenewInterval between tries. A settlement the
-// store never accepted leaves the record to expire and be delivered again.
-func (service *Service[Tx]) settle(run *outboxRun, record Record, lease *deliveryLease, call func(context.Context) error) {
-	ctx, cancel := context.WithDeadline(context.WithoutCancel(run.deliveryCtx), lease.deadline)
+// settle runs call until it succeeds, the lease is lost, or deadline (the
+// local lease deadline) passes, waiting RenewInterval between tries. Every
+// settlement is fenced on the owner, so it is safe however late. A settlement
+// the store never accepted leaves the record to expire and be delivered again.
+func (service *Service[Tx]) settle(run *outboxRun, record Record, deadline time.Time, call func(context.Context) error) {
+	ctx, cancel := context.WithDeadline(context.WithoutCancel(run.deliveryCtx), deadline)
 	defer cancel()
 	for {
 		err := call(ctx)

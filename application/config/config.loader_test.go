@@ -4,6 +4,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -43,8 +44,9 @@ func TestLoadLayersTheEnvironmentAndFilesInOrder(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// The environment comes first, then the files in order: TOML, JSON, YAML.
-	if loaded.Name != "from-env" || loaded.Port != 8000 || loaded.Timeout.Value() != time.Minute || loaded.Nested.Level != "yaml" || len(loaded.Tags) != 2 {
+	// The files apply in order (TOML, JSON, YAML), then the dotenv values
+	// over them.
+	if loaded.Name != "from-env" || loaded.Port != 7000 || loaded.Timeout.Value() != 5*time.Second || loaded.Nested.Level != "yaml" || len(loaded.Tags) != 2 {
 		t.Fatalf("loaded %+v", loaded)
 	}
 }
@@ -113,24 +115,125 @@ func TestLoadUsesEnvironmentWithNoSources(t *testing.T) {
 	}
 }
 
-func TestDotenvSetsProcessEnvironmentBeforeDecoding(t *testing.T) {
+func TestTheProcessEnvironmentWinsOverDotenvWhichWinsOverFiles(t *testing.T) {
 	clearEnvironment(t)
 	t.Setenv("CONFIG_TEST_NAME", "process")
-	t.Setenv("CONFIG_TEST_PORT", "5000")
 	base := t.TempDir()
 	writeSource(t, base, "defaults.env", "CONFIG_TEST_NAME=defaults\nCONFIG_TEST_PORT=7000")
-	writeSource(t, base, "override.env", "export CONFIG_TEST_NAME=\"local name\"")
-	writeSource(t, base, "override.json", `{"port":0}`)
+	writeSource(t, base, "override.env", "export CONFIG_TEST_TIMEOUT=\"5s\"")
+	writeSource(t, base, "override.json", `{"name":"file","port":1,"timeout":"1m","tags":["file"]}`)
 
 	loaded, err := loadBase[settings](base, Resource{FilePath: "defaults.env", Relative: true},
 		Resource{FilePath: "override.json", Relative: true},
 		Resource{FilePath: "override.env", Relative: true},
 	)
-	if err != nil || loaded.Name != "local name" || loaded.Port != 0 {
-		t.Fatalf("config = %+v, %v; want dotenv name and explicit zero", loaded, err)
+	if err != nil || loaded.Name != "process" || loaded.Port != 7000 || loaded.Timeout.Value() != 5*time.Second || len(loaded.Tags) != 1 {
+		t.Fatalf("config = %+v, %v; want the process name, the dotenv port and timeout, and the file tags", loaded, err)
 	}
-	if name, port := os.Getenv("CONFIG_TEST_NAME"), os.Getenv("CONFIG_TEST_PORT"); name != "local name" || port != "7000" {
-		t.Fatalf("process environment = %q, %q; want dotenv values", name, port)
+	if _, set := os.LookupEnv("CONFIG_TEST_PORT"); set {
+		t.Fatal("a dotenv value entered the process environment")
+	}
+}
+
+func TestAnEmptyProcessVariableStillWinsOverDotenv(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_NAME", "")
+	base := t.TempDir()
+	writeSource(t, base, "app.env", "CONFIG_TEST_NAME=dotenv")
+	loaded, err := loadBase[settings](base, Resource{FilePath: "app.env", Relative: true})
+	if err != nil || loaded.Name != "" {
+		t.Fatalf("config = %+v, %v; want the empty process value", loaded, err)
+	}
+}
+
+func TestAFileReplacesAnEnvDefaultButNotASetVariable(t *testing.T) {
+	type defaulted struct {
+		Port  int    `env:"CONFIG_TEST_PORT" default:"9000" json:"port"`
+		Name  string `env:"CONFIG_TEST_NAME" default:"fallback" json:"name"`
+		Level string `env:"CONFIG_TEST_LEVEL" default:"info" json:"level"`
+	}
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_NAME", "process")
+	base := t.TempDir()
+	writeSource(t, base, "app.json", `{"port":1234,"name":"file"}`)
+	loaded, err := loadBase[defaulted](base, Resource{FilePath: "app.json", Relative: true})
+	if err != nil || loaded.Port != 1234 || loaded.Name != "process" || loaded.Level != "info" {
+		t.Fatalf("config = %+v, %v; want the file port, the process name and the default level", loaded, err)
+	}
+}
+
+func TestAnEmptyVariableWithADefaultLeavesTheFileValue(t *testing.T) {
+	type defaulted struct {
+		Name string `env:"CONFIG_TEST_NAME" default:"fallback" json:"name"`
+	}
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_NAME", "")
+	base := t.TempDir()
+	writeSource(t, base, "app.json", `{"name":"file"}`)
+	loaded, err := loadBase[defaulted](base, Resource{FilePath: "app.json", Relative: true})
+	if err != nil || loaded.Name != "file" {
+		t.Fatalf("config = %+v, %v; want the file name", loaded, err)
+	}
+	loaded, err = loadBase[defaulted](base)
+	if err != nil || loaded.Name != "fallback" {
+		t.Fatalf("config without files = %+v, %v; want the default name", loaded, err)
+	}
+}
+
+func TestAProcessVariableOverTheDotenvLineLimitLoads(t *testing.T) {
+	clearEnvironment(t)
+	large := strings.Repeat("x", 70_000)
+	t.Setenv("CONFIG_TEST_NAME", large)
+	t.Setenv("CONFIG_TEST_PORT", "7000")
+	base := t.TempDir()
+	writeSource(t, base, "app.json", `{"name":"file","port":1}`)
+	for _, resources := range [][]Resource{nil, {{FilePath: "app.json", Relative: true}}} {
+		loaded, err := loadBase[settings](base, resources...)
+		if err != nil {
+			t.Fatalf("load with %d files: %v", len(resources), err)
+		}
+		if len(loaded.Name) != len(large) || loaded.Port != 7000 {
+			t.Fatalf("load with %d files: name length %d, port %d; want %d and 7000", len(resources), len(loaded.Name), loaded.Port, len(large))
+		}
+	}
+}
+
+func TestAnEnvironmentVariableThatDoesNotDecodeOverAFileIsNamedWithoutItsValue(t *testing.T) {
+	clearEnvironment(t)
+	t.Setenv("CONFIG_TEST_PORT", "secret-port")
+	base := t.TempDir()
+	writeSource(t, base, "app.json", `{"port":1}`)
+	_, err := loadBase[settings](base, Resource{FilePath: "app.json", Relative: true})
+	if !errors.Is(err, ErrDecode) || !strings.Contains(err.Error(), "CONFIG_TEST_PORT") || strings.Contains(err.Error(), "secret") {
+		t.Fatalf("error = %v; want ErrDecode naming CONFIG_TEST_PORT without its value", err)
+	}
+}
+
+func TestDecodeFileNeverQuotesTheValueThatFailed(t *testing.T) {
+	const secret = "hunter2-very-secret"
+	base := t.TempDir()
+	for file, contents := range map[string]string{
+		"type.json":   "{\n\"port\": \"" + secret + "\"}",
+		"syntax.json": `{"port": ` + secret + `}`,
+		"type.yaml":   "name: x\nport: " + secret + "\n",
+		"syntax.yaml": "port: \"" + secret + "\n  x: [\n",
+		"type.toml":   `port = "` + secret + `"`,
+		"syntax.toml": "port = " + secret,
+	} {
+		writeSource(t, base, file, contents)
+		err := DecodeFile(filepath.Join(base, file), &settings{})
+		if !errors.Is(err, ErrDecode) || strings.Contains(err.Error(), "hunter") || !strings.Contains(err.Error(), file) {
+			t.Errorf("%s: error = %v; want ErrDecode naming the file without the value", file, err)
+		}
+	}
+	for file, want := range map[string]string{
+		"type.json": "line 2, column 9; a value does not decode into int",
+		"type.yaml": "line 2: a value does not decode into int",
+		"type.toml": "line 1, column 8; field config.settings.Port takes int",
+	} {
+		if err := DecodeFile(filepath.Join(base, file), &settings{}); err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("%s: error = %v; want it to contain %q", file, err, want)
+		}
 	}
 }
 

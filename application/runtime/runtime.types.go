@@ -2,10 +2,17 @@ package runtime
 
 import (
 	"context"
+	"time"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react/application/config"
 )
+
+// DefaultShutdownDuration bounds the stop of every running service at
+// application shutdown when WithShutdownDuration is not set. It fits the
+// pre-shutdown part of application.DefaultShutdownTimeout; the close hooks
+// after it keep their own part (application's WithCloseTimeout).
+const DefaultShutdownDuration = 20 * time.Second
 
 // DynamicServiceStatus is the state of a registered service.
 type DynamicServiceStatus string

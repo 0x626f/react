@@ -97,7 +97,7 @@ func TestMessageReadsTheRetryCountAndCopiesTheBody(t *testing.T) {
 	}
 }
 
-func TestDeliveryRetryPacesTheRequeueWhenTheCopyFails(t *testing.T) {
+func TestDeliveryRetryRequeuesAfterTheResubscribeDelayWhenTheCopyFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		acknowledger := newAcknowledger()
 		raw := deliveryOf(acknowledger, "m1", 0)
@@ -108,8 +108,9 @@ func TestDeliveryRetryPacesTheRequeueWhenTheCopyFails(t *testing.T) {
 		done := make(chan error, 1)
 		started := time.Now()
 		go func() {
-			// fakeChannel has no publisher confirms, so the copy fails.
-			_, err := delivery.Retry(context.Background(), RetryPolicy{Budget: 2, Delay: 5 * time.Second})
+			// fakeChannel has no publisher confirms, so the copy fails. The
+			// retry delay of an hour must not hold the handler.
+			_, err := delivery.Retry(context.Background(), RetryPolicy{Budget: 2, Delay: time.Hour})
 			done <- err
 		}()
 		synctest.Wait()
@@ -121,8 +122,8 @@ func TestDeliveryRetryPacesTheRequeueWhenTheCopyFails(t *testing.T) {
 		if err := <-done; err == nil {
 			t.Fatal("a failed copy reported success")
 		}
-		if waited := time.Since(started); waited < 5*time.Second {
-			t.Fatalf("requeued after %v, want the retry delay", waited)
+		if waited := time.Since(started); waited != DefaultResubscribeDelay {
+			t.Fatalf("requeued after %v, want the resubscribe delay %v", waited, DefaultResubscribeDelay)
 		}
 		if got := <-acknowledger.settling; got != "requeue" {
 			t.Fatalf("settled as %q, want requeue", got)

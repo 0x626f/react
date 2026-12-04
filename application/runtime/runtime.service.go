@@ -169,6 +169,28 @@ func (service *ConfigurationService) Stop(key gioc.Token, ctx context.Context) e
 	return service.stopAll(ctx, running, Stopped, &stopped)
 }
 
+// shutdown stops every running or failed service, each before the services
+// it depends on, under ctx. Unlike Stop it goes on after a failure, because
+// the application is ending: every service gets its Stop, and every failure
+// is returned.
+func (service *ConfigurationService) shutdown(ctx context.Context) error {
+	service.operation.Lock()
+	defer service.operation.Unlock()
+	service.mu.Lock()
+	registered := make(map[gioc.Token]bool, len(service.order))
+	for _, key := range service.order {
+		registered[key] = true
+	}
+	running := service.orderedLocked(registered, Running, Failed)
+	service.mu.Unlock()
+	failures := make([]error, 0, len(running))
+	for _, key := range running {
+		var stopped []gioc.Token
+		failures = append(failures, service.stopAll(ctx, []gioc.Token{key}, Stopped, &stopped))
+	}
+	return errors.Join(failures...)
+}
+
 // Status reports the service under key; a key that is not registered is
 // Stopped. It never waits for an update.
 func (service *ConfigurationService) Status(key gioc.Token) DynamicServiceStatus {

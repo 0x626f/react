@@ -232,9 +232,18 @@ func (endpoint *consumerEndpoint) release(ctx context.Context, current *activati
 // settle runs the handler for delivery and settles the outcome. ctx is the
 // activation's work context, which outlives intake, so accepted work finishes
 // on stop; stop closes when intake ends.
+//
+// A handler still running after the service's SlowHandlerThreshold is
+// reported once: past the broker's consumer_timeout the broker closes the
+// channel and redelivers its messages.
 func (endpoint *consumerEndpoint) settle(ctx context.Context, stop <-chan struct{}, consumer IConsumer, policy ConsumerPolicy, delivery *Delivery) {
 	handlerCtx, cancel := withTimeout(ctx, policy.HandlerTimeout)
+	threshold := endpoint.broker.config().slowHandlerThreshold()
+	slow := time.AfterFunc(threshold, func() {
+		endpoint.broker.warn(endpoint.owner, "consumer handler still runs after %s; bound it with HandlerTimeout below the broker's consumer_timeout", threshold)
+	})
 	disposition, err := handle(handlerCtx, consumer, delivery.Message)
+	slow.Stop()
 	cancel()
 	code := handlerCode(err)
 	if code != "" {

@@ -16,6 +16,7 @@ type Operation struct {
 	guards       []IGuard
 	interceptors []IInterceptor
 	filters      []IExceptionFilter
+	values       map[any]any
 }
 
 // Endpoint returns the operation that serves method with handler. Any
@@ -50,7 +51,8 @@ func (operation *Operation) WithMiddlewares(middlewares ...IMiddleware) *Operati
 }
 
 // WithGuards appends guards that run for this endpoint only, after the
-// resource's guards, in the order given; every one must allow the request.
+// global and the resource's guards, in the order given; every one must allow
+// the request.
 func (operation *Operation) WithGuards(guards ...IGuard) *Operation {
 	operation.guards = append(operation.guards, guards...)
 	return operation
@@ -70,6 +72,22 @@ func (operation *Operation) WithFilters(filters ...IExceptionFilter) *Operation 
 	operation.filters = append(operation.filters, filters...)
 	return operation
 }
+
+// WithValue sets the value of key for this endpoint, replacing any set
+// before. Guards and interceptors read it through
+// request.Operation().Value(key), as they read the resource's: a mark that a
+// GET is public on a resource whose POST is not, for a global
+// authentication guard.
+func (operation *Operation) WithValue(key, value any) *Operation {
+	if operation.values == nil {
+		operation.values = map[any]any{}
+	}
+	operation.values[key] = value
+	return operation
+}
+
+// Value is the value of key, nil when none is set.
+func (operation *Operation) Value(key any) any { return operation.values[key] }
 
 // Method is the HTTP method the operation serves.
 func (operation *Operation) Method() string { return operation.method }

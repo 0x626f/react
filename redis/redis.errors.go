@@ -15,4 +15,8 @@ var (
 	// ErrStreamsDeliveryLost reports that a message was reclaimed by another
 	// consumer before this delivery could acknowledge it.
 	ErrStreamsDeliveryLost = errors.New("redis: stream delivery ownership was lost")
+	// ErrStreamsHashTag rejects a Consume in cluster mode of a stream whose name
+	// has no hash tag ({…}): the stream and its dead-letter stream must share a
+	// hash slot.
+	ErrStreamsHashTag = errors.New("redis: in cluster mode a stream name needs a hash tag")
 )

@@ -24,7 +24,8 @@ type Receipt struct {
 	MessageId  MessageId
 	Attributes Attributes
 	// ProducedAt is when the producer created the message, on the producer's
-	// clock. It is required when Config.Window > 0, and is not stored.
+	// clock. It is required unless Config.Window is negative, and is not
+	// stored.
 	ProducedAt time.Time
 }
 
@@ -51,13 +52,15 @@ type Acceptance struct {
 // reset it. The store's clock is the only clock for CreatedAt and the
 // watermark.
 type IStore[Tx any] interface {
-	// Accept opens the unit of work and reads the purge watermark under a lock
-	// that excludes a concurrent purge. A message produced before
-	// watermark + margin is rejected with ErrExpired, without writing; a
-	// receipt whose ProducedAt is zero skips this check, which the service
-	// allows only while Window is zero. An
-	// existing receipt returns Duplicate. Otherwise Accept records the receipt
-	// with CreatedAt from the store's clock, calls apply and commits. A failed
+	// Accept opens the unit of work and records the receipt with CreatedAt
+	// from the store's clock; an existing receipt returns Duplicate without
+	// calling apply. A message produced before watermark + margin is then
+	// rejected with ErrExpired, leaving nothing written; a receipt whose
+	// ProducedAt is zero skips this check, which the service allows only
+	// while Window is negative. The watermark compared must be at least the
+	// one of any purge that deleted a receipt of the same message: read it
+	// after recording the receipt, or under a lock that excludes a
+	// concurrent purge. Otherwise Accept calls apply and commits. A failed
 	// apply leaves no receipt.
 	Accept(ctx context.Context, receipt Receipt, margin time.Duration, apply func(context.Context, Tx) error) (Acceptance, error)
 	// Purge advances the watermark to now − olderThan on the store's clock

@@ -45,7 +45,9 @@ func TestBaseServiceGetsItsOwnObservabilityOverItsLogger(t *testing.T) {
 	if service.Lifecycle == nil || service.Logger != logger || service.Ctx == nil {
 		t.Fatal("lifecycle, logger or context not resolved")
 	}
-	service.Lifecycle.Shutdown()
+	if err := service.Lifecycle.Shutdown(); err != nil {
+		t.Fatal(err)
+	}
 	if service.Ctx.Err() == nil {
 		t.Fatal("the service context outlived the application")
 	}

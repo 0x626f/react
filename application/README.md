@@ -55,8 +55,23 @@ By default, `os.Interrupt` and `SIGTERM` cancel the application context.
 `Options().WithInterruptionSignals(...)` can select other signals. After the
 first signal, default handling returns, so a second one ends the process even
 while shutdown hooks hang. `Run` blocks until
-the context ends, then runs the shutdown hooks. Stop services before that, for
-example from a pre-shutdown hook that calls `ConfigurationService.Stop`.
+the context ends, then runs the shutdown hooks. The services registered with
+`runtime.ConfigurationService` stop in its pre-shutdown hook, dependents first,
+before the infrastructure closes.
+
+The hooks together get the shutdown timeout, `WithShutdownTimeout`
+(default `DefaultShutdownTimeout`, 25s: under the 30s Kubernetes grace period
+between `SIGTERM` and `SIGKILL`). `WithCloseTimeout` sets the part of it kept
+for the close hooks (`AddHook`). Zero means a fifth of the shutdown timeout
+(5s of the default). The pre-shutdown hooks get the rest, 20s by default. If
+they overrun it, `Run` stops waiting for them and starts the close hooks
+anyway, so leases are released and connections closed after a slow drain. The
+close hooks then get what is left of the shutdown timeout, at least the close
+timeout. When a tier's time passes, `Run` stops waiting for it and returns an
+error wrapping `ErrShutdownTimeout` that names the hooks that did not finish,
+so the process can exit; the hooks of that tier after the one that hangs do
+not start. A negative shutdown timeout, a negative close timeout or a close
+timeout not below the shutdown timeout fails composition with `ErrBootstrap`.
 A `Process` that is never run can release its resources with `Process.Shutdown`.
 `Setup` also runs registered cleanup hooks if graph construction fails, and
 it fails with `ErrBootstrap` when the root module does not import `Register`.
@@ -98,7 +113,7 @@ func runCommand(ctx context.Context, execute func(context.Context, react.ILifecy
 	if err != nil {
 		return err
 	}
-	defer lifecycle.Shutdown()
+	defer func() { _ = lifecycle.Shutdown() }()
 
 	commandCtx, cancel := lifecycle.DeriveContext()
 	defer cancel()
@@ -107,11 +122,14 @@ func runCommand(ctx context.Context, execute func(context.Context, react.ILifecy
 ```
 
 Register drain callbacks with `AddPreShutdownHook` and resource close
-callbacks with `AddHook`. Pre-shutdown hooks run first. Each group runs
-in registration order. `Shutdown` runs once: a concurrent or later call waits for
-the first and returns, every hook runs even if one panics, the context always
-ends, the hooks' panics are joined into one error that every call panics with
-(`Process.Run` and `Process.Shutdown` return it instead), and a hook added after `Shutdown` has
+callbacks with `AddHook`. Pre-shutdown hooks run first. Each group runs in
+reverse registration order: a resource is registered after the resources it is
+built on (an HTTP server after its database pool), so it closes before them.
+`Shutdown` runs once: a concurrent or later call waits for the first and
+returns its result, every hook runs even if one panics, the context always
+ends, and the error joins the hooks' panics and, when a tier overran its part
+of the shutdown timeout, the hooks that did not finish (`ErrShutdownTimeout`). `Process.Run` and
+`Process.Shutdown` return the same error. A hook added after `Shutdown` has
 started runs at once. A hook must not call `Shutdown`.
 [Lifecycle implementation](application.lifecycle.go)
 

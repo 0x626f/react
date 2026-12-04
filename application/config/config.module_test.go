@@ -6,6 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/0x626f/gioc"
 	"github.com/0x626f/react"
@@ -126,19 +127,22 @@ func TestRegisterFailsTheContainerOnAnInvalidConfig(t *testing.T) {
 func TestRegisterEnvironmentOnlyAndFileOnly(t *testing.T) {
 	t.Setenv("CONFIG_TEST_NAME", "environment")
 	base := t.TempDir()
-	writeSource(t, base, "app.env", "CONFIG_TEST_PORT=7000")
+	writeSource(t, base, "app.env", "CONFIG_TEST_PORT=7000\nCONFIG_TEST_TIMEOUT=5s")
 	writeSource(t, base, "app.yaml", "name: file\nport: 9000")
 	tests := []struct {
-		name     string
-		options  *RegisterOptions[*settings]
-		fileOnly bool
-		label    string
-		port     int
+		name        string
+		options     *RegisterOptions[*settings]
+		environment string
+		fileOnly    bool
+		label       string
+		port        int
+		timeout     time.Duration
 	}{
 		{
-			name:    "dotenv overlays environment",
-			options: Options[*settings]().WithSources(Source(filepath.Join(base, "app.env"), false)),
-			label:   "environment", port: 7000,
+			name:        "the environment wins over dotenv",
+			options:     Options[*settings]().WithSources(Source(filepath.Join(base, "app.env"), false)),
+			environment: "5000",
+			label:       "environment", port: 5000, timeout: 5 * time.Second,
 		},
 		{
 			name: "file only ignores env sources",
@@ -146,23 +150,24 @@ func TestRegisterEnvironmentOnlyAndFileOnly(t *testing.T) {
 				Source(filepath.Join(base, "app.env"), false),
 				Source(filepath.Join(base, "app.yaml"), false),
 			),
-			fileOnly: true,
-			label:    "file", port: 9000,
+			environment: "invalid",
+			fileOnly:    true,
+			label:       "file", port: 9000,
 		},
 	}
 	for _, test := range tests {
 		t.Run(test.name, func(t *testing.T) {
-			t.Setenv("CONFIG_TEST_PORT", "invalid")
+			t.Setenv("CONFIG_TEST_PORT", test.environment)
 			container, err := run(t, Register(test.options))
 			if err != nil {
 				t.Fatal(err)
 			}
 			loaded, err := gioc.Get[*settings](container, react.ApplicationConfigToken)
-			if err != nil || loaded.Name != test.label || loaded.Port != test.port {
-				t.Fatalf("config = %+v, %v; want name %q, port %d", loaded, err, test.label, test.port)
+			if err != nil || loaded.Name != test.label || loaded.Port != test.port || loaded.Timeout.Value() != test.timeout {
+				t.Fatalf("config = %+v, %v; want name %q, port %d, timeout %v", loaded, err, test.label, test.port, test.timeout)
 			}
-			if test.fileOnly && os.Getenv("CONFIG_TEST_PORT") != "invalid" {
-				t.Fatal("FileOnly changed the process environment")
+			if os.Getenv("CONFIG_TEST_PORT") != test.environment {
+				t.Fatal("loading changed the process environment")
 			}
 		})
 	}

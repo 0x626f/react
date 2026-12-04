@@ -17,16 +17,18 @@ func TestConfigValidate(t *testing.T) {
 		t.Fatal(err)
 	}
 	for field, change := range map[string]func(*Config){
-		"url":                   func(config *Config) { config.URL = "postgres://db/app" },
-		"host":                  func(config *Config) { config.Host = "" },
-		"port":                  func(config *Config) { config.Port = 0 },
-		"database":              func(config *Config) { config.Database = "" },
-		"user":                  func(config *Config) { config.User = "" },
-		"sslMode":               func(config *Config) { config.SSLMode = "sometimes" },
-		"maxConnections":        func(config *Config) { config.MaxConnections = -1 },
-		"minConnections":        func(config *Config) { config.MinConnections = 9 },
-		"maxConnectionLifetime": func(config *Config) { config.MaxConnectionLifetime = -1 },
-		"connectTimeout":        func(config *Config) { config.ConnectTimeout = -1 },
+		"url":                      func(config *Config) { config.URL = "postgres://db/app" },
+		"host":                     func(config *Config) { config.Host = "" },
+		"port":                     func(config *Config) { config.Port = 0 },
+		"database":                 func(config *Config) { config.Database = "" },
+		"user":                     func(config *Config) { config.User = "" },
+		"sslMode":                  func(config *Config) { config.SSLMode = "sometimes" },
+		"maxConnections":           func(config *Config) { config.MaxConnections = -1 },
+		"minConnections":           func(config *Config) { config.MinConnections = 9 },
+		"maxConnectionLifetime":    func(config *Config) { config.MaxConnectionLifetime = -1 },
+		"connectTimeout":           func(config *Config) { config.ConnectTimeout = -1 },
+		"statementTimeout":         func(config *Config) { config.StatementTimeout = react.Duration(time.Microsecond) },
+		"idleInTransactionTimeout": func(config *Config) { config.IdleInTransactionTimeout = -1 },
 	} {
 		config := valid
 		change(&config)
@@ -38,6 +40,40 @@ func TestConfigValidate(t *testing.T) {
 	}
 	if err := (*Config)(nil).Validate(); !errors.Is(err, ErrConfig) {
 		t.Fatal(err)
+	}
+}
+
+func TestConfigRejectsCredentialsBesideTheURL(t *testing.T) {
+	for field, config := range map[string]Config{
+		"user":     {URL: "postgres://db/app", User: "app"},
+		"password": {URL: "postgres://app@db/app", Password: "secret"},
+	} {
+		err := config.Validate()
+		invalid, ok := errors.AsType[*react.FieldError](err)
+		if !errors.Is(err, ErrConfig) || !ok || invalid.Field != field {
+			t.Errorf("%s beside the url: %v, want ErrConfig naming %s", field, err, field)
+		}
+	}
+	if err := (&Config{URL: "postgres://app:secret@db/app", SSLMode: "require"}).Validate(); err != nil {
+		t.Fatalf("sslMode beside the url: %v", err)
+	}
+}
+
+func TestPoolConfigSetsTheSessionTimeouts(t *testing.T) {
+	built, err := (&Config{URL: "postgres://app:secret@db/app", StatementTimeout: react.Duration(30 * time.Second), IdleInTransactionTimeout: react.Duration(time.Minute)}).PoolConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	params := built.ConnConfig.RuntimeParams
+	if params["statement_timeout"] != "30000" || params["idle_in_transaction_session_timeout"] != "60000" {
+		t.Fatalf("runtime params %v, want both timeouts in milliseconds", params)
+	}
+	unset, err := (&Config{URL: "postgres://app:secret@db/app?statement_timeout=5000"}).PoolConfig()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if params := unset.ConnConfig.RuntimeParams; params["statement_timeout"] != "5000" || params["idle_in_transaction_session_timeout"] != "" {
+		t.Fatalf("runtime params %v, want the url's statement_timeout only", params)
 	}
 }
 

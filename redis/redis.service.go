@@ -3,6 +3,8 @@ package redis
 import (
 	"context"
 	"errors"
+	"iter"
+	"sync"
 	"time"
 
 	"github.com/0x626f/gioc"
@@ -11,18 +13,23 @@ import (
 	goredis "github.com/redis/go-redis/v9"
 )
 
+// ServiceInjections are the dependencies of the Service: the application's
+// base injections and ConfigToken.
 var ServiceInjections = application.InjectFromBase(ConfigToken)
 
+// Service owns the application's Redis client. Its helpers take the caller's
+// context: pass the request's context (or a context derived from it), never
+// Service.Ctx, which ends when shutdown begins.
 type Service struct {
 	application.BaseConfigurableService[*Config]
 
-	client *goredis.Client
+	client goredis.UniversalClient
 }
 
 // Client exposes the application-owned, context-aware go-redis client for
-// infrastructure adapters such as outbox.RedisStore. Callers must not close it;
-// Service retains lifecycle ownership. Individual operations must pass their
-// request or application context rather than reusing Service.Ctx.
+// infrastructure adapters, for example a store over Redis. Callers must not
+// close it; Service retains lifecycle ownership. Individual operations must
+// pass their request or application context rather than reusing Service.Ctx.
 func (service *Service) Client() goredis.UniversalClient {
 	return service.client
 }
@@ -41,14 +48,14 @@ func NewService(injections gioc.Injections) (*Service, error) {
 		return nil, nil
 	}
 
-	options, err := service.Config.Options()
+	client, err := service.Config.NewClient()
 	if err != nil {
 		service.Stop()
 		service.Logger.Error("Redis configuration rejected: %s", err)
 		return nil, err
 	}
 
-	service.client = goredis.NewClient(options)
+	service.client = client
 	ctx, cancel := context.WithTimeout(service.Ctx, service.Config.Connect())
 	defer cancel()
 	if err = service.client.Ping(ctx).Err(); err != nil {
@@ -78,16 +85,20 @@ func (service *Service) Probe(ctx context.Context) error {
 	return service.client.Ping(ctx).Err()
 }
 
-func (service *Service) Set(key string, value any, ttl time.Duration) error {
-	return service.client.Set(service.Ctx, key, value, ttl).Err()
+// Set stores value at key; a ttl of zero keeps it without expiry.
+func (service *Service) Set(ctx context.Context, key string, value any, ttl time.Duration) error {
+	return service.client.Set(ctx, key, value, ttl).Err()
 }
 
-func (service *Service) SetIfNotExists(key string, value any, ttl time.Duration) (bool, error) {
-	return service.client.SetNX(service.Ctx, key, value, ttl).Result()
+// SetIfNotExists stores value at key only when key is absent, and reports
+// whether it did.
+func (service *Service) SetIfNotExists(ctx context.Context, key string, value any, ttl time.Duration) (bool, error) {
+	return service.client.SetNX(ctx, key, value, ttl).Result()
 }
 
-func (service *Service) Get(key string) (string, bool, error) {
-	value, err := service.client.Get(service.Ctx, key).Result()
+// Get returns the string at key and whether it exists.
+func (service *Service) Get(ctx context.Context, key string) (string, bool, error) {
+	value, err := service.client.Get(ctx, key).Result()
 	if errors.Is(err, goredis.Nil) {
 		return "", false, nil
 	}
@@ -98,8 +109,9 @@ func (service *Service) Get(key string) (string, bool, error) {
 	return value, true, nil
 }
 
-func (service *Service) GetBool(key string) (bool, bool, error) {
-	value, err := service.client.Get(service.Ctx, key).Bool()
+// GetBool returns the boolean at key and whether it exists.
+func (service *Service) GetBool(ctx context.Context, key string) (bool, bool, error) {
+	value, err := service.client.Get(ctx, key).Bool()
 	if errors.Is(err, goredis.Nil) {
 		return false, false, nil
 	}
@@ -109,64 +121,81 @@ func (service *Service) GetBool(key string) (bool, bool, error) {
 	return value, true, nil
 }
 
-func (service *Service) Keys(template string) ([]string, error) {
-	return service.client.Keys(service.Ctx, template).Result()
-}
-
-func (service *Service) Scan(template string, count int64) ([]string, error) {
-	var (
-		cursor uint64
-		keys   []string
-	)
-
-	for {
-		batch, next, err := service.client.Scan(service.Ctx, cursor, template, count).Result()
-		if err != nil {
-			return nil, err
+// Scan yields the keys matching pattern, fetching count keys per SCAN call
+// as the loop asks for them; it never holds more than one page. In cluster
+// mode it scans every primary in turn. A key may be yielded more than once,
+// as SCAN guarantees. A failure is yielded once, with an empty key, and ends
+// the sequence.
+func (service *Service) Scan(ctx context.Context, pattern string, count int64) iter.Seq2[string, error] {
+	return func(yield func(string, error) bool) {
+		nodes := []goredis.UniversalClient{service.client}
+		if cluster, ok := service.client.(*goredis.ClusterClient); ok {
+			var mu sync.Mutex
+			nodes = nil
+			if err := cluster.ForEachMaster(ctx, func(_ context.Context, primary *goredis.Client) error {
+				mu.Lock()
+				defer mu.Unlock()
+				nodes = append(nodes, primary)
+				return nil
+			}); err != nil {
+				yield("", err)
+				return
+			}
 		}
-
-		keys = append(keys, batch...)
-		if next == 0 {
-			break
+		for _, node := range nodes {
+			keys := node.Scan(ctx, 0, pattern, count).Iterator()
+			for keys.Next(ctx) {
+				if !yield(keys.Val(), nil) {
+					return
+				}
+			}
+			if err := keys.Err(); err != nil {
+				yield("", err)
+				return
+			}
 		}
-		cursor = next
 	}
-
-	return keys, nil
 }
 
-func (service *Service) Add(key string, members ...any) (int64, error) {
+// Add adds members to the set at key and returns how many were new.
+func (service *Service) Add(ctx context.Context, key string, members ...any) (int64, error) {
 	if len(members) == 0 {
 		return 0, nil
 	}
 
-	return service.client.SAdd(service.Ctx, key, members...).Result()
+	return service.client.SAdd(ctx, key, members...).Result()
 }
 
-func (service *Service) Size(key string) (int64, error) {
-	return service.client.SCard(service.Ctx, key).Result()
+// Size returns the number of members of the set at key.
+func (service *Service) Size(ctx context.Context, key string) (int64, error) {
+	return service.client.SCard(ctx, key).Result()
 }
 
-func (service *Service) Drop(key string, members ...any) (int64, error) {
+// Drop removes members from the set at key and returns how many it removed.
+func (service *Service) Drop(ctx context.Context, key string, members ...any) (int64, error) {
 	if len(members) == 0 {
 		return 0, nil
 	}
 
-	return service.client.SRem(service.Ctx, key, members...).Result()
+	return service.client.SRem(ctx, key, members...).Result()
 }
 
-func (service *Service) IncludesMany(key string, members ...string) ([]bool, error) {
-	return service.client.SMIsMember(service.Ctx, key, members).Result()
+// IncludesMany reports, for each member in order, whether the set at key
+// holds it.
+func (service *Service) IncludesMany(ctx context.Context, key string, members ...string) ([]bool, error) {
+	return service.client.SMIsMember(ctx, key, members).Result()
 }
 
-func (service *Service) IncludesOne(key string, member any) (bool, error) {
-	return service.client.SIsMember(service.Ctx, key, member).Result()
+// IncludesOne reports whether the set at key holds member.
+func (service *Service) IncludesOne(ctx context.Context, key string, member any) (bool, error) {
+	return service.client.SIsMember(ctx, key, member).Result()
 }
 
-func (service *Service) Delete(keys ...string) error {
+// Delete removes keys. In cluster mode the keys must share a hash slot.
+func (service *Service) Delete(ctx context.Context, keys ...string) error {
 	if len(keys) == 0 {
 		return nil
 	}
 
-	return service.client.Del(service.Ctx, keys...).Err()
+	return service.client.Del(ctx, keys...).Err()
 }

@@ -62,7 +62,8 @@ func (logger *recordingLogger) all() []string {
 func (logger *recordingLogger) logged() []string { return logger.at("ERROR") }
 
 // recordingLifecycle runs its pre-shutdown hooks, then its shutdown hooks,
-// on Shutdown, as application.Lifecycle does.
+// each group in reverse registration order, on Shutdown, as
+// application.Lifecycle does.
 type recordingLifecycle struct {
 	mu    sync.Mutex
 	pre   []func()
@@ -83,20 +84,22 @@ func (lifecycle *recordingLifecycle) AddPreShutdownHook(hook func()) {
 func (lifecycle *recordingLifecycle) DeriveContext() (context.Context, context.CancelFunc) {
 	return context.WithCancel(context.Background())
 }
-func (lifecycle *recordingLifecycle) Shutdown() {
+func (lifecycle *recordingLifecycle) Shutdown() error {
 	lifecycle.mu.Lock()
-	hooks := slices.Concat(lifecycle.pre, lifecycle.hooks)
+	pre, hooks := lifecycle.pre, lifecycle.hooks
 	lifecycle.pre, lifecycle.hooks = nil, nil
 	lifecycle.mu.Unlock()
-	for _, hook := range hooks {
-		hook()
+	for _, group := range [][]func(){pre, hooks} {
+		for _, hook := range slices.Backward(group) {
+			hook()
+		}
 	}
+	return nil
 }
 
 // harness is a composed REST module listening on a local port.
 type harness struct {
 	server    *Server
-	hook      ShutdownHook
 	logger    *recordingLogger
 	lifecycle *recordingLifecycle
 }
@@ -106,7 +109,7 @@ func localConfig() *Config { return &Config{Host: "127.0.0.1"} }
 
 // compose builds module with the globals the server injects, config among
 // them, and returns the container's error.
-func compose(t *testing.T, config *Config, module *gioc.Module, imports ...*gioc.Module) (*harness, error) {
+func compose(t testing.TB, config *Config, module *gioc.Module, imports ...*gioc.Module) (*harness, error) {
 	t.Helper()
 	harness := &harness{logger: &recordingLogger{}, lifecycle: &recordingLifecycle{}}
 	globals := gioc.NewModule("GlobalsModule").Global().Provide(
@@ -128,15 +131,12 @@ func compose(t *testing.T, config *Config, module *gioc.Module, imports ...*gioc
 		return nil, err
 	}
 	harness.server = server
-	if harness.hook, err = gioc.Get[ShutdownHook](container, ShutdownHookToken, root); err != nil {
-		return nil, err
-	}
-	t.Cleanup(harness.lifecycle.Shutdown)
+	t.Cleanup(func() { _ = harness.lifecycle.Shutdown() })
 	return harness, nil
 }
 
 // mustCompose is compose that fails the test on an error.
-func mustCompose(t *testing.T, options *RegisterOptions, imports ...*gioc.Module) *harness {
+func mustCompose(t testing.TB, options *RegisterOptions, imports ...*gioc.Module) *harness {
 	t.Helper()
 	harness, err := compose(t, localConfig(), Register(options), imports...)
 	if err != nil {

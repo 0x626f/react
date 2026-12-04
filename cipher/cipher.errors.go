@@ -23,6 +23,12 @@ var (
 	ErrPasswordMismatch = errors.New("cipher: password mismatch")
 	// ErrInvalidPasswordHash is returned when a stored password hash is malformed, unsupported or exceeds the configured cost caps.
 	ErrInvalidPasswordHash = errors.New("cipher: invalid password hash")
+	// ErrPasswordHasherBusy is returned, with the context's cause, when the context of PasswordHasher.Hash or Verify ends while it waits for one of the MaxConcurrent derivation slots.
+	ErrPasswordHasherBusy = errors.New("cipher: password hasher busy")
 	// ErrInvalidPasswordOptions is returned when PasswordOptions hold an unusable value, or when a PasswordHasher was not built by Service.PasswordHasher.
 	ErrInvalidPasswordOptions = errors.New("cipher: invalid password options")
+	// ErrUnknownKey is returned when a keyed ciphertext names a key ID that its Keyring does not hold.
+	ErrUnknownKey = errors.New("cipher: unknown key ID")
+	// ErrInvalidKeyringOptions is returned when KeyringOptions hold an unusable value, or when a Keyring was not built by an algorithm's Keyring method.
+	ErrInvalidKeyringOptions = errors.New("cipher: invalid keyring options")
 )

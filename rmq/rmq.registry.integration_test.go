@@ -14,7 +14,7 @@ func TestTopologyIsRestoredBeforeThePublishingResumes(t *testing.T) {
 		t.Fatal(err)
 	}
 	// Lose the queue and the connection: reconnecting must declare it again.
-	channel, err := service.ChannelContext(t.Context())
+	channel, err := service.Channel(t.Context())
 	if err != nil {
 		t.Fatal(err)
 	}

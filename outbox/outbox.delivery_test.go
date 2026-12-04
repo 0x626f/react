@@ -35,8 +35,11 @@ func TestBackoffDoesNotOverflow(t *testing.T) {
 }
 
 func TestBudgetIsReachedOnlyForAFiniteBudget(t *testing.T) {
-	if budgetReached(Retry{}, 1000) {
-		t.Error("a zero budget was reached")
+	if budgetReached(Retry{Budget: -1}, 1000) {
+		t.Error("a negative budget was reached")
+	}
+	if budgetReached(Retry{}, DefaultRetryBudget-1) || !budgetReached(Retry{}, DefaultRetryBudget) {
+		t.Error("a zero budget is reached at DefaultRetryBudget attempts")
 	}
 	if budgetReached(Retry{Budget: 3}, 2) || !budgetReached(Retry{Budget: 3}, 3) {
 		t.Error("a budget of 3 is reached at 3 attempts, not at 2")

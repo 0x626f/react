@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/0x626f/gioc"
@@ -60,9 +61,9 @@ type failingStore struct {
 
 var errDown = errors.New("down")
 
-func (store *failingStore) Take(ctx context.Context, key string, holder Holder, ttl time.Duration) (bool, error) {
+func (store *failingStore) Take(ctx context.Context, key string, holder Holder, ttl time.Duration) (Holder, bool, error) {
 	if store.down {
-		return false, errDown
+		return Holder{}, false, errDown
 	}
 	return store.IStore.Take(ctx, key, holder, ttl)
 }
@@ -122,14 +123,16 @@ func TestLeaseRecordsItsHolderUnderTheKey(t *testing.T) {
 	if _, err := newRegistry(fixture.memory, Options[platform]().WithKey(platformKey).WithTTL(time.Minute).WithRefresh(time.Minute), "token-ramp", new("a"), nil); err == nil {
 		t.Fatal("refresh not shorter than the TTL accepted")
 	}
-	if registry, err := newRegistry(nil, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil); err != nil || registry != nil {
-		t.Fatalf("without a store the registry must be nil: %v %v", registry, err)
+	if _, err := newRegistry(nil, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil); !errors.Is(err, ErrOptions) {
+		t.Fatalf("without a store = %v, want ErrOptions", err)
 	}
 	if _, err := newRegistry(fixture.memory, Options[platform](), "token-ramp", new("a"), nil); err == nil {
 		t.Fatal("a registry without a key function was built")
 	}
-	if registry, err := newRegistry(fixture.memory, Options[platform]().WithKey(platformKey), "token-ramp", nil, nil); err != nil || registry != nil {
-		t.Fatalf("without an instance ID the registry must be nil: %v %v", registry, err)
+	for _, id := range []*string{nil, new("")} {
+		if _, err := newRegistry(fixture.memory, Options[platform]().WithKey(platformKey), "token-ramp", id, nil); !errors.Is(err, ErrOptions) {
+			t.Fatalf("without an instance ID = %v, want ErrOptions", err)
+		}
 	}
 	if _, err := fixture.first.Hold(ctx, platform{}); err == nil {
 		t.Fatal("key error ignored")
@@ -289,7 +292,7 @@ func TestModuleProvidesTheRegistry(t *testing.T) {
 		gioc.ValueProvider(react.ApplicationIdToken, new("ramp-a"), true),
 		gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
 	)
-	if err := container.AddModules(identity, Register(Options[platform]().WithKey(platformKey))); err != nil {
+	if err := container.AddModules(identity, Register(Options[platform]().WithKey(platformKey).WithLifecycle(false))); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {
@@ -304,14 +307,19 @@ func TestModuleProvidesTheRegistry(t *testing.T) {
 	}
 }
 
-func TestNilRegistryGuardsNothing(t *testing.T) {
+func TestANilRegistryRefusesEveryResource(t *testing.T) {
 	var registry *Registry[platform]
-	held, err := registry.Hold(context.Background(), ethereum)
-	if err != nil || held.Err() != nil || registry.Check(context.Background(), []platform{ethereum}) != nil {
-		t.Fatal("a nil registry refused a resource")
+	if held, err := registry.Hold(t.Context(), ethereum); !errors.Is(err, ErrUnavailable) || held != nil {
+		t.Fatalf("hold = %v, %v; want ErrUnavailable", held, err)
 	}
-	if err := registry.Close(context.Background()); err != nil {
-		t.Fatal(err)
+	if err := registry.Check(t.Context(), []platform{ethereum}); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("check = %v, want ErrUnavailable", err)
+	}
+	if _, _, err := registry.Holder(t.Context(), ethereum); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("holder = %v, want ErrUnavailable", err)
+	}
+	if _, err := registry.Evict(t.Context(), ethereum); !errors.Is(err, ErrUnavailable) {
+		t.Fatalf("evict = %v, want ErrUnavailable", err)
 	}
 }
 
@@ -345,28 +353,30 @@ func TestOptionsSetTheTimingsAndKeepTheDefaultsOtherwise(t *testing.T) {
 	}
 }
 
-// hookedStore runs beforeTake before every Take and can fail every Drop.
+// hookedStore runs beforeTake before every Take, can fail every Take or Drop,
+// and counts both.
 type hookedStore struct {
 	IStore
 	beforeTake func()
 	failDrop   bool
 	failTake   bool
 	takes      int
+	drops      int
 }
 
-func (store *hookedStore) Take(ctx context.Context, key string, holder Holder, ttl time.Duration) (bool, error) {
+func (store *hookedStore) Take(ctx context.Context, key string, holder Holder, ttl time.Duration) (Holder, bool, error) {
 	if store.beforeTake != nil {
 		store.beforeTake()
 	}
 	store.takes++
 	if store.failTake {
-		return false, errDown
+		return Holder{}, false, errDown
 	}
-	taken, err := store.IStore.Take(ctx, key, holder, ttl)
-	return taken, err
+	return store.IStore.Take(ctx, key, holder, ttl)
 }
 
 func (store *hookedStore) Drop(ctx context.Context, key, applicationID string) (bool, error) {
+	store.drops++
 	if store.failDrop {
 		return false, errDown
 	}
@@ -420,10 +430,10 @@ func TestModuleUsesTheApplicationIdentity(t *testing.T) {
 		}
 		return container.Run()
 	}
-	if err := build(application.Options().WithName("token-ramp").WithId("a").WithTag("prod")); err != nil {
+	if err := build(application.Options().WithName("token-ramp").WithId("a").WithTag("prod").WithContext(t.Context())); err != nil {
 		t.Fatalf("with an ID and a tag = %v", err)
 	}
-	if err := build(application.Options().WithName("token-ramp")); err != nil {
+	if err := build(application.Options().WithName("token-ramp").WithContext(t.Context())); err != nil {
 		t.Fatalf("with a generated ID and tag = %v", err)
 	}
 }
@@ -448,6 +458,29 @@ func TestRefreshAllAsksAnUnreachableStoreOnlyOncePerPass(t *testing.T) {
 	}
 }
 
+func TestCloseAsksAnUnreachableStoreOnlyOnce(t *testing.T) {
+	store := &hookedStore{IStore: &memoryStore{}}
+	registry, err := newRegistry(store, Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, scope := range []platform{ethereum, {Name: "solana", ChainID: 2}, {Name: "base", ChainID: 3}} {
+		if _, err = registry.Hold(t.Context(), scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	store.failDrop = true
+	if err = registry.Close(t.Context()); !errors.Is(err, ErrUnavailable) || !strings.Contains(err.Error(), "2 more leases") {
+		t.Fatalf("close = %v, want ErrUnavailable counting 2 more leases", err)
+	}
+	if store.drops != 1 {
+		t.Fatalf("close made %d store calls, want one", store.drops)
+	}
+	if held := registry.Held(); len(held) != 0 {
+		t.Fatalf("still held: %v", held)
+	}
+}
+
 func TestAStoreOfTheWrongTypeFailsInsteadOfGuardingNothing(t *testing.T) {
 	_, err := NewRegistry[platform](gioc.Injections{
 		{Token: react.LeaseStoreToken, Instance: "not a store"},
@@ -461,10 +494,9 @@ func TestAStoreOfTheWrongTypeFailsInsteadOfGuardingNothing(t *testing.T) {
 	}
 }
 
-func TestATypedNilStoreGuardsNothing(t *testing.T) {
-	registry, err := newRegistry((*memoryStore)(nil), Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil)
-	if err != nil || registry != nil {
-		t.Fatalf("registry = %v, %v; want nil, nil", registry, err)
+func TestATypedNilStoreFailsInsteadOfGuardingNothing(t *testing.T) {
+	if _, err := newRegistry((*memoryStore)(nil), Options[platform]().WithKey(platformKey), "token-ramp", new("a"), nil); !errors.Is(err, ErrOptions) {
+		t.Fatalf("error = %v, want ErrOptions", err)
 	}
 }
 
@@ -546,5 +578,126 @@ func TestKeyLocksAreForgottenAfterUse(t *testing.T) {
 	}
 	if len(registry.keys) != 0 {
 		t.Fatalf("key locks = %v, want none", registry.keys)
+	}
+}
+
+// plainRegistry builds a registry on memory with the default clock, which a
+// synctest bubble fakes.
+func plainRegistry(t *testing.T, memory *memoryStore, id string) *Registry[platform] {
+	t.Helper()
+	registry, err := newRegistry(memory, Options[platform]().WithKey(platformKey), "token-ramp", new(id), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return registry
+}
+
+func TestALeaseContextEndsAtItsDeadlineWithoutARefresh(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		memory := &memoryStore{}
+		registry := plainRegistry(t, memory, "a")
+		held, err := registry.Hold(t.Context(), ethereum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(DefaultTTL - time.Second)
+		if held.Err() != nil {
+			t.Fatal("the lease context ended before its deadline")
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !errors.Is(context.Cause(held), ErrExpired) {
+			t.Fatalf("cause = %v, want ErrExpired", context.Cause(held))
+		}
+		again, err := registry.Hold(t.Context(), ethereum)
+		if err != nil || again.Err() != nil {
+			t.Fatalf("hold after the deadline = %v, %v; want a new live lease", again, err)
+		}
+		if fence, _ := FenceOf(again); fence != 2 {
+			t.Fatalf("fence after the deadline = %d, want 2", fence)
+		}
+		_ = registry.Close(t.Context())
+	})
+}
+
+func TestARefreshPushesTheLeaseDeadlineForward(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		registry := plainRegistry(t, &memoryStore{}, "a")
+		held, err := registry.Hold(t.Context(), ethereum)
+		if err != nil {
+			t.Fatal(err)
+		}
+		time.Sleep(DefaultRefresh)
+		registry.RefreshAll(t.Context(), nil)
+		time.Sleep(DefaultTTL - time.Second)
+		if held.Err() != nil {
+			t.Fatalf("the refreshed lease ended early: %v", context.Cause(held))
+		}
+		time.Sleep(time.Second)
+		synctest.Wait()
+		if !errors.Is(context.Cause(held), ErrExpired) {
+			t.Fatalf("cause = %v, want ErrExpired", context.Cause(held))
+		}
+		var lost []error
+		registry.RefreshAll(t.Context(), func(_ platform, reason error) { lost = append(lost, reason) })
+		if len(lost) != 1 || !errors.Is(lost[0], ErrExpired) || len(registry.Held()) != 0 {
+			t.Fatalf("refresh after the deadline lost %v, held %v; want one ErrExpired and none held", lost, registry.Held())
+		}
+	})
+}
+
+func TestFenceGrowsWithEachNewLeaseAndIsKeptOnRefresh(t *testing.T) {
+	fixture := registries(t)
+	ctx := t.Context()
+	held, err := fixture.first.Hold(ctx, ethereum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	derived, cancel := context.WithCancel(held)
+	defer cancel()
+	if fence, ok := FenceOf(derived); !ok || fence != 1 {
+		t.Fatalf("first fence = %d, %v; want 1", fence, ok)
+	}
+	fixture.first.RefreshAll(ctx, nil)
+	if holder, _, _ := fixture.memory.Holder(ctx, ethereumKey); holder.Fence != 1 || held.Err() != nil {
+		t.Fatalf("after a refresh the fence is %d, hold ended %v; want 1 and live", holder.Fence, held.Err())
+	}
+	if err = fixture.first.Release(ctx, ethereum); err != nil {
+		t.Fatal(err)
+	}
+	taken, err := fixture.second.Hold(ctx, ethereum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fence, _ := FenceOf(taken); fence != 2 {
+		t.Fatalf("fence of the next holder = %d, want 2", fence)
+	}
+	if _, ok := FenceOf(ctx); ok {
+		t.Fatal("a context that is not a lease reported a fence")
+	}
+}
+
+func TestALeaseTheStoreIssuedAgainEndsTheHold(t *testing.T) {
+	fixture := registries(t)
+	ctx := t.Context()
+	held, err := fixture.first.Hold(ctx, ethereum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The store loses the lease, as after a restart.
+	if _, err = fixture.memory.Drop(ctx, ethereumKey, "ramp-a"); err != nil {
+		t.Fatal(err)
+	}
+	var lost []error
+	fixture.first.RefreshAll(ctx, func(_ platform, reason error) { lost = append(lost, reason) })
+	if len(lost) != 1 || !errors.Is(lost[0], ErrExpired) || !errors.Is(context.Cause(held), ErrExpired) {
+		t.Fatalf("lost %v, cause %v; want ErrExpired", lost, context.Cause(held))
+	}
+	if keys := fixture.memory.Keys(); len(keys) != 0 {
+		t.Fatalf("the lease issued again was kept: %v", keys)
+	}
+	taken, err := fixture.second.Hold(ctx, ethereum)
+	if fence, _ := FenceOf(taken); err != nil || fence != 3 {
+		t.Fatalf("next hold = fence %d, %v; want 3", fence, err)
 	}
 }

@@ -6,9 +6,13 @@ import (
 	"encoding/base64"
 	"errors"
 	"maps"
+	"runtime"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
+	"testing/synctest"
+	"time"
 
 	"golang.org/x/crypto/bcrypt"
 )
@@ -172,6 +176,7 @@ func TestPasswordHasherAppliesDocumentedDefaults(t *testing.T) {
 		MaxSaltLength: 16,
 		MaxKeyLength:  32,
 		MaxBcryptCost: 12,
+		MaxConcurrent: runtime.GOMAXPROCS(0),
 	}
 	if hasher.options != want {
 		t.Fatalf("defaults = %+v, want %+v", hasher.options, want)
@@ -189,6 +194,7 @@ func TestPasswordHasherValidatesOptions(t *testing.T) {
 		"cap below key":     {KeyLength: 64, MaxKeyLength: 32},
 		"bcrypt cap low":    {MaxBcryptCost: 3},
 		"bcrypt cap high":   {MaxBcryptCost: 32},
+		"negative workers":  {MaxConcurrent: -1},
 	}
 	for _, name := range slices.Sorted(maps.Keys(tests)) {
 		options := tests[name]
@@ -293,4 +299,124 @@ func TestPasswordHasherRefusesAnUnbuiltHasher(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPasswordHasherWaitsForAFreeDerivationSlot(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		options := fastPasswordOptions()
+		options.MaxConcurrent = 2
+		hasher, err := newTestService(t).PasswordHasher(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// Occupy every slot, as two running derivations would.
+		for range options.MaxConcurrent {
+			if err = hasher.acquire(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+		}
+		const callers = 3
+		results := make(chan error, callers)
+		for range callers {
+			go func() {
+				_, err := hasher.Hash(t.Context(), []byte("password"))
+				results <- err
+			}()
+		}
+		synctest.Wait()
+		if len(results) != 0 {
+			t.Fatalf("%d derivations ran while every slot was taken, want 0", len(results))
+		}
+
+		hasher.release()
+		synctest.Wait()
+		for range callers {
+			if err = <-results; err != nil {
+				t.Fatal(err)
+			}
+		}
+		if got := len(hasher.slots); got != options.MaxConcurrent-1 {
+			t.Fatalf("taken slots = %d, want %d", got, options.MaxConcurrent-1)
+		}
+	})
+}
+
+func TestPasswordHasherReleasesEverySlotUnderConcurrentCalls(t *testing.T) {
+	options := fastPasswordOptions()
+	options.MaxConcurrent = 2
+	hasher, err := newTestService(t).PasswordHasher(options)
+	if err != nil {
+		t.Fatal(err)
+	}
+	encoded, err := hasher.Hash(t.Context(), []byte("password"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var group sync.WaitGroup
+	for index := range 16 {
+		group.Go(func() {
+			// Half the calls fail, so a mismatch must release its slot too.
+			password, want := []byte("password"), error(nil)
+			if index%2 == 1 {
+				password, want = []byte("wrong"), ErrPasswordMismatch
+			}
+			if err := hasher.Verify(t.Context(), password, encoded); !errors.Is(err, want) {
+				t.Errorf("Verify error = %v, want %v", err, want)
+			}
+		})
+	}
+	group.Wait()
+	if got := len(hasher.slots); got != 0 {
+		t.Fatalf("taken slots after the calls = %d, want 0", got)
+	}
+}
+
+func TestPasswordHasherReturnsBusyWhenTheContextEndsWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		options := fastPasswordOptions()
+		options.MaxConcurrent = 1
+		hasher, err := newTestService(t).PasswordHasher(options)
+		if err != nil {
+			t.Fatal(err)
+		}
+		argon2Hash, err := hasher.Hash(t.Context(), []byte("password"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		bcryptHash, err := bcrypt.GenerateFromPassword([]byte("password"), bcrypt.MinCost)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err = hasher.acquire(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		defer hasher.release()
+
+		for _, test := range []struct {
+			name string
+			call func(ctx context.Context) error
+		}{
+			{"hash", func(ctx context.Context) error {
+				_, err := hasher.Hash(ctx, []byte("password"))
+				return err
+			}},
+			{"verify argon2id", func(ctx context.Context) error {
+				return hasher.Verify(ctx, []byte("password"), argon2Hash)
+			}},
+			{"verify bcrypt", func(ctx context.Context) error {
+				return hasher.Verify(ctx, []byte("password"), string(bcryptHash))
+			}},
+		} {
+			ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+			err := test.call(ctx)
+			cancel()
+			if !errors.Is(err, ErrPasswordHasherBusy) || !errors.Is(err, context.DeadlineExceeded) {
+				t.Fatalf(
+					"%s: error = %v, want ErrPasswordHasherBusy and context.DeadlineExceeded",
+					test.name,
+					err,
+				)
+			}
+		}
+	})
 }
