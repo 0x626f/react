@@ -234,6 +234,35 @@ func TestLeaseSurvivesAnOutageUntilItWouldExpire(t *testing.T) {
 	}
 }
 
+func TestHoldDoesNotReturnAnExpiredHold(t *testing.T) {
+	fixture := registries(t)
+	ctx := t.Context()
+	held, err := fixture.first.Hold(ctx, ethereum)
+	if err != nil {
+		t.Fatal(err)
+	}
+	fixture.store.down = true
+	fixture.clock.Advance(DefaultTTL)
+	fixture.store.down = false
+	taken, err := fixture.second.Hold(ctx, ethereum)
+	if err != nil {
+		t.Fatalf("second instance hold of the expired lease: %v", err)
+	}
+	_, err = fixture.first.Hold(ctx, ethereum)
+	if _, conflict := errors.AsType[*ConflictError[platform]](err); !conflict {
+		t.Fatalf("hold of an expired hold another instance took: got %v, want a *ConflictError", err)
+	}
+	if held.Err() == nil {
+		t.Fatal("the expired hold's context is still live")
+	}
+	if got := fixture.first.Held(); len(got) != 0 {
+		t.Fatalf("held after expiry: got %v, want none", got)
+	}
+	if taken.Err() != nil {
+		t.Fatal("the second instance lost the lease it took")
+	}
+}
+
 func TestLeaseRetainReleasesRemovedResources(t *testing.T) {
 	fixture := registries(t)
 	first := fixture.first

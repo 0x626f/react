@@ -71,9 +71,11 @@ unreachable store keeps the leases until the TTL ends. Every method of a nil
 registry is safe to call.
 
 A hold's deadline is measured from before its store call, so it never outlasts
-the store's lease. The hold's context still ends only when the next refresh pass
-finds the deadline passed, so during an outage it can outlive the lease by up to
-one refresh interval: work that must stop at once should also check the store.
+the store's lease. `Hold` never returns a hold whose deadline has passed: it
+ends that hold's context and takes the lease again. Otherwise the context ends
+when the next refresh pass finds the deadline passed, so during an outage work
+already running can outlive the lease by up to one refresh interval: work that
+must stop at once should also check the store.
 `Hold`, `Release` and the refresh of one resource run one at a time, so a
 `Release` never leaves behind a lease that a concurrent `Hold` or refresh
 recreated. Calls for different resources still run in parallel.

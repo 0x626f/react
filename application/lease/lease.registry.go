@@ -166,11 +166,12 @@ func (registry *Registry[S]) Check(ctx context.Context, scopes []S) error {
 	return nil
 }
 
-// Hold takes a resource's lease, or returns the one already held. The returned
-// context ends when the lease is lost (another instance took it, or it expired
-// unrefreshed) or released; work on the resource must stop with it. Another
-// holder is reported as a *ConflictError. Hold, Release and the refresh of one
-// resource run one at a time.
+// Hold takes a resource's lease, or returns the one already held. A held lease
+// whose deadline has passed is never returned: its context ends and the lease
+// is taken again. The returned context ends when the lease is lost (another
+// instance took it, or it expired unrefreshed) or released; work on the
+// resource must stop with it. Another holder is reported as a *ConflictError.
+// Hold, Release and the refresh of one resource run one at a time.
 func (registry *Registry[S]) Hold(ctx context.Context, scope S) (context.Context, error) {
 	if registry == nil {
 		return context.Background(), nil
@@ -180,13 +181,20 @@ func (registry *Registry[S]) Hold(ctx context.Context, scope S) (context.Context
 		return nil, err
 	}
 	defer registry.lock(key)()
+	started := registry.now()
 	registry.mu.Lock()
 	current := registry.holds[key]
+	if current != nil && !started.Before(current.expires) {
+		// Expired unrefreshed: another instance may hold the lease already,
+		// so the hold ends now rather than at the next refresh pass.
+		current.cancel()
+		delete(registry.holds, key)
+		current = nil
+	}
 	registry.mu.Unlock()
 	if current != nil && current.ctx.Err() == nil {
 		return current.ctx, nil
 	}
-	started := registry.now()
 	taken, err := registry.take(ctx, key)
 	if err != nil {
 		return nil, err
