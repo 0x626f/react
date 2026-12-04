@@ -196,23 +196,22 @@ func endpointProvider[T any](token gioc.Token, injections []gioc.Token, construc
 	}
 	all := slices.Concat(injections, []gioc.Token{ServiceToken, runtime.ConfigurationServiceToken, react.ApplicationContextToken, react.ApplicationLifecycleToken})
 	factory := gioc.NewFactory(all, gioc.Singleton, func(values gioc.Injections) (T, error) {
-		var zero T
 		values.Require(all...)
 		value, err := constructor(values)
 		if err != nil {
-			return zero, err
+			return react.Zero[T](), err
 		}
 		if react.IsNil(value) {
-			return zero, fmt.Errorf("%w: constructor of %q returned nil", ErrEndpoint, token)
+			return react.Zero[T](), fmt.Errorf("%w: constructor of %q returned nil", ErrEndpoint, token)
 		}
 		broker, _ := gioc.Resolve[*Service](ServiceToken, values)
 		services, _ := gioc.Resolve[*runtime.ConfigurationService](runtime.ConfigurationServiceToken, values)
 		if broker == nil || services == nil {
-			return zero, fmt.Errorf("%w: endpoint %q needs the RabbitMQ service (rmq.Register with a ModuleConfig) and the runtime service", ErrEndpoint, token)
+			return react.Zero[T](), fmt.Errorf("%w: endpoint %q needs the RabbitMQ service (rmq.Register with a ModuleConfig) and the runtime service", ErrEndpoint, token)
 		}
 		appCtx := application.ResolveContext(values)
 		if err = services.Register(token, endpoint(broker, appCtx, value), &endpointSettings{}, slices.Clone(injections)...); err != nil {
-			return zero, fmt.Errorf("rmq: register endpoint %q: %w", token, err)
+			return react.Zero[T](), fmt.Errorf("rmq: register endpoint %q: %w", token, err)
 		}
 		// Endpoints stop before the connection closes: consumers end intake
 		// and drain while their channels are still open. The application
@@ -225,7 +224,7 @@ func endpointProvider[T any](token gioc.Token, injections []gioc.Token, construc
 			}
 		})
 		if err = services.Start(token, appCtx); err != nil {
-			return zero, fmt.Errorf("rmq: start endpoint %q: %w", token, err)
+			return react.Zero[T](), fmt.Errorf("rmq: start endpoint %q: %w", token, err)
 		}
 		return value, nil
 	})

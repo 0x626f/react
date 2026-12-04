@@ -115,12 +115,11 @@ func resolve[T any](t *testing.T, token gioc.Token, modules ...*gioc.Module) (T,
 	t.Helper()
 	root := gioc.NewModule("Root").Import(modules...)
 	container := gioc.NewContainer()
-	var zero T
 	if err := container.AddModules(root); err != nil {
-		return zero, err
+		return react.Zero[T](), err
 	}
 	if err := container.Run(); err != nil {
-		return zero, err
+		return react.Zero[T](), err
 	}
 	return gioc.Get[T](container, token, root)
 }

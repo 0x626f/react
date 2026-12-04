@@ -48,17 +48,21 @@ func Register[T IConfig](options *RegisterOptions[T]) *gioc.Module {
 	}
 
 	module.Provide(gioc.FactoryProvider(token, gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (T, error) {
-		var zero T
 		if setup != nil {
-			return zero, setup
+			return react.Zero[T](), setup
 		}
-		target := reflect.New(structKind)
-		if err := load(target.Interface(), fileOnly, resources); err != nil {
-			return zero, err
+		// load decodes into a pointer to the struct: T itself when it is
+		// one, otherwise a pointer to it.
+		loaded := react.New[T]()
+		target := any(&loaded)
+		if kind.Kind() == reflect.Pointer {
+			target = loaded
 		}
-		loaded := loadedValue[T](kind, target)
+		if err := load(target, fileOnly, resources); err != nil {
+			return react.Zero[T](), err
+		}
 		if err := loaded.Validate(); err != nil {
-			return zero, fmt.Errorf("config: validate %s: %w", token, err)
+			return react.Zero[T](), fmt.Errorf("config: validate %s: %w", token, err)
 		}
 		return loaded, nil
 	}), true))
@@ -74,14 +78,6 @@ func checkType(kind, structKind reflect.Type) error {
 		return fmt.Errorf("%w: %s", ErrType, kind)
 	}
 	return nil
-}
-
-// loadedValue converts the decoded pointer target to T.
-func loadedValue[T IConfig](kind reflect.Type, target reflect.Value) T {
-	if kind.Kind() == reflect.Pointer {
-		return target.Interface().(T)
-	}
-	return target.Elem().Interface().(T)
 }
 
 func deriveConfig[T IConfig](root gioc.Token, projection Projection[T]) gioc.IProvider {
