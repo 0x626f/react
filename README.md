@@ -384,6 +384,19 @@ broker := rmq.Register(rmq.Options().
   `redis.Module` and `redis.Streams` are replaced by `redis.Register(redis.Options().WithStreams(true))`;
   `postgres.ForRepositories` and `postgres.Module` by
   `postgres.Register(postgres.Options().WithRepositories(…))`. `nilvalue.Is` is now `react.IsNil`.
+- **Breaking:** the runtime tokens are removed from `react`; the application shell
+  composes the lifecycle, configuration and runtime modules instead:
+  - `react.RuntimeServiceToken` (`*runtime.Service`): resolve the lifecycle with
+    `react.ApplicationLifecycleToken` or `application.ResolveLifecycle` (`*application.Lifecycle`).
+  - `react.RuntimeSettingsToken` (`*runtime.Settings`): use `runtime.ConfigurationServiceToken`
+    or `runtime.ResolveConfigurationService` (`*runtime.ConfigurationService`).
+  - `react.RuntimeStoreToken` (`runtime.Store`): provide a `runtime.IConfigurationStore` with
+    `runtime.ProvideConfigurationStore`, which provides `runtime.ConfigurationStoreToken`.
+  - `react.ConfigurationToken` and `react.ManagedSettingsToken`: each service passes its initial
+    configuration when it registers with the `ConfigurationService`, under its own token; the
+    application's own configuration comes from `application/config.Register[T]`
+    (`react.ApplicationConfigToken`, `config.ResolveConfig[T]`).
+  - `react.RuntimeConfigToken` (`*runtime.Config`): pass `runtime.Options()` to `runtime.Register`.
 
 ## PostgreSQL Example
 
