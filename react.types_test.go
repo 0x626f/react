@@ -38,24 +38,27 @@ func TestDurationEncodesAsTextAndDecodesTextOrIntegerNanoseconds(t *testing.T) {
 		t.Fatalf("encoded = %s, %v; want \"1m30s\"", encoded, err)
 	}
 	tests := []struct {
+		name  string
 		input string
 		want  time.Duration
 		fails bool
 	}{
-		{input: `"1m30s"`, want: 90 * time.Second},
-		{input: `""`, want: 0},
-		{input: `1500000000`, want: 1500 * time.Millisecond},
-		{input: `0`, want: 0},
-		{input: `null`, want: 0},
-		{input: `1.5`, fails: true},
-		{input: `true`, fails: true},
-		{input: `"soon"`, fails: true},
+		{name: "text", input: `"1m30s"`, want: 90 * time.Second},
+		{name: "empty text", input: `""`, want: 0},
+		{name: "integer nanoseconds", input: `1500000000`, want: 1500 * time.Millisecond},
+		{name: "zero", input: `0`, want: 0},
+		{name: "null", input: `null`, want: 0},
+		{name: "float rejected", input: `1.5`, fails: true},
+		{name: "boolean rejected", input: `true`, fails: true},
+		{name: "invalid text rejected", input: `"soon"`, fails: true},
 	}
 	for _, test := range tests {
-		var decoded Duration
-		err := json.Unmarshal([]byte(test.input), &decoded)
-		if test.fails != (err != nil) || (!test.fails && decoded.Value() != test.want) {
-			t.Errorf("decode %s = %v, %v; want %v, failure %t", test.input, decoded.Value(), err, test.want, test.fails)
-		}
+		t.Run(test.name, func(t *testing.T) {
+			var decoded Duration
+			err := json.Unmarshal([]byte(test.input), &decoded)
+			if test.fails != (err != nil) || (!test.fails && decoded.Value() != test.want) {
+				t.Fatalf("decode %s = %v, %v; want %v, failure %t", test.input, decoded.Value(), err, test.want, test.fails)
+			}
+		})
 	}
 }
