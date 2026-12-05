@@ -82,8 +82,10 @@ func compose(parts fixtureParts) (*fixture, error) {
 	built := &fixture{store: store}
 	logger := author.New(author.Config{Level: author.FATAL})
 	root := gioc.NewModule("InboxTest").Global().
-		Import(application.Register(application.Options().WithName("inbox-test")), runtime.Register(nil)).
+		Import(application.Register(nil), runtime.Register(nil)).
 		Provide(
+			application.ProvideConfig(application.Config().WithName("inbox-test")),
+			runtime.ProvideConfig(runtime.Config()),
 			runtime.ProvideConfigurationStore(&fakeConfigurationStore{}),
 			gioc.ValueProvider(react.LoggerToken, react.ILogger(logger), true),
 			gioc.FactoryProvider("InboxTestCapture", gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, ServiceToken), gioc.Singleton, func(values gioc.Injections) (*fixture, error) {

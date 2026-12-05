@@ -44,7 +44,7 @@ func NewQuotes(values gioc.Injections) (*Quotes, error) {
 - The injection list must include `application.BaseServiceInjections`;
   `application.InjectFromBase(own...)` appends them.
 - `Observability` is nil, with a warning, when the logger is not an
-  `*author.Logger`; check it before use. It needs `observability.Module()`.
+  `*author.Logger`; check it before use. It needs `observability.Register()`.
 
 ## 3. Dynamic services (`application/runtime`)
 
@@ -55,7 +55,8 @@ saved, then everything starts again.
 ### Compose
 
 ```go
-runtime.Register(nil) // or runtime.Options().WithServiceStopDuration(10 * time.Second) …
+runtime.Register(nil)
+runtime.ProvideConfig(runtime.Config()) // or a config.Provider projection under runtime.ConfigToken
 runtime.ProvideConfigurationStore(store) // in the module that imports runtime.Register
 ```
 
@@ -64,10 +65,13 @@ runtime.ProvideConfigurationStore(store) // in the module that imports runtime.R
   nothing is stored), for example over a settings table, or a map for a
   service whose settings never change at run time. Composition fails without
   one.
-- `WithServiceStartDuration`, `WithServiceStopDuration`,
-  `WithServiceUpdateDuration` bound each call (zero: the parent's deadline);
-  `WithShutdownDuration` (default 20s) bounds the stop of all services at
-  shutdown. Keep it under the application's pre-shutdown share.
+- The call bounds are a `runtime.Configuration`, required under
+  `runtime.ConfigToken` (a section of the loaded configuration, or
+  `runtime.ProvideConfig`): `startDuration`,
+  `stopDuration`, `updateDuration` bound each call (zero: the parent's
+  deadline); `shutdownDuration` (default 20s) bounds the stop of all services
+  at shutdown. Keep it under the application's pre-shutdown share. In code:
+  `runtime.ProvideConfig(runtime.Config().WithStopDuration(10 * time.Second))`.
 - Register it once, under its default token: rmq endpoints, the outbox and
   the inbox register with it too.
 
@@ -181,7 +185,7 @@ registry := lease.Register(lease.Options[string]().
 			return "", errors.New("orders: partition is required")
 		}
 		return "orders:lease:" + partition, nil
-	}))
+	})) // its lease.Configuration comes from lease.ConfigToken
 ```
 
 - Provide a `lease.IStore` under `react.LeaseStoreToken` from a global
@@ -189,9 +193,10 @@ registry := lease.Register(lease.Options[string]().
   Redis hash per key over `reactredis.Service.Client()`, a table), atomic per
   call, and issue a **fencing token** from a per-key counter that is never
   reset. Read the `IStore` doc comments; test with a map-backed fake.
-- The holder identity is the application's ID and tag: set
-  `application.Options().WithId` to a stable instance ID. A missing store or
-  an empty ID fails composition with `lease.ErrOptions`.
+- The holder identity is the application's ID and tag: set the
+  application configuration's `id` (`APPLICATION_ID`) to a stable instance
+  ID. A missing store, an empty ID or an invalid configuration fails
+  composition with `lease.ErrInvalid`.
 - Resolve with `lease.ResolveRegistry[S](values)` (`react.LeaseRegistryToken`).
   `Hold(ctx, scope)` returns a context that ends at the lease's expiry
   (`context.Cause` is `lease.ErrExpired`): run the work under it.
@@ -202,8 +207,11 @@ registry := lease.Register(lease.Options[string]().
   shutdown; `WithLifecycle(false)` leaves `Run` and `Close` to you (for an
   `onLost` callback). `Release`, `Retain` and `Close` return store failures
   (`lease.ErrUnavailable`).
-- Options: `WithKey` (required), `WithTTL`, `WithRefresh` (below the TTL),
-  `WithCallTimeout`, `WithClock`, `WithLifecycle`.
+- Options are wiring: `WithKey` (required), `WithClock`, `WithLifecycle`. The
+  timing is a `lease.Configuration` (`ttl`, `refresh` below the TTL,
+  `callTimeout`; defaults `DefaultTTL`, `DefaultRefresh`,
+  `DefaultCallTimeout`), required under `lease.ConfigToken`: a projection of
+  the loaded configuration or `lease.ProvideConfig(lease.Config())`.
 
 ## 7. Checklist
 

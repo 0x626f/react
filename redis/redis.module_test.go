@@ -17,10 +17,11 @@ func build(t *testing.T, config *Config, logger react.ILogger, modules ...*gioc.
 		gioc.ValueProvider(react.LoggerToken, logger, true),
 		gioc.ValueProvider(react.ApplicationIdToken, &id, true),
 		gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
+		application.ProvideConfig(application.Config().WithName("pricing")),
+		observability.ProvideConfig(observability.Config()),
 	)
 	container := gioc.NewContainer()
-	lifetime := application.Register(application.Options().WithName("pricing"))
-	if err := container.AddModules(append([]*gioc.Module{values, lifetime, observability.ServiceModule()}, modules...)...); err != nil {
+	if err := container.AddModules(append([]*gioc.Module{values, application.Register(nil), observability.Register()}, modules...)...); err != nil {
 		t.Fatal(err)
 	}
 	return container, container.Run()

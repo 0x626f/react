@@ -32,10 +32,11 @@ dropped; the next `Hold` takes it with the new token.
 
 ## Register a partition registry
 
-The application module supplies the name, the unique instance ID (`WithId`)
-and the deployment tag (`WithTag`); an application that sets neither gets a
-generated `application-id-<uuid>` and `application-tag-<uuid>`, which are only
-unique per process start, so set `WithId` where holders must be recognisable
+The application module supplies the name, the unique instance ID and the
+deployment tag (`application.Configuration`'s `Id` and `Tag`); an application
+that sets neither gets a generated `application-id-<uuid>` and
+`application-tag-<uuid>`, which are only unique per process start, so set the
+ID, for example from `APPLICATION_ID`, where holders must be recognisable
 across restarts. The store module
 provides `react.LeaseStoreToken`, and `lease.Register` provides
 `*lease.Registry[string]` under `react.LeaseRegistryToken`. Instances
@@ -55,7 +56,10 @@ import (
 	"github.com/0x626f/react/application/lease"
 )
 
-func leaseRoot(instanceID string, leaseStore *gioc.Module) *gioc.Module {
+// leaseRoot composes the reports process. configModule loads AppConfig and
+// projects its sections under application.ConfigToken and lease.ConfigToken
+// (see Configure).
+func leaseRoot(configModule, leaseStore *gioc.Module) *gioc.Module {
 	registry := lease.Register(lease.Options[string]().
 		WithKey(func(partition string) (string, error) {
 			if partition == "" {
@@ -64,7 +68,8 @@ func leaseRoot(instanceID string, leaseStore *gioc.Module) *gioc.Module {
 			return "reports:lease:" + partition, nil
 		}))
 	return gioc.NewModule("ReportsModule").Global().Import(
-		application.Register(application.Options().WithName("reports").WithId(instanceID).WithTag("prod")),
+		configModule,
+		application.Register(nil),
 		leaseStore, // your module: provides react.LeaseStoreToken
 		registry,
 	)
@@ -74,12 +79,58 @@ func leaseRoot(instanceID string, leaseStore *gioc.Module) *gioc.Module {
 Build the returned root with `application.Setup`. Resolve the registry by
 declaring `react.LeaseRegistryToken` in the consumer's injection list.
 
-The options: `WithKey` is required; `WithTTL`, `WithRefresh` and `WithCallTimeout`
-default to `DefaultTTL`, `DefaultRefresh` and `DefaultCallTimeout`,
-`WithClock` defaults to `time.Now`, and `WithLifecycle` defaults to `true`. The
-refresh interval must be shorter than the TTL, and durations must not be
-negative. Invalid options fail composition with `ErrOptions`, and so do a
-missing or nil store, a `react.LeaseStoreToken` value that is not an `IStore`,
+The options are the registry's wiring: `WithKey` is required, `WithClock`
+defaults to `time.Now`, and `WithLifecycle` defaults to `true`. Register provides the
+options under `react.LeaseOptionsToken` for `NewRegistry`.
+
+## Configure
+
+The registry's timing is a `lease.Configuration` that the application
+provides under the fixed token `lease.ConfigToken`. The container resolves it
+after the configuration is loaded, so the values can come from a file or the
+environment:
+
+| Field | YAML / env | Default (`lease.Config()`) |
+| --- | --- | --- |
+| `TTL` | `ttl` / `LEASE_TTL` | `DefaultTTL` (30m) |
+| `Refresh` | `refresh` / `LEASE_REFRESH` | `DefaultRefresh` (10m) |
+| `CallTimeout` | `callTimeout` / `LEASE_CALL_TIMEOUT` | `DefaultCallTimeout` (3s) |
+
+```go
+type AppConfig struct {
+	Application application.Configuration `yaml:"application"`
+	Lease       lease.Configuration       `yaml:"lease"`
+}
+
+func (config *AppConfig) Validate() error {
+	return errors.Join(config.Application.Validate(), config.Lease.Validate())
+}
+
+config.Register(config.Options[*AppConfig]().
+	WithSources(config.Source("config.yaml", true)).
+	WithProviders(
+		config.Provider(application.ConfigToken, func(loaded *AppConfig) (any, error) { return &loaded.Application, nil }),
+		config.Provider(lease.ConfigToken, func(loaded *AppConfig) (any, error) { return &loaded.Lease, nil }),
+	))
+```
+
+```yaml
+application:
+  name: reports
+  id: reports-7
+lease:
+  ttl: 5m
+  refresh: 1m
+```
+
+In code, override the defaults and provide the result from a global module:
+`lease.ProvideConfig(lease.Config().WithTTL(5 * time.Minute).WithRefresh(time.Minute))`.
+A zero field takes its default. The refresh interval in force must be shorter
+than the TTL in force, and durations must not be negative.
+
+The configuration is required: without `lease.ConfigToken` composition fails
+with `gioc.ErrMissingDependency`. Invalid options, a nil or invalid
+configuration fail it with `ErrInvalid`, and so do a nil store, a `react.LeaseStoreToken` value that is not an `IStore`,
 and an empty application instance ID: a registry that cannot guard its
 resources is never built. An application without a shared store does not
 register the module.

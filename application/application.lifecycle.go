@@ -135,13 +135,13 @@ func (lifecycle *Lifecycle) Await() {
 // and ends the application's context. Only the first call does so; a
 // concurrent or later call waits for it to finish and returns its result.
 // Every hook runs even if another panics, and the context always ends. The
-// hooks together get the shutdown timeout (WithShutdownTimeout), of which the
-// close timeout (WithCloseTimeout) is kept for the shutdown hooks: when the
-// pre-shutdown hooks overrun their part, Shutdown stops waiting for them and
-// starts the shutdown hooks; when those overrun the rest, it stops waiting
-// and ends the context. Each overrun reports the hooks that did not finish,
-// wrapping ErrShutdownTimeout. The returned error joins those reports and the
-// hooks' panics. A hook must not call Shutdown.
+// hooks together get the shutdown timeout (Configuration.ShutdownTimeout), of
+// which the close timeout (Configuration.CloseTimeout) is kept for the
+// shutdown hooks: when the pre-shutdown hooks overrun their part, Shutdown
+// stops waiting for them and starts the shutdown hooks; when those overrun
+// the rest, it stops waiting and ends the context. Each overrun reports the
+// hooks that did not finish, wrapping ErrShutdownTimeout. The returned error
+// joins those reports and the hooks' panics. A hook must not call Shutdown.
 func (lifecycle *Lifecycle) Shutdown() error {
 	return lifecycle.shutdown()
 }

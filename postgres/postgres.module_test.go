@@ -17,9 +17,10 @@ func container(t *testing.T, config *Config, logger react.ILogger, modules ...*g
 	values := gioc.NewModule("PostgresTestConfig").Global().Provide(
 		ProvideConfig(config),
 		gioc.ValueProvider(react.LoggerToken, logger, true),
+		application.ProvideConfig(application.Config().WithName("test")),
 	)
 	built := gioc.NewContainer()
-	if err := built.AddModules(append([]*gioc.Module{values, application.Register(application.Options().WithName("test"))}, modules...)...); err != nil {
+	if err := built.AddModules(append([]*gioc.Module{values, application.Register(nil)}, modules...)...); err != nil {
 		t.Fatal(err)
 	}
 	if err := built.Run(); err != nil {
@@ -51,9 +52,13 @@ func TestWithoutConfigTheApplicationRunsWithoutPostgres(t *testing.T) {
 func TestAFailedConnectionIsLoggedWithoutCredentials(t *testing.T) {
 	logger := &recordingLogger{}
 	config := &Config{Host: "127.0.0.1", Port: 1, Database: "app", User: "app", Password: "top-secret", SSLMode: "disable", ConnectTimeout: react.Duration(time.Second)}
-	values := gioc.NewModule("PostgresTestConfig").Global().Provide(ProvideConfig(config), gioc.ValueProvider[react.ILogger](react.LoggerToken, logger, true))
+	values := gioc.NewModule("PostgresTestConfig").Global().Provide(
+		ProvideConfig(config),
+		gioc.ValueProvider[react.ILogger](react.LoggerToken, logger, true),
+		application.ProvideConfig(application.Config().WithName("test")),
+	)
 	built := gioc.NewContainer()
-	if err := built.AddModules(values, application.Register(application.Options().WithName("test")), Register(nil)); err != nil {
+	if err := built.AddModules(values, application.Register(nil), Register(nil)); err != nil {
 		t.Fatal(err)
 	}
 	if err := built.Run(); err == nil {

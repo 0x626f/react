@@ -16,7 +16,24 @@ import (
 
 func lifecycleOf(t *testing.T, options *RegisterOptions) react.ILifecycle {
 	t.Helper()
-	lifecycle, err := resolve[react.ILifecycle](t, react.ApplicationLifecycleToken, Register(options))
+	lifecycle, err := resolve[react.ILifecycle](t, react.ApplicationLifecycleToken, registered(Config().WithName("orders"), options))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lifecycle
+}
+
+// registered registers the application with config, which the returned
+// global module provides under ConfigToken, as the application does.
+func registered(config *Configuration, options *RegisterOptions) *gioc.Module {
+	return gioc.NewModule("FixtureApplicationModule").Global().Import(Register(options)).Provide(ProvideConfig(config))
+}
+
+// configuredLifecycle is the lifecycle of the application "orders" with
+// config.
+func configuredLifecycle(t *testing.T, config *Configuration) react.ILifecycle {
+	t.Helper()
+	lifecycle, err := resolve[react.ILifecycle](t, react.ApplicationLifecycleToken, registered(config.WithName("orders"), Options()))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +41,7 @@ func lifecycleOf(t *testing.T, options *RegisterOptions) react.ILifecycle {
 }
 
 func TestShutdownRunsEachTierNewestFirstOnce(t *testing.T) {
-	lifecycle := lifecycleOf(t, Options().WithName("orders"))
+	lifecycle := lifecycleOf(t, Options())
 	var order []string
 	// Infrastructure registers first, the services built on it later.
 	lifecycle.AddHook(func() { order = append(order, "close database") })
@@ -44,7 +61,7 @@ func TestShutdownRunsEachTierNewestFirstOnce(t *testing.T) {
 }
 
 func TestShutdownRunsEveryHookAndEndsTheContextWhenOneHookPanics(t *testing.T) {
-	lifecycle := lifecycleOf(t, Options().WithName("orders"))
+	lifecycle := lifecycleOf(t, Options())
 	ran := false
 	lifecycle.AddHook(func() { ran = true })
 	lifecycle.AddHook(func() { panic("boom") })
@@ -77,7 +94,7 @@ func (resource *quickResource) Close() { resource.closed = true }
 
 func TestShutdownStopsWaitingAtTheTimeoutAndNamesTheHooksThatDidNotFinish(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownTimeout(time.Second))
+		lifecycle := configuredLifecycle(t, Config().WithShutdownTimeout(time.Second))
 		database := &quickResource{}
 		server := &blockingResource{release: make(chan struct{})}
 		lifecycle.AddHook(database.Close)
@@ -105,7 +122,7 @@ func TestShutdownStopsWaitingAtTheTimeoutAndNamesTheHooksThatDidNotFinish(t *tes
 
 func TestShutdownTimeoutDefaultsAndRejectsANegativeValue(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		lifecycle := lifecycleOf(t, Options().WithName("orders"))
+		lifecycle := lifecycleOf(t, Options())
 		server := &blockingResource{release: make(chan struct{})}
 		lifecycle.AddHook(server.Close)
 		started := time.Now()
@@ -114,8 +131,8 @@ func TestShutdownTimeoutDefaultsAndRejectsANegativeValue(t *testing.T) {
 		}
 		close(server.release)
 	})
-	for _, token := range []gioc.Token{react.ApplicationLifecycleToken, react.ApplicationNameToken} {
-		if _, err := resolve[any](t, token, Register(Options().WithName("orders").WithShutdownTimeout(-time.Second))); !errors.Is(err, ErrBootstrap) {
+	for _, token := range []gioc.Token{react.ApplicationLifecycleToken, react.ApplicationContextToken, react.ApplicationIdToken} {
+		if _, err := resolve[any](t, token, registered(Config().WithName("orders").WithShutdownTimeout(-time.Second), Options())); !errors.Is(err, ErrBootstrap) {
 			t.Fatalf("%s with a negative timeout = %v, want ErrBootstrap", token, err)
 		}
 	}
@@ -123,7 +140,7 @@ func TestShutdownTimeoutDefaultsAndRejectsANegativeValue(t *testing.T) {
 
 func TestTheCloseHooksRunAfterThePreShutdownHooksOverrunTheirPart(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		lifecycle := lifecycleOf(t, Options().WithName("orders"))
+		lifecycle := lifecycleOf(t, Options())
 		lease := &quickResource{}
 		consumer := &blockingResource{release: make(chan struct{})}
 		lifecycle.AddHook(lease.Close)
@@ -143,9 +160,9 @@ func TestTheCloseHooksRunAfterThePreShutdownHooksOverrunTheirPart(t *testing.T) 
 	})
 }
 
-func TestWithCloseTimeoutKeepsItsPartForTheCloseHooks(t *testing.T) {
+func TestTheCloseTimeoutKeepsItsPartForTheCloseHooks(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownTimeout(10*time.Second).WithCloseTimeout(4*time.Second))
+		lifecycle := configuredLifecycle(t, Config().WithShutdownTimeout(10*time.Second).WithCloseTimeout(4*time.Second))
 		consumer := &blockingResource{release: make(chan struct{})}
 		server := &blockingResource{release: make(chan struct{})}
 		lifecycle.AddHook(server.Close)
@@ -157,19 +174,19 @@ func TestWithCloseTimeoutKeepsItsPartForTheCloseHooks(t *testing.T) {
 		close(consumer.release)
 		close(server.release)
 	})
-	for _, options := range []*RegisterOptions{
-		Options().WithName("orders").WithCloseTimeout(-time.Second),
-		Options().WithName("orders").WithCloseTimeout(DefaultShutdownTimeout),
-		Options().WithName("orders").WithShutdownTimeout(time.Second).WithCloseTimeout(2 * time.Second),
+	for _, config := range []*Configuration{
+		Config().WithName("orders").WithCloseTimeout(-time.Second),
+		Config().WithName("orders").WithCloseTimeout(DefaultShutdownTimeout),
+		Config().WithName("orders").WithShutdownTimeout(time.Second).WithCloseTimeout(2 * time.Second),
 	} {
-		if _, err := resolve[any](t, react.ApplicationLifecycleToken, Register(options)); !errors.Is(err, ErrBootstrap) {
-			t.Fatalf("close timeout %v of %v = %v, want ErrBootstrap", options.closeTimeout, options.shutdownTimeout, err)
+		if _, err := resolve[any](t, react.ApplicationLifecycleToken, registered(config, Options())); !errors.Is(err, ErrBootstrap) {
+			t.Fatalf("close timeout %v of %v = %v, want ErrBootstrap", config.CloseTimeout, config.ShutdownTimeout, err)
 		}
 	}
 }
 
 func TestAConcurrentShutdownWaitsForTheHooks(t *testing.T) {
-	lifecycle := lifecycleOf(t, Options().WithName("orders"))
+	lifecycle := lifecycleOf(t, Options())
 	release, entered := make(chan struct{}), make(chan struct{})
 	closed := false
 	lifecycle.AddHook(func() {
@@ -195,7 +212,7 @@ func TestAConcurrentShutdownWaitsForTheHooks(t *testing.T) {
 }
 
 func TestAHookAddedAfterShutdownRunsAtOnce(t *testing.T) {
-	lifecycle := lifecycleOf(t, Options().WithName("orders"))
+	lifecycle := lifecycleOf(t, Options())
 	if err := lifecycle.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
@@ -208,7 +225,7 @@ func TestAHookAddedAfterShutdownRunsAtOnce(t *testing.T) {
 }
 
 func TestAPanickingHookAddedAfterShutdownIsRecovered(t *testing.T) {
-	lifecycle := lifecycleOf(t, Options().WithName("orders"))
+	lifecycle := lifecycleOf(t, Options())
 	if err := lifecycle.Shutdown(); err != nil {
 		t.Fatal(err)
 	}
@@ -221,7 +238,7 @@ func TestAPanickingHookAddedAfterShutdownIsRecovered(t *testing.T) {
 }
 
 func TestDisabledShutdownHooksNeverRunButTheContextEnds(t *testing.T) {
-	lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownHooks(false))
+	lifecycle := lifecycleOf(t, Options().WithShutdownHooks(false))
 	ran := false
 	lifecycle.AddHook(func() { ran = true })
 	if err := lifecycle.Shutdown(); err != nil {
@@ -240,7 +257,7 @@ func TestDisabledShutdownHooksNeverRunButTheContextEnds(t *testing.T) {
 
 func TestShutdownHooksEnabledReportsTheOption(t *testing.T) {
 	for _, enabled := range []bool{true, false} {
-		lifecycle := lifecycleOf(t, Options().WithName("orders").WithShutdownHooks(enabled)).(*Lifecycle)
+		lifecycle := lifecycleOf(t, Options().WithShutdownHooks(enabled)).(*Lifecycle)
 		if got := lifecycle.ShutdownHooksEnabled(); got != enabled {
 			t.Fatalf("ShutdownHooksEnabled() = %v, want %v", got, enabled)
 		}
@@ -257,7 +274,7 @@ func TestSetupReturnsTheErrorWhenAHookPanicsDuringCleanup(t *testing.T) {
 	failing := gioc.NewModule("Failing").Global().Provide(
 		gioc.FactoryProvider("Failing", gioc.NewFactory(gioc.Inject("Hooked"), gioc.Singleton, func(gioc.Injections) (int, error) { return 0, errConstruction }), true),
 	)
-	root := gioc.NewModule("Root").Global().Import(Register(Options().WithName("orders")), hooked, failing)
+	root := gioc.NewModule("Root").Global().Import(registered(Config().WithName("orders"), Options()), hooked, failing)
 	_, err := Setup(root)
 	if err == nil || !strings.Contains(err.Error(), "hook failure") || !strings.Contains(err.Error(), errConstruction.Error()) {
 		t.Fatalf("setup = %v, want the construction error and the hook failure", err)
@@ -290,7 +307,7 @@ func TestRunAndShutdownReturnAPanickingHooksFailure(t *testing.T) {
 			return 1, nil
 		}), true),
 	)
-	process, err := Setup(gioc.NewModule("Root").Global().Import(Register(Options().WithName("orders").WithContext(cancelled(t))), hooked))
+	process, err := Setup(gioc.NewModule("Root").Global().Import(registered(Config().WithName("orders"), Options().WithContext(cancelled(t))), hooked))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +331,7 @@ func TestSetupFailureBeforeTheLifecycleExistsReleasesNothingAndReturnsTheError(t
 	failing := gioc.NewModule("Failing").Global().Provide(
 		gioc.FactoryProvider("Failing", gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (int, error) { return 0, errConstruction }), true),
 	)
-	if _, err := Setup(gioc.NewModule("Root").Global().Import(failing, Register(Options().WithName("orders")))); !errors.Is(err, errConstruction) {
+	if _, err := Setup(gioc.NewModule("Root").Global().Import(failing, registered(Config().WithName("orders"), Options()))); !errors.Is(err, errConstruction) {
 		t.Fatalf("setup = %v", err)
 	}
 }
@@ -328,8 +345,8 @@ func TestRunReturnsAtTheShutdownTimeoutWhileAHookHangs(t *testing.T) {
 				return 1, nil
 			}), true),
 		)
-		options := Options().WithName("orders").WithContext(cancelled(t)).WithShutdownTimeout(5 * time.Second)
-		process, err := Setup(gioc.NewModule("Root").Global().Import(Register(options), hanging))
+		app := registered(Config().WithName("orders").WithShutdownTimeout(5*time.Second), Options().WithContext(cancelled(t)))
+		process, err := Setup(gioc.NewModule("Root").Global().Import(app, hanging))
 		if err != nil {
 			t.Fatal(err)
 		}

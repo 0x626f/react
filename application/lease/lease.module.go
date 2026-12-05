@@ -10,13 +10,16 @@ import (
 )
 
 // Register builds a global module that provides the Registry of resources of
-// type S (react.LeaseRegistryToken) and its options (react.LeaseConfigToken).
-// The application provides the store under react.LeaseStoreToken. Unless
-// WithLifecycle(false) is set, the registry refreshes its leases with Run on
-// the application's context and releases them in a shutdown hook, so the
-// module also needs application.Register. Invalid options, including nil
-// ones, which have no key, a missing store and an empty instance ID fail
-// composition with ErrOptions.
+// type S (react.LeaseRegistryToken) and its options (react.LeaseOptionsToken).
+// The application provides the store under react.LeaseStoreToken and the
+// registry's *Configuration under ConfigToken (ProvideConfig or a
+// config.Provider projection). Unless WithLifecycle(false) is set, the registry refreshes
+// its leases with Run on the application's context and releases them in a
+// shutdown hook, so the module also needs application.Register. Invalid
+// options, including nil ones, which have no key, a nil or invalid
+// Configuration, a nil store and an empty instance ID fail composition with
+// ErrInvalid; a missing ConfigToken or store fails it with
+// gioc.ErrMissingDependency.
 func Register[S comparable](options *RegisterOptions[S]) *gioc.Module {
 	if options == nil {
 		options = Options[S]()
@@ -27,7 +30,7 @@ func Register[S comparable](options *RegisterOptions[S]) *gioc.Module {
 		injections = slices.Concat(RegistryInjections, gioc.Inject(react.ApplicationContextToken, react.ApplicationLifecycleToken))
 	}
 	return gioc.NewModule("LeaseModule").Global().Provide(
-		gioc.ValueProvider(react.LeaseConfigToken, &snapshot, true),
+		gioc.ValueProvider(react.LeaseOptionsToken, &snapshot, true),
 		gioc.FactoryProvider(react.LeaseRegistryToken, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*Registry[S], error) {
 			registry, err := NewRegistry[S](values)
 			if err != nil || snapshot.noLifecycle {

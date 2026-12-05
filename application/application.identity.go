@@ -6,11 +6,11 @@ import (
 )
 
 const (
-	// GeneratedIdPrefix starts the instance ID Register generates when WithId
-	// is not set.
+	// GeneratedIdPrefix starts the instance ID Register generates when
+	// Configuration.Id is empty.
 	GeneratedIdPrefix = "application-id-"
 	// GeneratedTagPrefix starts the deployment tag Register generates when
-	// WithTag is not set.
+	// Configuration.Tag is empty.
 	GeneratedTagPrefix = "application-tag-"
 )
 

@@ -24,11 +24,12 @@ func TestPostgresIntegrationModuleAndRepository(t *testing.T) {
 	configModule := gioc.NewModule("PostgresIntegrationConfig").Global().Provide(
 		ProvideConfig(&Config{URL: rawURL, MaxConnections: 2}),
 		gioc.ValueProvider[react.ILogger](react.LoggerToken, &recordingLogger{}, true),
+		application.ProvideConfig(application.Config().WithName("test")),
 	)
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		application.Register(application.Options().WithName("test")),
+		application.Register(nil),
 		postgresModule,
 	); err != nil {
 		t.Fatalf("add modules: %v", err)

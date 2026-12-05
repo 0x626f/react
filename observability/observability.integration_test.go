@@ -17,13 +17,14 @@ import (
 
 func TestReactIntegrationApplicationConfigAndLogger(t *testing.T) {
 	configModule := gioc.NewModule("ReactIntegrationConfig").Global().Provide(
-		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
+		observability.ProvideConfig(observability.Config().WithLevel(author.NONE)),
+		application.ProvideConfig(application.Config().WithName("pricing")),
 	)
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		application.Register(application.Options().WithName("pricing")),
-		observability.Module(),
+		application.Register(nil),
+		observability.Register(),
 	); err != nil {
 		t.Fatalf("add modules: %v", err)
 	}
@@ -280,7 +281,11 @@ func TestWithAttributeAppendsWithoutChangingTheParent(t *testing.T) {
 
 func TestRecordsCarryTheGeneratedApplicationIdentity(t *testing.T) {
 	container := gioc.NewContainer()
-	if err := container.AddModules(application.Register(application.Options().WithName("pricing")), observability.ServiceModule()); err != nil {
+	identity := gioc.NewModule("ReactIntegrationConfig").Global().Provide(
+		application.ProvideConfig(application.Config().WithName("pricing")),
+		observability.ProvideConfig(observability.Config()),
+	)
+	if err := container.AddModules(identity, application.Register(nil), observability.Register()); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

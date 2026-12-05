@@ -5,13 +5,14 @@ import "github.com/0x626f/gioc"
 // Application identity and lifetime, provided by the application shell
 // (react/application).
 const (
-	// ApplicationNameToken resolves the application's name (string).
+	// ApplicationNameToken resolves the application's name (string): the
+	// application.Configuration's Name.
 	ApplicationNameToken gioc.Token = "ApplicationName"
-	// ApplicationIdToken resolves the application instance ID (*string): the one
-	// application.RegisterOptions.WithId sets, or "application-id-<uuid>".
+	// ApplicationIdToken resolves the application instance ID (*string): the
+	// application.Configuration's Id, or "application-id-<uuid>".
 	ApplicationIdToken gioc.Token = "ApplicationId"
-	// ApplicationTagToken resolves the application's deployment tag (*string): the
-	// one application.RegisterOptions.WithTag sets, or "application-tag-<uuid>".
+	// ApplicationTagToken resolves the application's deployment tag (*string):
+	// the application.Configuration's Tag, or "application-tag-<uuid>".
 	ApplicationTagToken gioc.Token = "ApplicationTag"
 	// ApplicationContextToken resolves the application's lifetime
 	// context.Context.
@@ -28,8 +29,6 @@ const (
 const (
 	// LoggerToken resolves the application's ILogger (*author.Logger).
 	LoggerToken gioc.Token = "Logger"
-	// LoggerConfigToken resolves the logger's *observability.LoggerConfig.
-	LoggerConfigToken gioc.Token = "LoggerConfig"
 	// ObservabilityServiceToken resolves a new *observability.Service, without
 	// a logger, for each consumer.
 	ObservabilityServiceToken gioc.Token = "ObservabilityService" // #nosec G101 -- a container token, not a credential.
@@ -40,8 +39,8 @@ const (
 const (
 	// LeaseStoreToken resolves the lease.IStore the registry keeps leases in.
 	LeaseStoreToken gioc.Token = "LeaseStore"
-	// LeaseConfigToken resolves the registry's *lease.RegisterOptions[S].
-	LeaseConfigToken gioc.Token = "LeaseConfig"
+	// LeaseOptionsToken resolves the registry's *lease.RegisterOptions[S].
+	LeaseOptionsToken gioc.Token = "LeaseOptions"
 	// LeaseRegistryToken resolves the *lease.Registry[S]. Without a store or
 	// an application instance ID it fails composition instead of guarding
 	// nothing.

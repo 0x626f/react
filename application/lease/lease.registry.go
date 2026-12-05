@@ -73,26 +73,31 @@ func FenceOf(ctx context.Context) (fence uint64, ok bool) {
 	return fence, ok
 }
 
-// RegistryInjections are the dependencies of a Registry: its IStore and
-// RegisterOptions, and the application's name, instance ID and tag. Every one is
-// required; application.Register always provides the ID and tag, generating
-// them when they are not set.
-var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
+// RegistryInjections are the dependencies of a Registry: its IStore,
+// RegisterOptions and Configuration, and the application's name, instance ID
+// and tag. Every one is required; application.Register always provides the
+// name, ID and tag, generating the ID and tag when they are not set.
+var RegistryInjections = gioc.Inject(react.LeaseStoreToken, react.LeaseOptionsToken, ConfigToken, react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationTagToken)
 
-// NewRegistry builds the registry of this application instance. Invalid
-// RegisterOptions, an empty application name or instance ID, a nil store
+// NewRegistry builds the registry of this application instance. Its timing is
+// the *Configuration under ConfigToken. Invalid RegisterOptions, a nil or
+// invalid Configuration, an empty application name or instance ID, a nil store
 // (react.LeaseStoreToken resolves nil) and a store that is not an IStore fail
-// with ErrOptions: a registry that cannot guard its resources is never built.
+// with ErrInvalid: a registry that cannot guard its resources is never built.
 // It neither refreshes nor releases leases on its own; Register wires Run and
 // Close to the application's lifecycle.
 func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error) {
 	injections.Require(RegistryInjections...)
-	configured := gioc.MustResolve[*RegisterOptions[S]](react.LeaseConfigToken, injections)
+	configured := gioc.MustResolve[*RegisterOptions[S]](react.LeaseOptionsToken, injections)
 	service := gioc.MustResolve[string](react.ApplicationNameToken, injections)
 	options, err := configured.resolved()
 	if err == nil && service == "" {
-		err = fmt.Errorf("%w: the application name is required", ErrOptions)
+		err = fmt.Errorf("%w: the application name is required", ErrInvalid)
 	}
+	if err != nil {
+		return nil, err
+	}
+	config, err := resolveConfiguration(injections)
 	if err != nil {
 		return nil, err
 	}
@@ -101,26 +106,39 @@ func NewRegistry[S comparable](injections gioc.Injections) (*Registry[S], error)
 		return nil, err
 	}
 	if react.IsNil(stored) {
-		return nil, fmt.Errorf("%w: %s provides no store", ErrOptions, react.LeaseStoreToken)
+		return nil, fmt.Errorf("%w: %s provides no store", ErrInvalid, react.LeaseStoreToken)
 	}
 	store, ok := stored.(IStore)
 	if !ok {
-		return nil, fmt.Errorf("%w: %s provides %T, not an IStore", ErrOptions, react.LeaseStoreToken, stored)
+		return nil, fmt.Errorf("%w: %s provides %T, not an IStore", ErrInvalid, react.LeaseStoreToken, stored)
 	}
 	id := gioc.MustResolve[*string](react.ApplicationIdToken, injections)
 	if id == nil || *id == "" {
-		return nil, fmt.Errorf("%w: the application instance ID is required", ErrOptions)
+		return nil, fmt.Errorf("%w: the application instance ID is required", ErrInvalid)
 	}
 	tag := ""
 	if value := gioc.MustResolve[*string](react.ApplicationTagToken, injections); value != nil {
 		tag = *value
 	}
 	return &Registry[S]{
-		store: store, key: options.key, ttl: options.ttl, refresh: options.refresh, timeout: options.callTimeout, now: options.now,
+		store: store, key: options.key, ttl: config.ttl(), refresh: config.refresh(), timeout: config.callTimeout(), now: options.now,
 		self:  Holder{Service: service, ApplicationID: *id, ApplicationTag: tag},
 		holds: map[string]*hold[S]{},
 		keys:  map[string]*keyLock{},
 	}, nil
+}
+
+// resolveConfiguration returns the validated *Configuration under
+// ConfigToken.
+func resolveConfiguration(injections gioc.Injections) (*Configuration, error) {
+	config, err := gioc.Resolve[*Configuration](ConfigToken, injections)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, ConfigToken, err)
+	}
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	return config, nil
 }
 
 // Key is the store key of a resource's lease.

@@ -4,16 +4,14 @@ import (
 	"context"
 	"fmt"
 	"time"
+
+	"github.com/0x626f/gioc"
 )
 
-const (
-	// DefaultTTL is how long a lease outlives its last refresh.
-	DefaultTTL = 30 * time.Minute
-	// DefaultRefresh is how often held leases are extended.
-	DefaultRefresh = 10 * time.Minute
-	// DefaultCallTimeout bounds one store call.
-	DefaultCallTimeout = 3 * time.Second
-)
+// ConfigToken resolves the registry's *Configuration. The application
+// provides it, with ProvideConfig or a config.Provider projection of its
+// loaded configuration; Register fails composition without it.
+const ConfigToken gioc.Token = "LeaseConfiguration"
 
 // Holder identifies the instance holding a resource, and the lease's fencing
 // token.

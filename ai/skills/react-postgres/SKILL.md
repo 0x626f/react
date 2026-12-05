@@ -6,8 +6,8 @@ description: Use PostgreSQL through github.com/0x626f/react/postgres. Use when c
 # PostgreSQL with `postgres`
 
 For a project that depends on react. Read [react-usage](../react-usage/SKILL.md)
-first. The reference is the "PostgreSQL Example" section of react's root
-`README.md` and `go doc github.com/0x626f/react/postgres`; queries use
+first. The reference is react's `postgres/README.md` and
+`go doc github.com/0x626f/react/postgres`; queries use
 `github.com/0x626f/pgxext` (check its `go doc` for the pinned version).
 Import the package as `reactpostgres`.
 

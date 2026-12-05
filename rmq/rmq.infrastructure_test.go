@@ -129,9 +129,11 @@ func build(t *testing.T, config *ModuleConfig, logger react.ILogger) (*gioc.Cont
 	values := gioc.NewModule("RmqTestValues").Global().Provide(
 		gioc.ValueProvider(ModuleConfigToken, config, true),
 		gioc.ValueProvider(react.LoggerToken, logger, true),
+		application.ProvideConfig(application.Config().WithName("test")),
+		observability.ProvideConfig(observability.Config()),
 	)
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, application.Register(application.Options().WithName("test")), observability.ServiceModule(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Register(Options())); err != nil {
+	if err := container.AddModules(values, application.Register(nil), observability.Register(), gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)), Register(Options())); err != nil {
 		t.Fatal(err)
 	}
 	return container, container.Run()

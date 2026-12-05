@@ -44,6 +44,7 @@ func composeWith(t *testing.T, lifecycle react.ILifecycle, broker *Service, modu
 		gioc.ValueProvider(react.ApplicationLifecycleToken, lifecycle, true),
 		gioc.ValueProvider(ServiceToken, broker, true),
 		runtime.ProvideConfigurationStore(&memoryStore{}),
+		runtime.ProvideConfig(runtime.Config()),
 	)
 	root := gioc.NewModule("Root").Import(slices.Concat([]*gioc.Module{globals, runtime.Register(nil)}, modules)...)
 	container := gioc.NewContainer()

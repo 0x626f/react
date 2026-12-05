@@ -6,8 +6,8 @@ description: Use Redis through github.com/0x626f/react/redis. Use when connectin
 # Redis with `redis`
 
 For a project that depends on react. Read [react-usage](../react-usage/SKILL.md)
-first. The reference is the "Redis Example" section of react's root
-`README.md` and `go doc github.com/0x626f/react/redis`. Import the package as
+first. The reference is react's `redis/README.md` and
+`go doc github.com/0x626f/react/redis`. Import the package as
 `reactredis`.
 
 ## 1. Register

@@ -57,6 +57,20 @@ Also required when the change touches them:
   sentinel it lists changes. A removed `Module()`, an exported options field
   or an `Imports` option is a breaking change: mark the commit `!` and list it
   with its migration;
+- a value a deployment tunes (a name, instance ID, tag, timeout, interval,
+  size or address): it is never a `Register` option, because options are
+  fixed when the modules are composed, before the configuration is loaded.
+  Put it in the package's `Configuration` (`<package>.Config()` returns the
+  defaults, `With…` builders override them), which the module resolves at
+  build time from the package's fixed, required `ConfigToken` (provided with
+  `<package>.ProvideConfig` or a `config.Provider` projection), as react-usage
+  section 6 ("The configuration type") describes. `application`,
+  `application/runtime`, `application/lease` and `observability` follow it;
+  the infrastructure packages keep their own `Config` types until a task
+  migrates them;
+- a new package: add its `README.md` (description, registration,
+  configuration, usage samples and tokens) in the same change; every package
+  has one (go-style section 9);
 - a package's public surface or behavior: update its README, the README
   package tree and the consumer skill that lists the package in the
   [skill catalog](ai/skills/README.md) (and `react-usage` when the

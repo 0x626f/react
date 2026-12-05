@@ -4,7 +4,9 @@ import (
 	"os"
 	"syscall"
 	"testing"
-	"time"
+
+	"github.com/0x626f/gioc"
+	"github.com/0x626f/react"
 )
 
 func TestOptionsBuildersReplaceSignalsAndLeaveTheReceiverChainable(t *testing.T) {
@@ -14,22 +16,13 @@ func TestOptionsBuildersReplaceSignalsAndLeaveTheReceiverChainable(t *testing.T)
 	}
 }
 
-func TestWithShutdownTimeoutReplacesTheTimeoutAndDefaultsToZero(t *testing.T) {
-	options := Options()
-	if options.shutdownTimeout != 0 {
-		t.Fatalf("default timeout = %v, want 0 (DefaultShutdownTimeout)", options.shutdownTimeout)
-	}
-	if chained := options.WithShutdownTimeout(time.Second).WithShutdownTimeout(time.Minute); chained != options || options.shutdownTimeout != time.Minute {
-		t.Fatalf("timeout = %v, want 1m on the same options", options.shutdownTimeout)
-	}
-}
-
-func TestWithCloseTimeoutReplacesTheTimeoutAndDefaultsToZero(t *testing.T) {
-	options := Options()
-	if options.closeTimeout != 0 {
-		t.Fatalf("default close timeout = %v, want 0 (a fifth of the shutdown timeout)", options.closeTimeout)
-	}
-	if chained := options.WithCloseTimeout(time.Second).WithCloseTimeout(2 * time.Second); chained != options || options.closeTimeout != 2*time.Second {
-		t.Fatalf("close timeout = %v, want 2s on the same options", options.closeTimeout)
+func TestRegisterReadsTheOptionsWhenCalled(t *testing.T) {
+	options := Options().WithShutdownHooks(true)
+	module := Register(options)
+	options.WithShutdownHooks(false)
+	app := gioc.NewModule("FixtureApplicationModule").Global().Import(module).Provide(ProvideConfig(Config().WithName("orders")))
+	lifecycle, err := resolve[*Lifecycle](t, react.ApplicationLifecycleToken, app)
+	if err != nil || !lifecycle.ShutdownHooksEnabled() {
+		t.Fatalf("lifecycle = %v, %v, want hooks enabled as the options were at Register", lifecycle, err)
 	}
 }

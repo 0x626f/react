@@ -425,6 +425,18 @@ violation, the same as a misplaced import.
 
 ## 9. Documentation and commits
 
+- **Every package has a `README.md`** in its directory, the root package
+  included; a new package adds it in the change that creates the package.
+  It opens with a one-paragraph description of what the package is for, then
+  shows, with samples that compile against the current API:
+  - how to register or construct it (its `Register` call or constructor, and
+    what it needs from other modules);
+  - how to configure it: its configuration type with a YAML (or env) sample
+    and a table of fields, defaults and `With` methods;
+  - how to use it: the main calls, with a short example per concern;
+  - the tokens or entry points it provides, as a table.
+
+  Internal packages (`internal/…`) and test-only packages are exempt.
 - The README documents the package layout as a tree with a one-line comment per
   file, the public surface, and what is intentionally unsupported. Keep it in
   step with the code in the same commit.
@@ -454,6 +466,9 @@ go test ./path/to/changed/package
 go test -race ./path/to/concurrent/package
 go test ./... && go vet ./...
 git diff --check
+for dir in $(go list -f '{{.Dir}}' ./... | grep -v /internal/); do
+	test -f "$dir/README.md" || echo "missing README: $dir"
+done
 ```
 
 Run the focused commands first, then the broad ones. A clean `go fix -diff

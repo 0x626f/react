@@ -1,4 +1,4 @@
-// Package observability provides the application logger (LoggerModule) and
+// Package observability provides the application logger (Register) and
 // Service, which writes JSON records (JsonLogRecord) that carry the
 // application's identity (name, instance ID, deployment tag) and the telemetry
 // values of their context (trace and span IDs, correlation and request IDs).

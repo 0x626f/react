@@ -32,17 +32,19 @@ func requireRmqIntegrationURL(t testing.TB) string {
 func integrationBroker(t *testing.T, configure ...func(*application.RegisterOptions) *application.RegisterOptions) *Service {
 	t.Helper()
 	config := moduleConfigFromURL(t, requireRmqIntegrationURL(t))
-	options := application.Options().WithName("test")
+	options := application.Options()
 	for _, apply := range configure {
 		options = apply(options)
 	}
 	values := gioc.NewModule("RmqTestValues").Global().Provide(
 		gioc.ValueProvider(ModuleConfigToken, config, true),
 		gioc.ValueProvider(react.LoggerToken, react.ILogger(&recordingLogger{}), true),
+		application.ProvideConfig(application.Config().WithName("test")),
+		observability.ProvideConfig(observability.Config()),
 	)
 	container := gioc.NewContainer()
 	identity := gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true))
-	if err := container.AddModules(values, application.Register(options), observability.ServiceModule(), identity, Register(Options())); err != nil {
+	if err := container.AddModules(values, application.Register(options), observability.Register(), identity, Register(Options())); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

@@ -165,8 +165,10 @@ func compose(parts fixtureParts) (*fixture, error) {
 	logger := author.New(author.Config{Level: author.FATAL})
 	built := &fixture{store: store, sink: parts.sink, configs: configs}
 	root := gioc.NewModule("OutboxTest").Global().
-		Import(application.Register(application.Options().WithName("outbox-test")), runtime.Register(nil)).
+		Import(application.Register(nil), runtime.Register(nil)).
 		Provide(
+			application.ProvideConfig(application.Config().WithName("outbox-test")),
+			runtime.ProvideConfig(runtime.Config()),
 			runtime.ProvideConfigurationStore(configs),
 			ProvideConfig(&parts.settings),
 			gioc.ValueProvider(react.LoggerToken, react.ILogger(logger), true),

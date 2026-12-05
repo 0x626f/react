@@ -1,6 +1,6 @@
 ---
 name: react-usage
-description: The guideline for consuming github.com/0x626f/react from another Go project, the entry point to its feature skills, and the design rules for any package's Register function and RegisterOptions. Use when a project imports or will import react, when choosing which react package solves a need, when composing gioc modules from react's Register functions, Options() builders and typed provider helpers, when writing or reviewing a Register, RegisterOptions, Options() or With methods (in react or in a consumer's feature package), when naming the project's own tokens, modules, constructors and files, or when a react-based container fails to build. Triggers: react, 0x626f/react, gioc module, token, Register, RegisterOptions, Options(), With builder, functional options, module name, typed provider helper, Import, Resolve helper, composition error, which react package, consumer conventions. Other changes to react itself follow AGENTS.md and go-style; the feature skills (react-bootstrap, react-services, react-rest, react-outbox-inbox, react-rmq, react-postgres, react-redis, react-cipher) cover each area in depth.
+description: The guideline for consuming github.com/0x626f/react from another Go project, the entry point to its feature skills, and the design rules for any package's Register function and RegisterOptions. Use when a project imports or will import react, when choosing which react package solves a need, when composing gioc modules from react's Register functions, Options() builders and typed provider helpers, when writing or reviewing a Register, RegisterOptions, Options() or With methods, or a package Configuration and Config() (in react or in a consumer's feature package), when deciding whether a value is an option or configuration, when naming the project's own tokens, modules, constructors and files, or when a react-based container fails to build. Triggers: react, 0x626f/react, gioc module, token, Register, RegisterOptions, Options(), With builder, Configuration, Config(), ConfigToken, ProvideConfig, deployment values, timeout, instance ID, functional options, module name, typed provider helper, Import, Resolve helper, composition error, which react package, consumer conventions. Other changes to react itself follow AGENTS.md and go-style; the feature skills (react-bootstrap, react-services, react-rest, react-outbox-inbox, react-rmq, react-postgres, react-redis, react-cipher) cover each area in depth.
 ---
 
 # Using react in another project
@@ -82,7 +82,7 @@ import (
 | --- | --- | --- | --- |
 | A process: name, instance ID, signals, lifetime context, shutdown hooks | `application` | `application.Register(application.Options()…)`, `application.Setup(root)` | react-bootstrap |
 | Typed configuration from env, dotenv, JSON, YAML, TOML | `application/config` | `config.Register(config.Options[T]()…)` | react-bootstrap |
-| The logger and per-service structured logging | `observability` | `observability.Module()` | react-bootstrap |
+| The logger and per-service structured logging | `observability` | `observability.Register()` + `observability.ProvideConfig` | react-bootstrap |
 | A service with the app's context, logger and its own config | `application` | embed `application.BaseService` / `BaseConfigurableService[T]` | react-services |
 | Services started in dependency order, with configuration editable at run time | `application/runtime` | `runtime.Register(nil)` + `runtime.ProvideConfigurationStore(store)` | react-services |
 | One instance at a time owns a resource (partition, job, leader) | `application/lease` | `lease.Register(lease.Options[S]()…)` + your `lease.IStore` | react-services |
@@ -107,11 +107,13 @@ string).
 - **Shared tokens** live in package `react` (`react.artifacts.go`):
   `ApplicationNameToken`, `ApplicationIdToken`, `ApplicationTagToken`,
   `ApplicationContextToken`, `ApplicationLifecycleToken`,
-  `ApplicationConfigToken`, `LoggerToken`, `LoggerConfigToken`,
-  `ObservabilityServiceToken`, `LeaseStoreToken`, `LeaseConfigToken`,
+  `ApplicationConfigToken`, `LoggerToken`,
+  `ObservabilityServiceToken`, `LeaseStoreToken`, `LeaseOptionsToken`,
   `LeaseRegistryToken`, `PostgresDataSourceToken`, `PostgresPoolToken`,
   `RedisServiceToken`, `RmqServiceToken`.
-- **Package tokens** live in their package: `reactpostgres.ConfigToken`,
+- **Package tokens** live in their package: `application.ConfigToken`,
+  `runtime.ConfigToken`, `lease.ConfigToken`, `observability.ConfigToken`,
+  `reactpostgres.ConfigToken`,
   `reactredis.ConfigToken`, `reactredis.StreamsServiceToken`,
   `reactrmq.ModuleConfigToken`, `reactrmq.ServiceToken`,
   `runtime.ConfigurationServiceToken`, `rest.ConfigToken`, `rest.ServerToken`,
@@ -138,7 +140,7 @@ string).
     `WithToken` or projection token resolves with `gioc.MustResolve`);
   - `application/runtime`: `ResolveConfigurationService`;
   - `application/lease`: `ResolveRegistry[S]`, `ResolveStore`;
-  - `observability`: `ResolveService`, `ResolveLogger`, `ResolveLoggerConfig`;
+  - `observability`: `ResolveService`, `ResolveLogger`;
   - `postgres`: `ResolveDataSource`, `ResolvePool`;
   - `redis`: `ResolveService`, `ResolveStreamsService`;
   - `rmq`: `ResolveService`;
@@ -158,13 +160,45 @@ Every react package that takes configuration has **one** entry point,
 parameter on both (`config.Options[T]()`, `lease.Options[S]()`).
 
 ```go
-module := application.Register(application.Options().WithName("orders").WithTag("prod"))
+module := application.Register(application.Options().WithContext(ctx).WithShutdownHooks(true))
 ```
 
+- **Options are wiring; deployment values are configuration.** A
+  `Register` option is what shapes the graph: a name, a token, a
+  constructor, a registration, a switch that changes which providers exist.
+  Strings, numbers and durations a deployment tunes (application name,
+  instance ID, tag, timeouts, intervals, sizes) are the package's
+  `Configuration`, which the module resolves from the package's fixed
+  `ConfigToken` when the container builds it, after `config.Register` has
+  loaded the files and the environment, so YAML and env values take effect.
+  Give it as a section of your configuration type and project it with
+  `config.Provider` under that token:
+
+  ```go
+  type AppConfig struct {
+      Application application.Configuration `yaml:"application"`
+      Runtime     runtime.Configuration     `yaml:"runtime"`
+      Lease       lease.Configuration       `yaml:"lease"`
+  }
+  config.Provider(application.ConfigToken, func(loaded *AppConfig) (any, error) { return &loaded.Application, nil })
+  ```
+
+  The token is required: a module whose `ConfigToken` nothing provides fails
+  composition with `gioc.ErrMissingDependency`, and a nil configuration fails
+  it with the package sentinel. In code (tests, a command) start from the
+  defaults of `<package>.Config()`, override them with the `With` methods and
+  provide the result with `<package>.ProvideConfig` from a global module:
+  `application.ProvideConfig(application.Config().WithName("orders").WithTag("document"))`,
+  `runtime.ProvideConfig(runtime.Config().WithStopDuration(10 * time.Second))`,
+  `lease.ProvideConfig(lease.Config().WithTTL(5 * time.Minute))`.
+  `application`, `runtime`, `lease` and `observability` follow this rule; the
+  infrastructure packages (`postgres`, `redis`, `rmq`, `rest`, `outbox`,
+  `inbox`) already read their values from a config token, through their own
+  `Config` types.
 - **Builders, never literals.** Options have private fields: never write a
   struct literal or a functional option. Each `With…` returns the same
   pointer for chaining.
-- **Scalar builders replace** (`WithName`, `WithToken`, `WithPrefix`);
+- **Scalar builders replace** (`WithContext`, `WithToken`, `WithPrefix`);
   **list builders append** in call order (`WithSources`, `WithProviders`,
   `WithConsumers`, `WithProducers`, `WithRepositories`, `WithControllers`,
   `WithHandlers`); **a boolean takes its value** (`WithShutdownHooks(false)`,
@@ -173,7 +207,7 @@ module := application.Register(application.Options().WithName("orders").WithTag(
   `Register` reads the options when called; changing them afterwards has no
   effect, so build them in one chain.
 - **No options, no argument.** `outbox.Register[Tx]()`, `inbox.Register[Tx]()`,
-  `cipher.Register()` and `observability.Module()` take none.
+  `cipher.Register()` and `observability.Register()` take none.
 - **Dependencies arrive through `Import` on the result**, never through
   options: `reactrmq.Register(opts).Import(settingsModule)`,
   `rest.Register(opts).Import(ordersModule)`.
@@ -192,6 +226,8 @@ module := application.Register(application.Options().WithName("orders").WithTag(
   Each takes `(token, injections, constructor)` where it builds a value; the
   constructor is a `gioc.Constructor[T]`, `func(gioc.Injections) (T, error)`.
 - **Ports are provided with `Provide*` helpers** from a global module:
+  `application.ProvideConfig`, `runtime.ProvideConfig`, `lease.ProvideConfig`,
+  `observability.ProvideConfig`,
   `runtime.ProvideConfigurationStore`, `outbox.ProvideStore[Tx]`,
   `outbox.ProvideSink`, `outbox.ProvideConfig`, `inbox.ProvideStore[Tx]`,
   `inbox.ProvideConfig`, `reactpostgres.ProvideConfig`,
@@ -208,7 +244,7 @@ module := application.Register(application.Options().WithName("orders").WithTag(
   | `application` | `ErrBootstrap` |
   | `application/config` | `ErrProvider`, `ErrDuplicate`, `ErrType`, `ErrFormat`, `ErrDecode` |
   | `application/runtime` | `ErrInvalid`, `ErrCycle` |
-  | `application/lease` | `ErrOptions` |
+  | `application/lease` | `ErrInvalid` |
   | `postgres` | `ErrConfig`, `ErrInvalid` |
   | `redis` | `ErrConfig` |
   | `rmq` | `ErrConfig`, `ErrEndpoint` |
@@ -258,12 +294,11 @@ func Register(options *RegisterOptions) *gioc.Module
 ### The options type
 
 ```go
-// RegisterOptions describe the module Register builds. Create them with
-// Options and configure them with the With methods; each returns the options
-// for chaining.
+// RegisterOptions describe the module Register builds: its wiring. Create
+// them with Options and configure them with the With methods; each returns
+// the options for chaining.
 type RegisterOptions struct {
 	token    gioc.Token
-	timeout  time.Duration
 	disabled bool
 	sources  []Source
 }
@@ -271,9 +306,9 @@ type RegisterOptions struct {
 // Options returns empty RegisterOptions. Defaults: <every default, stated here>.
 func Options() *RegisterOptions { return &RegisterOptions{} }
 
-// WithTimeout sets <property, unit>, replacing any set before; default <…>.
-func (options *RegisterOptions) WithTimeout(timeout time.Duration) *RegisterOptions {
-	options.timeout = timeout
+// WithToken names <the provided value>, replacing any set before; default <…>.
+func (options *RegisterOptions) WithToken(token gioc.Token) *RegisterOptions {
+	options.token = token
 	return options
 }
 ```
@@ -295,7 +330,86 @@ func (options *RegisterOptions) WithTimeout(timeout time.Duration) *RegisterOpti
   (`slices.Clone`, `maps.Clone`).
 - **Never:** an exported options struct with fields, functional options
   (`func(*RegisterOptions)`), options passed by value, required arguments on
-  `Options()`, or an `Imports`/`Modules`/`Dependencies` option.
+  `Options()`, an `Imports`/`Modules`/`Dependencies` option, or a deployment
+  value (an ID, tag, timeout, interval, size or address) as an option: that
+  belongs to the `Configuration` below.
+
+### The configuration type
+
+Options are read when `Register` is called, while the module tree is
+composed and before any file or variable is loaded. A value a deployment
+tunes must reach the module later, when the container builds it, so it lives
+in the package's configuration, never in `RegisterOptions`:
+
+```go
+// <module>.config.go
+
+// DefaultTimeout bounds <…> when Configuration.Timeout is zero.
+const DefaultTimeout = 5 * time.Second
+
+// Configuration is <what it configures>: the values a deployment tunes.
+// Provide it under ConfigToken: load it with application/config, as a field
+// of the application's configuration projected with config.Provider, or
+// build it with Config and the With methods and provide it with
+// ProvideConfig. It implements config.IConfig.
+type Configuration struct {
+	// Timeout bounds <…>; DefaultTimeout when zero.
+	Timeout react.Duration `env:"<PACKAGE>_TIMEOUT" json:"timeout,omitempty" yaml:"timeout,omitempty" toml:"timeout,omitempty"`
+}
+
+// Config returns the default Configuration: <every default>. Override a
+// value with the With methods.
+func Config() *Configuration { return &Configuration{Timeout: react.Duration(DefaultTimeout)} }
+
+// WithTimeout sets <property>, replacing any set before.
+func (config *Configuration) WithTimeout(timeout time.Duration) *Configuration {
+	config.Timeout = react.Duration(timeout)
+	return config
+}
+
+// <module>.types.go (or <module>.tokens.go)
+
+// ConfigToken resolves the module's *Configuration. The application provides
+// it; Register fails composition without it.
+const ConfigToken gioc.Token = "<Package>Configuration"
+
+// ProvideConfig provides config under ConfigToken, exported.
+func ProvideConfig(config *Configuration) gioc.IProvider {
+	return gioc.ValueProvider(ConfigToken, config, true)
+}
+```
+
+- The type is `Configuration` and its constructor `Config()`, as
+  `RegisterOptions` and `Options()` (Go forbids a function and a type with
+  one name). It lives in `<module>.config.go` with its `Default…`
+  constants.
+- **Exported, tagged fields**, unlike options: `config.Register` decodes them
+  from env, dotenv, JSON, YAML and TOML. Each field has an `env` name
+  prefixed with the package (`APPLICATION_ID`, `LEASE_TTL`) and lower-camel
+  `json`/`yaml`/`toml` keys; durations are `react.Duration`.
+- `Config()` returns a new value filled with the defaults. **A zero field
+  means its default too**, so a section left out of a file, `Config()` and
+  `&Configuration{}` configure the module alike; a default derived from
+  another field (a fraction of a timeout) stays zero in `Config()` and is
+  computed by an unexported accessor (`closeTimeout()`).
+- `With<Field>` builders on `*Configuration`, receiver `config`, replace and
+  return the same pointer, so `application.Config().WithTag("document")`
+  chains. They never validate.
+- `Validate() error` (`config.IConfig`) reports every invalid field as a
+  `*react.FieldError` wrapping the package sentinel, joined in field order,
+  and rejects a nil `*Configuration`. A required value (the application
+  name) has no default and is checked here.
+- **The config token is fixed**: an exported `ConfigToken` constant whose
+  string value is `<Package>Configuration`, provided by the application with
+  `ProvideConfig` or a `config.Provider` projection. There is no option to
+  rename it, and no fallback when it is missing: the module's factories list
+  it in their injections (and in an exported injection list such as
+  `RegistryInjections`), so a missing token fails composition with
+  `gioc.ErrMissingDependency`. The factory resolves the `*Configuration`,
+  validates it and applies the defaults **inside the provider**, so a nil or
+  invalid value fails composition with the package sentinel.
+- Identity tokens a module provides from its configuration (the application
+  ID and tag) are always provided, from the configuration or generated.
 
 ### Composition
 
@@ -355,6 +469,13 @@ func Consumer(token gioc.Token, injections []gioc.Token, constructor gioc.Constr
 
 ### Tests
 
+In `<package>.config_test.go`: `Config()` returns every documented default
+and a new value per call; each `With` replaces and returns the same pointer;
+`Validate` rejects each invalid field and nil with the sentinel and accepts
+`Config()` (with its required values set); the module takes its values from
+`ConfigToken`, including ones loaded by `config.Register` from a file or the
+environment, and fails composition without the token or with nil.
+
 In `<package>.options_test.go` and the test file of `Register`:
 
 - each `With` returns the same pointer and replaces or appends as documented;
@@ -374,6 +495,10 @@ Make each test fail without the change before trusting it.
       `*RegisterOptions`; defaults are the zero value and listed on `Options()`.
 - [ ] Nil options work, and `Register` keeps no reference to the options.
 - [ ] No modules, imports or exported fields in options; callers use `Import`.
+- [ ] No deployment value in options: names, IDs, tags, timeouts, intervals
+      and sizes are `Configuration` fields with `Config()` defaults and `With`
+      builders, resolved in the provider from the fixed, required
+      `ConfigToken`, with a `ProvideConfig` helper.
 - [ ] Scalars replace and lists append, and the docs say which.
 - [ ] Invalid input fails composition with the package sentinel; nothing panics.
 - [ ] Tests cover builders, nil options, aliasing, the failure table and defaults.
@@ -519,6 +644,10 @@ method on a resolved infrastructure value before checking it
       are `Global()` or imported, and their providers exported.
 - [ ] Options are built with `Options()` and `With…`; dependencies come
       through `Import`; nothing writes an options literal.
+- [ ] Name, instance ID, tag, timeouts and durations come from configuration
+      sections projected under each package's `ConfigToken` (or
+      `<package>.ProvideConfig(<package>.Config().With…)` in code), never
+      from `Register` options.
 - [ ] One `rest`, `rmq`, `outbox` and `inbox` registration per container.
 - [ ] Tokens, constructors, injection lists, modules and files follow
       section 7; a feature package with options passes the section 6

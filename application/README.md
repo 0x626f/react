@@ -2,7 +2,10 @@
 
 Package `github.com/0x626f/react/application` composes a Go process from GIOC
 modules. `Register` supplies the application name, the instance ID and
-tag (generated when not set), the signal-aware lifetime context, and shutdown hooks. `Setup` builds one
+tag (generated when not set), the signal-aware lifetime context, and shutdown
+hooks. The name, ID, tag and shutdown timeouts are a `Configuration` the
+application provides under `application.ConfigToken`, usually loaded with the
+rest of the process configuration ([Configure](#configure)). `Setup` builds one
 graph from a root module that imports `Register` and the domain modules. `Run`
 waits for the application to end, then closes
 infrastructure. Services start themselves while the domain is constructed.
@@ -31,7 +34,7 @@ import (
 
 func root(imports ...*gioc.Module) *gioc.Module {
 	return gioc.NewModule("ReportsModule").Global().
-		Import(application.Register(application.Options().WithName("reports"))).
+		Import(application.Register(nil)). // its Configuration comes from the config module
 		Import(imports...).
 		Import(runtime.Register(nil)).
 		Provide(workerProvider) // newWorker registers and starts the service
@@ -59,9 +62,9 @@ the context ends, then runs the shutdown hooks. The services registered with
 `runtime.ConfigurationService` stop in its pre-shutdown hook, dependents first,
 before the infrastructure closes.
 
-The hooks together get the shutdown timeout, `WithShutdownTimeout`
+The hooks together get the shutdown timeout, `Configuration.ShutdownTimeout`
 (default `DefaultShutdownTimeout`, 25s: under the 30s Kubernetes grace period
-between `SIGTERM` and `SIGKILL`). `WithCloseTimeout` sets the part of it kept
+between `SIGTERM` and `SIGKILL`). `Configuration.CloseTimeout` sets the part of it kept
 for the close hooks (`AddHook`). Zero means a fifth of the shutdown timeout
 (5s of the default). The pre-shutdown hooks get the rest, 20s by default. If
 they overrun it, `Run` stops waiting for them and starts the close hooks
@@ -76,15 +79,65 @@ A `Process` that is never run can release its resources with `Process.Shutdown`.
 `Setup` also runs registered cleanup hooks if graph construction fails, and
 it fails with `ErrBootstrap` when the root module does not import `Register`.
 
+## Configure
+
+`Register`'s options are its wiring: the signals, the parent context and the
+hooks switch. The values a deployment tunes are an `application.Configuration`
+that the application provides under the fixed token `application.ConfigToken`.
+The container resolves it after the configuration is loaded, so the values
+can come from a file or the environment:
+
+| Field | YAML / env | Default (`application.Config()`) |
+| --- | --- | --- |
+| `Name` | `name` / `APPLICATION_NAME` | none: required |
+| `Id` | `id` / `APPLICATION_ID` | generated `application-id-<uuid>` |
+| `Tag` | `tag` / `APPLICATION_TAG` | generated `application-tag-<uuid>` |
+| `ShutdownTimeout` | `shutdownTimeout` / `APPLICATION_SHUTDOWN_TIMEOUT` | `DefaultShutdownTimeout` (25s) |
+| `CloseTimeout` | `closeTimeout` / `APPLICATION_CLOSE_TIMEOUT` | a fifth of the shutdown timeout |
+
+Embed it in the application's configuration and project it under
+`application.ConfigToken` with `config.Provider`:
+
+```go
+type AppConfig struct {
+	Application application.Configuration `yaml:"application"`
+}
+
+func (config *AppConfig) Validate() error { return config.Application.Validate() }
+
+config.Register(config.Options[*AppConfig]().
+	WithSources(config.Source("config.yaml", true)).
+	WithProviders(config.Provider(application.ConfigToken, func(loaded *AppConfig) (any, error) {
+		return &loaded.Application, nil
+	})))
+application.Register(nil)
+```
+
+```yaml
+application:
+  name: reports
+  id: reports-7
+  tag: v1.4.2
+  shutdownTimeout: 40s
+```
+
+For a configuration built in code (tests, a command), start from the
+defaults, override them with the `With` methods, and provide the result with
+`application.ProvideConfig` from a global module:
+`application.ProvideConfig(application.Config().WithName("reports").WithTag("document"))`.
+The configuration is required: without `application.ConfigToken` composition
+fails with `gioc.ErrMissingDependency`, and a nil or invalid configuration,
+including one without a name, fails it with `ErrBootstrap`.
+
 ## Use the lifecycle on its own
 
 `Register` provides the application name, `context.Context` and `react.ILifecycle`
 under `react.ApplicationNameToken`, `react.ApplicationContextToken` and
 `react.ApplicationLifecycleToken`. The instance ID and tag
 (`react.ApplicationIdToken`, `react.ApplicationTagToken`) are always provided:
-the values of `WithId` and `WithTag`, or, when one is not set, a generated
-`application-id-<uuid>` or `application-tag-<uuid>` (once per `Register`
-module, so every consumer sees the same value). Use `Register` directly with a container when a command
+the configuration's `Id` and `Tag`, or, when one is empty, a generated
+`application-id-<uuid>` or `application-tag-<uuid>` (once per container, so
+every consumer sees the same value). Use `Register` directly with a container when a command
 needs a lifetime and shutdown hooks. The caller owns shutdown in this setup.
 
 ```go
@@ -99,11 +152,12 @@ import (
 )
 
 func runCommand(ctx context.Context, execute func(context.Context, react.ILifecycle) error) error {
-	module := application.Register(application.Options().
-		WithName("reports-command").
-		WithContext(ctx))
+	settings := gioc.NewModule("ReportsCommandConfigModule").Global().Provide(
+		application.ProvideConfig(application.Config().WithName("reports-command")),
+	)
+	module := application.Register(application.Options().WithContext(ctx))
 	container := gioc.NewContainer()
-	if err := container.AddModules(module); err != nil {
+	if err := container.AddModules(settings, module); err != nil {
 		return err
 	}
 	if err := container.Run(); err != nil {
@@ -141,6 +195,6 @@ logger and lifecycle, derives a service context, and associates an
 observability service with the logger. `BaseConfigurableService[T]` also
 resolves a config value of type `T`. Use `application.InjectFromBase` to
 combine a service's own tokens with the base injections. Import
-`observability.Module()` and provide its logger configuration under
-`react.LoggerConfigToken` when using the standard logger.
+`observability.Register()` and provide its logger configuration under
+`observability.ConfigToken` when using the standard logger.
 [Base service implementation](application.base.service.go)

@@ -14,24 +14,28 @@ import (
 // service's parent context is the application's lifetime context
 // (react.ApplicationContextToken). Its IConfigurationStore is resolved from
 // ConfigurationStoreToken, which the parent module provides, for example with
-// ProvideConfigurationStore. The service adds a pre-shutdown hook to the
-// application's lifecycle (react.ApplicationLifecycleToken) that stops every
-// running service, dependents first, before the infrastructure hooks close
-// what the services use. A missing or nil store, or a negative duration, fails
-// composition. Nil options register the defaults of Options.
+// ProvideConfigurationStore. Its call bounds are the *Configuration the
+// application provides under ConfigToken, with ProvideConfig or a
+// config.Provider projection, resolved when the container builds the service.
+// The service adds a pre-shutdown hook
+// to the application's lifecycle (react.ApplicationLifecycleToken) that stops
+// every running service, dependents first, before the infrastructure hooks
+// close what the services use. A missing ConfigToken fails composition with
+// gioc.ErrMissingDependency; a nil store, or a nil or invalid Configuration,
+// fails it with ErrInvalid. Nil options register the
+// defaults of Options.
 func Register(options *RegisterOptions) *gioc.Module {
 	if options == nil {
 		options = Options()
 	}
 	token := cmp.Or(options.token, ConfigurationServiceToken)
-	startDuration, stopDuration, updateDuration := options.startDuration, options.stopDuration, options.updateDuration
-	shutdownDuration := options.shutdownDuration
-	injections := gioc.Inject(react.ApplicationContextToken, react.ApplicationLifecycleToken, ConfigurationStoreToken)
+	injections := gioc.Inject(react.ApplicationContextToken, react.ApplicationLifecycleToken, ConfigurationStoreToken, ConfigToken)
 	return gioc.NewModule("RuntimeModule[" + string(token) + "]").Global().Provide(
 		gioc.FactoryProvider(token, gioc.NewFactory(injections, gioc.Singleton, func(values gioc.Injections) (*ConfigurationService, error) {
 			values.Require(injections...)
-			if min(startDuration, stopDuration, updateDuration, shutdownDuration) < 0 {
-				return nil, fmt.Errorf("%w: durations must not be negative", ErrInvalid)
+			config, err := resolveConfiguration(values)
+			if err != nil {
+				return nil, err
 			}
 			store, err := gioc.Resolve[IConfigurationStore](ConfigurationStoreToken, values)
 			if err != nil || react.IsNil(store) {
@@ -40,17 +44,18 @@ func Register(options *RegisterOptions) *gioc.Module {
 			service := &ConfigurationService{
 				parent:         gioc.MustResolve[context.Context](react.ApplicationContextToken, values),
 				store:          store,
-				startDuration:  startDuration,
-				stopDuration:   stopDuration,
-				updateDuration: updateDuration,
+				startDuration:  config.StartDuration.Value(),
+				stopDuration:   config.StopDuration.Value(),
+				updateDuration: config.UpdateDuration.Value(),
 				entries:        map[gioc.Token]*entry{},
 			}
+			shutdownDuration := config.shutdownDuration()
 			lifecycle := gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, values)
 			lifecycle.AddPreShutdownHook(func() {
 				// A signal ends the application context before the hooks
 				// run, so the services stop under a context detached from
 				// its cancellation and bounded by the shutdown duration.
-				ctx, cancel := context.WithTimeout(context.WithoutCancel(service.parent), cmp.Or(shutdownDuration, DefaultShutdownDuration))
+				ctx, cancel := context.WithTimeout(context.WithoutCancel(service.parent), shutdownDuration)
 				defer cancel()
 				if err := service.shutdown(ctx); err != nil {
 					slog.Error("services did not stop at shutdown", "component", "runtime", "token", string(token), "error", err)
@@ -59,6 +64,19 @@ func Register(options *RegisterOptions) *gioc.Module {
 			return service, nil
 		}), true),
 	)
+}
+
+// resolveConfiguration returns the validated *Configuration under
+// ConfigToken.
+func resolveConfiguration(values gioc.Injections) (*Configuration, error) {
+	config, err := gioc.Resolve[*Configuration](ConfigToken, values)
+	if err != nil {
+		return nil, fmt.Errorf("%w: %s: %w", ErrInvalid, ConfigToken, err)
+	}
+	if err := config.Validate(); err != nil {
+		return nil, err
+	}
+	return config, nil
 }
 
 // ResolveConfigurationService returns the *ConfigurationService injected as

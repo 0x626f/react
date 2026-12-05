@@ -184,15 +184,16 @@ func newStreamsIntegrationService(
 		configure(&streamsConfig)
 	}
 	configModule := gioc.NewModule(streamsIntegrationName("config")).Global().Provide(
-		gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{Level: author.NONE}, true),
+		observability.ProvideConfig(observability.Config().WithLevel(author.NONE)),
 		ProvideConfig(&Config{URL: rawURL}),
 		ProvideStreamsConfig(&streamsConfig),
+		application.ProvideConfig(application.Config().WithName("test")),
 	)
 	container := gioc.NewContainer()
 	if err := container.AddModules(
 		configModule,
-		application.Register(application.Options().WithName("test")),
-		observability.Module(),
+		application.Register(nil),
+		observability.Register(),
 		gioc.NewModule("TestIdentity").Global().Provide(gioc.ValueProvider(react.ApplicationIdToken, (*string)(nil), true)),
 		Register(Options().WithStreams(true)),
 	); err != nil {

@@ -72,19 +72,15 @@ func main() {
     container := gioc.NewContainer()
 
     configModule := gioc.NewModule("ConfigModule").Global().Provide(
-        gioc.ValueProvider(
-            react.LoggerConfigToken,
-            &observability.LoggerConfig{Level: author.INFO},
-            true,
-        ),
+        observability.ProvideConfig(observability.Config().WithLevel(author.INFO)),
+        application.ProvideConfig(application.Config().WithName("example")),
     )
 
     appModule := application.Register(application.Options().
-        WithName("example").
         WithContext(context.Background()).
         WithInterruptionSignals(os.Interrupt, syscall.SIGTERM))
 
-    if err := container.AddModules(configModule, appModule, observability.LoggerModule()); err != nil {
+    if err := container.AddModules(configModule, appModule, observability.Register()); err != nil {
         panic(err)
     }
     if err := container.Run(); err != nil {
@@ -142,8 +138,8 @@ func cacheValue(ctx context.Context, service *reactredis.Service) error {
 
 func modules() []*gioc.Module {
     return []*gioc.Module{
-        application.Register(application.Options().WithName("cache")),
-        observability.LoggerModule(),
+        application.Register(nil), // the config module provides application.ConfigToken
+        observability.Register(),
         reactredis.Register(nil), // or reactredis.Register(reactredis.Options().WithStreams(true))
     }
 }
@@ -257,6 +253,8 @@ entry, so its entries stay claimable. The streams service closes in the
 application's close tier (`AddHook`), after the pre-shutdown hooks have
 stopped the services that consume its channels.
 `Publish` confirms `XADD`; persistence and replication are Redis server policy.
+
+See the [Redis guide](redis/README.md) for the full reference.
 
 ## RabbitMQ Example
 
@@ -451,6 +449,8 @@ through `react.ILogger` and closes the pool on shutdown. It provides the
 (`react.PostgresPoolToken`). A nil config resolves both, and the
 repositories, to nil: the application runs without PostgreSQL.
 
+See the [PostgreSQL guide](postgres/README.md) for the full reference.
+
 ## Base Services
 
 `application.BaseService` (and `BaseConfigurableService[T]` with its config)
@@ -478,8 +478,8 @@ func NewQuotes(injections gioc.Injections) (*Quotes, error) {
 `react.artifacts.go` names every token that crosses package boundaries:
 application identity and lifetime (`ApplicationNameToken`, `ApplicationIdToken`,
 `ApplicationTagToken`, `ApplicationContextToken`, `ApplicationLifecycleToken`),
-logging (`LoggerToken`, `LoggerConfigToken`, `ObservabilityServiceToken`) and
-the runtime tokens live in `application/runtime` (`runtime.ConfigurationServiceToken`, `runtime.ConfigurationStoreToken`). `react.types.go` holds the shared
+logging (`LoggerToken`, `ObservabilityServiceToken`) and
+the runtime tokens live in `application/runtime` (`runtime.ConfigurationServiceToken`, `runtime.ConfigurationStoreToken`, `runtime.ConfigToken`), and `application.ConfigToken` and `lease.ConfigToken` in their packages. `react.types.go` holds the shared
 contracts: `react.ILogger` (an alias of `author.ILogger`) and
 `react.ILifecycle`.
 
@@ -489,15 +489,21 @@ token.
 
 ## Observability
 
-`observability.LoggerModule()` provides the application logger
-(`react.LoggerToken`) from the `*observability.LoggerConfig` under
-`react.LoggerConfigToken`. `observability.Module()` imports it and
-`observability.ServiceModule()`, which gives every consumer a new
+`observability.Register()` provides the application logger
+(`react.LoggerToken`) and gives every consumer a new
 `*observability.Service` (`react.ObservabilityServiceToken`) without a logger.
+The logger follows the `*observability.Configuration` the application
+provides under the fixed, required `observability.ConfigToken`
+(`observability.ProvideConfig` or a `config.Provider` projection): `level`
+(`LOG_LEVEL`, default `INFO`; `NONE` writes nothing), `noTimestamp`
+(`LOG_NO_TIMESTAMP`) and `timestampFormat` (`LOG_TIMESTAMP_FORMAT`, default
+`2006-01-02 15:04:05.000`). An unknown level fails composition with
+`observability.ErrInvalid`.
 The service resolves the application's name (`react.ApplicationNameToken`),
 instance ID (`react.ApplicationIdToken`) and deployment tag
-(`react.ApplicationTagToken`), which the application shell provides (generated
-as `application-id-<uuid>` and `application-tag-<uuid>` when not set), and
+(`react.ApplicationTagToken`), which the application shell provides from its
+`Configuration` (generated as `application-id-<uuid>` and
+`application-tag-<uuid>` when empty), and
 starts every record with them as the object
 `"service": {"name": …, "instance": {"id": …}, "tag": …}` (the OpenTelemetry
 resource attributes `service.name` and `service.instance.id`, plus the tag).
@@ -539,14 +545,25 @@ their type.
 `observability.ContextAttributes(ctx)` read the values back;
 `observability.ContextKeys` lists the telemetry keys.
 
+See the [observability guide](observability/README.md) for the full reference.
+
 ## Application Shell
 
 `application.Register`, `Setup`, and `Run` compose and run one GIOC graph.
-At shutdown the hooks together get `WithShutdownTimeout` (25s by default).
-`WithCloseTimeout` keeps part of it for the close hooks (`AddHook`): zero means
-a fifth, 5s by default, and the pre-shutdown hooks get the rest. If they
-overrun it, the close hooks start anyway and get what is left, at least the
-close timeout.
+`Register`'s options are its wiring (signals, parent context, hooks switch);
+the values a deployment tunes, the name, instance ID, tag and shutdown budget,
+are an `application.Configuration` the application provides under the fixed
+`application.ConfigToken`: a section of the loaded configuration projected
+with `config.Provider`, or `application.Config()` with `With` methods and
+`application.ProvideConfig`. The container resolves it after the
+configuration is loaded. At shutdown the hooks together get its
+`ShutdownTimeout` (25s by default). `CloseTimeout` keeps part of it for the
+close hooks (`AddHook`): zero means a fifth, 5s by default, and the
+pre-shutdown hooks get the rest. If they overrun it, the close hooks start
+anyway and get what is left, at least the close timeout. `runtime` and
+`lease` follow the same split: `runtime.Configuration` (`runtime.ConfigToken`)
+holds the service call bounds and `lease.Configuration` (`lease.ConfigToken`)
+the TTL, refresh interval and call timeout.
 The [application guide](application/README.md) shows process startup and
 shutdown. Its [runtime guide](application/runtime/README.md) covers services
 with dependencies and dynamic configuration updates. The [lease guide](application/lease/README.md)
@@ -680,26 +697,29 @@ github.com/0x626f/react
 │   │   ├── config.options.go  # RegisterOptions, Options and its With methods
 │   │   └── config.types.go  # IConfig, Projection, Provider, Resource, Source
 │   ├── lease/
-│   │   ├── lease.errors.go  # ErrOptions, ErrUnavailable, ErrExpired
+│   │   ├── lease.config.go  # defaults, ProvideConfig, Configuration, Config and its With methods
+│   │   ├── lease.errors.go  # ErrInvalid, ErrUnavailable, ErrExpired
 │   │   ├── lease.module.go  # Register, ResolveRegistry, ResolveStore
 │   │   ├── lease.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── lease.registry.go  # Registry, RegistryInjections, NewRegistry, FenceOf
-│   │   └── lease.types.go  # defaults, Holder, IStore, ConflictError
+│   │   └── lease.types.go  # ConfigToken, Holder, IStore, ConflictError
 │   ├── runtime/
+│   │   ├── runtime.config.go  # DefaultShutdownDuration, Configuration, Config and its With methods
 │   │   ├── runtime.errors.go  # ErrInvalid, ErrCycle, ErrUnknown, ErrRejected
 │   │   ├── runtime.module.go  # Register, ResolveConfigurationService
 │   │   ├── runtime.options.go  # RegisterOptions, Options and its With methods
 │   │   ├── runtime.service.go  # ConfigurationService
-│   │   ├── runtime.tokens.go  # ConfigurationServiceToken, ConfigurationStoreToken, ProvideConfigurationStore
-│   │   └── runtime.types.go  # DefaultShutdownDuration, IDynamicService, IConfigurationStore, DynamicServiceStatus
+│   │   ├── runtime.tokens.go  # ConfigurationServiceToken, ConfigurationStoreToken, ConfigToken, ProvideConfigurationStore, ProvideConfig
+│   │   └── runtime.types.go  # IDynamicService, IConfigurationStore, DynamicServiceStatus
 │   ├── application.base.service.go  # BaseServiceInjections, BaseService, BaseConfigurableService, InjectFromBase
+│   ├── application.config.go  # DefaultShutdownTimeout, ProvideConfig, Configuration, Config and its With methods
 │   ├── application.lifecycle.go  # Lifecycle
 │   ├── application.errors.go  # ErrBootstrap, ErrRan, ErrShutdownTimeout
 │   ├── application.identity.go  # GeneratedIdPrefix, GeneratedTagPrefix, the generated instance ID and tag
 │   ├── application.module.go  # Register, ResolveName, ResolveId, ResolveTag, ResolveContext, ResolveLifecycle
 │   ├── application.options.go  # RegisterOptions, Options and its With methods
 │   ├── application.setup.go  # Setup, Process.Run
-│   ├── application.types.go  # DefaultShutdownTimeout, ShutDownHook, Process
+│   ├── application.types.go  # ConfigToken, ShutDownHook, Process
 │   └── application.validation.go  # Satisfy
 ├── cipher/
 │   ├── README.md  # algorithms, wire format, API
@@ -715,10 +735,11 @@ github.com/0x626f/react
 │   ├── cipher.service.go  # Service and its algorithm accessors, NewService
 │   └── cipher.signature.go  # the signature types and their Sign, Verify methods
 ├── observability/
+│   ├── README.md  # Observability guide
+│   ├── observability.config.go  # ConfigToken, defaults, ProvideConfig, Configuration, Config and its With methods
 │   ├── observability.context.go  # ContextKey, ContextKeys, WithValue, Value, …
-│   ├── observability.errors.go  # ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger
-│   ├── observability.logger.module.go  # LoggerConfig, Logger, LoggerModule, ResolveLogger, ResolveLoggerConfig
-│   ├── observability.module.go  # Module, ServiceModule, ResolveService
+│   ├── observability.errors.go  # ErrInvalid, ErrNoLogger, ErrLoggerSet, ErrUnsupportedLogger
+│   ├── observability.module.go  # Register, ResolveService, ResolveLogger
 │   ├── observability.objects.go  # Attributes JSON rendering
 │   └── observability.service.go  # JsonLogRecord, …
 ├── inbox/
@@ -743,11 +764,13 @@ github.com/0x626f/react
 │   ├── outbox.tokens.go  # ServiceToken, StoreToken, SinkToken, ConfigToken, Provide* helpers
 │   └── outbox.types.go  # MessageId, records, IStore, ISink
 ├── postgres/
+│   ├── README.md  # PostgreSQL guide
 │   ├── postgres.config.go  # ConfigToken, ProvideConfig, Config, Validate, Connect, PoolConfig, DefaultConnectTimeout
 │   ├── postgres.errors.go  # ErrConfig, ErrInvalid
 │   ├── postgres.module.go  # DataSourceToken, PoolToken, DataSourceInjections, NewDataSource, Register, ResolveDataSource, ResolvePool, Repository, WithRepository
 │   └── postgres.options.go  # RegisterOptions, Options and its With methods
 ├── redis/
+│   ├── README.md  # Redis guide
 │   ├── redis.config.go  # ConfigToken, ProvideConfig, Config, Validate, Connect, NewClient, DefaultConnectTimeout
 │   ├── redis.errors.go  # ErrConfig, ErrStreamsClosed, ErrStreamsWorkerCapacity, ErrStreamsDeliveryLost, ErrStreamsHashTag
 │   ├── redis.module.go  # ServiceToken, Register, ResolveService

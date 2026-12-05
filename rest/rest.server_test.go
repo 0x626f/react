@@ -97,11 +97,12 @@ func TestServerRunsAndStopsWithTheApplication(t *testing.T) {
 		return server, nil
 	}), false)
 	root := gioc.NewModule("ShopModule").
-		Import(application.Register(application.Options().WithName("shop").WithContext(t.Context()))).
-		Import(observability.LoggerModule()).
+		Import(application.Register(application.Options().WithContext(t.Context()))).
+		Import(observability.Register()).
 		Import(gioc.NewModule("ShopConfigModule").Global().Provide(
 			ProvideConfig(localConfig()),
-			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{}, true),
+			observability.ProvideConfig(observability.Config()),
+			application.ProvideConfig(application.Config().WithName("shop")),
 		)).
 		Import(Register(Options().WithControllers(
 			static("Health", MethodGet, NewResource("/health"), func(context.Context, IRequest) (IResponse, error) { return OK("ok"), nil }),
@@ -131,11 +132,12 @@ func TestServerClosesWithTheApplicationContextWhenShutdownHooksAreDisabled(t *te
 	ctx, end := context.WithCancel(t.Context())
 	defer end()
 	root := gioc.NewModule("ShopModule").
-		Import(application.Register(application.Options().WithName("shop").WithContext(ctx).WithShutdownHooks(false))).
-		Import(observability.LoggerModule()).
+		Import(application.Register(application.Options().WithContext(ctx).WithShutdownHooks(false))).
+		Import(observability.Register()).
 		Import(gioc.NewModule("ShopConfigModule").Global().Provide(
 			ProvideConfig(localConfig()),
-			gioc.ValueProvider(react.LoggerConfigToken, &observability.LoggerConfig{}, true),
+			observability.ProvideConfig(observability.Config()),
+			application.ProvideConfig(application.Config().WithName("shop")),
 		)).
 		Import(Register(Options().WithControllers(
 			static("Health", MethodGet, NewResource("/health"), func(context.Context, IRequest) (IResponse, error) { return OK("ok"), nil }),

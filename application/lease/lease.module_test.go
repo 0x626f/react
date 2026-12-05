@@ -21,8 +21,9 @@ func TestRegisterRefreshesOnTheApplicationAndReleasesAtShutdown(t *testing.T) {
 			gioc.ValueProvider(react.ApplicationTagToken, (*string)(nil), true),
 			gioc.ValueProvider(react.ApplicationContextToken, lifecycle.ctx, true),
 			gioc.ValueProvider[react.ILifecycle](react.ApplicationLifecycleToken, lifecycle, true),
+			ProvideConfig(Config().WithTTL(time.Minute).WithRefresh(10*time.Second)),
 		)
-		leases := Register(Options[platform]().WithKey(platformKey).WithTTL(time.Minute).WithRefresh(10 * time.Second))
+		leases := Register(Options[platform]().WithKey(platformKey))
 		container := gioc.NewContainer()
 		if err := container.AddModules(app, leases); err != nil {
 			t.Fatal(err)

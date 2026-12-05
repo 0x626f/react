@@ -42,8 +42,9 @@ func (*fixtureStore) Save(context.Context, gioc.Token, config.IConfig) error   {
 
 // domainModule registers and starts a service in its constructor, as a domain does.
 func domainModule(service *fixtureService, lifecycle *context.Context) *gioc.Module {
-	return gioc.NewModule("FixtureDomain").Global().Import(Register(Options().WithName("fixture")), runtime.Register(nil)).Provide(
+	return gioc.NewModule("FixtureDomain").Global().Import(registered(Config().WithName("fixture"), Options()), runtime.Register(nil)).Provide(
 		runtime.ProvideConfigurationStore(&fixtureStore{}),
+		runtime.ProvideConfig(runtime.Config()),
 		gioc.FactoryProvider("FixtureService", gioc.NewFactory(gioc.Inject(runtime.ConfigurationServiceToken, react.ApplicationContextToken), gioc.Singleton, func(values gioc.Injections) (*fixtureService, error) {
 			*lifecycle = ResolveContext(values)
 			services := runtime.ResolveConfigurationService(values)
@@ -103,7 +104,7 @@ func TestSetupRejectsAMissingOrIncompleteRoot(t *testing.T) {
 
 func TestSetupReportsAFailedConstruction(t *testing.T) {
 	failure := errors.New("construction failed")
-	root := gioc.NewModule("Failing").Global().Import(Register(Options().WithName("fixture"))).Provide(
+	root := gioc.NewModule("Failing").Global().Import(registered(Config().WithName("fixture"), Options())).Provide(
 		gioc.FactoryProvider("Failing", gioc.NewFactory(nil, gioc.Singleton, func(gioc.Injections) (int, error) { return 0, failure }), true),
 	)
 	if _, err := Setup(root); !errors.Is(err, failure) {
@@ -125,40 +126,48 @@ func resolve[T any](t *testing.T, token gioc.Token, modules ...*gioc.Module) (T,
 }
 
 func TestRegisterProvidesTheIdentityItIsGivenOrGeneratesIt(t *testing.T) {
-	name, err := resolve[string](t, react.ApplicationNameToken, Register(Options().WithName("orders")))
+	name, err := resolve[string](t, react.ApplicationNameToken, registered(Config().WithName("orders"), Options()))
 	if err != nil || name != "orders" {
 		t.Fatalf("name = %q, %v", name, err)
 	}
 	generated := regexp.MustCompile(`^application-(id|tag)-[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
-	unset := Register(Options().WithName("orders"))
+	unset := registered(Config().WithName("orders"), Options())
 	first, err := resolve[*string](t, react.ApplicationIdToken, unset)
 	if err != nil || !strings.HasPrefix(*first, GeneratedIdPrefix) || !generated.MatchString(*first) {
 		t.Fatalf("generated id = %v, %v", first, err)
 	}
-	if again, err := resolve[*string](t, react.ApplicationIdToken, Register(Options().WithName("orders"))); err != nil || *again == *first {
+	if again, err := resolve[*string](t, react.ApplicationIdToken, registered(Config().WithName("orders"), Options())); err != nil || *again == *first {
 		t.Fatalf("separate applications share the id %v: %v", again, err)
 	}
 	if tag, err := resolve[*string](t, react.ApplicationTagToken, unset); err != nil || !strings.HasPrefix(*tag, GeneratedTagPrefix) || !generated.MatchString(*tag) {
 		t.Fatalf("generated tag = %v, %v", tag, err)
 	}
-	options := Options().WithName("orders").WithId("instance-1").WithTag("prod")
-	if id, err := resolve[*string](t, react.ApplicationIdToken, Register(options)); err != nil || *id != "instance-1" {
+	config := Config().WithName("orders").WithId("instance-1").WithTag("prod")
+	if id, err := resolve[*string](t, react.ApplicationIdToken, registered(config, Options())); err != nil || *id != "instance-1" {
 		t.Fatalf("id = %v, %v", id, err)
 	}
-	if tag, err := resolve[*string](t, react.ApplicationTagToken, Register(options)); err != nil || *tag != "prod" {
+	if tag, err := resolve[*string](t, react.ApplicationTagToken, registered(config, Options())); err != nil || *tag != "prod" {
 		t.Fatalf("tag = %v, %v", tag, err)
 	}
+
 }
 
-func TestRegisterFailsWithoutAName(t *testing.T) {
-	if _, err := resolve[string](t, react.ApplicationNameToken, Register(nil)); !errors.Is(err, ErrBootstrap) {
-		t.Fatalf("name = %v", err)
+func TestRegisterFailsWithoutANameOrAConfiguration(t *testing.T) {
+	for label, config := range map[string]*Configuration{"no name": Config(), "nil": nil} {
+		for _, token := range []gioc.Token{react.ApplicationNameToken, react.ApplicationIdToken, react.ApplicationLifecycleToken} {
+			if _, err := resolve[any](t, token, registered(config, nil)); !errors.Is(err, ErrBootstrap) {
+				t.Fatalf("%s: %s = %v, want ErrBootstrap", label, token, err)
+			}
+		}
+	}
+	if _, err := resolve[string](t, react.ApplicationNameToken, Register(nil)); !errors.Is(err, gioc.ErrMissingDependency) {
+		t.Fatalf("without ConfigToken: name = %v, want gioc.ErrMissingDependency", err)
 	}
 }
 
 func TestRegisterDerivesTheContextFromTheParentAndHonorsTheHooksSwitch(t *testing.T) {
 	parent, cancel := context.WithCancel(t.Context())
-	module := Register(Options().WithName("orders").WithContext(parent).WithShutdownHooks(false))
+	module := registered(Config().WithName("orders"), Options().WithContext(parent).WithShutdownHooks(false))
 	ctx, err := resolve[context.Context](t, react.ApplicationContextToken, module)
 	if err != nil {
 		t.Fatal(err)
@@ -169,7 +178,7 @@ func TestRegisterDerivesTheContextFromTheParentAndHonorsTheHooksSwitch(t *testin
 	case <-time.After(3 * time.Second):
 		t.Fatal("the context did not follow its parent")
 	}
-	lifecycle, err := resolve[react.ILifecycle](t, react.ApplicationLifecycleToken, Register(Options().WithName("orders").WithShutdownHooks(false)))
+	lifecycle, err := resolve[react.ILifecycle](t, react.ApplicationLifecycleToken, registered(Config().WithName("orders"), Options().WithShutdownHooks(false)))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -184,7 +193,7 @@ func TestRegisterDerivesTheContextFromTheParentAndHonorsTheHooksSwitch(t *testin
 }
 
 func TestRegisterEndsTheContextOnTheConfiguredSignal(t *testing.T) {
-	module := Register(Options().WithName("orders").WithInterruptionSignals(syscall.SIGUSR1))
+	module := registered(Config().WithName("orders"), Options().WithInterruptionSignals(syscall.SIGUSR1))
 	ctx, err := resolve[context.Context](t, react.ApplicationContextToken, module)
 	if err != nil {
 		t.Fatal(err)

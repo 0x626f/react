@@ -3,11 +3,12 @@ package lease
 import "errors"
 
 var (
-	// ErrOptions rejects invalid RegisterOptions (a missing key function, a
-	// negative duration, or a refresh interval that is not shorter than the
-	// TTL) or a registry that cannot guard anything: no store under
-	// react.LeaseStoreToken, or an empty application name or instance ID.
-	ErrOptions = errors.New("lease: invalid options")
+	// ErrInvalid rejects invalid RegisterOptions (a missing key function), an
+	// invalid Configuration (a negative duration, or a refresh interval that
+	// is not shorter than the TTL), or a registry that cannot guard anything:
+	// no store under react.LeaseStoreToken, or an empty application name or
+	// instance ID.
+	ErrInvalid = errors.New("lease: invalid configuration")
 	// ErrExpired is the cause of a lease context that ended because the lease
 	// reached its local deadline unrefreshed, or because the store lost the
 	// lease and issued it again under a new Fence (context.Cause reports it).

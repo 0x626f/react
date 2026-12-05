@@ -10,7 +10,7 @@ An agent that reads files instead starts from the table below.
 | You are | Start with | Then |
 | --- | --- | --- |
 | Writing code in a project that **depends on** react (react is in the module cache, `$(go env GOMODCACHE)/github.com/0x626f/react@<version>/`) | [react-usage](react-usage/SKILL.md), in full | the feature skill whose keywords match the task |
-| **Changing react itself** (this repository) | [AGENTS.md](../../AGENTS.md), then [go-style](go-style/SKILL.md) | [react-usage](react-usage/SKILL.md) section 6 when a `Register` or its options change |
+| **Changing react itself** (this repository) | [AGENTS.md](../../AGENTS.md), then [go-style](go-style/SKILL.md) | [react-usage](react-usage/SKILL.md) section 6 when a `Register`, its options or its `Configuration` change |
 
 Read the copy of a skill that matches the react version the consumer pins in
 `go.mod`. The code of that version wins over any skill: check every symbol with
@@ -23,7 +23,7 @@ other consumer skill builds on: read it first, once per session.
 
 | Skill | Trigger keywords | Packages |
 | --- | --- | --- |
-| [react-usage](react-usage/SKILL.md) | react, gioc module, token, `Register`, `RegisterOptions`, `Options()`, `With…`, typed provider helper, which react package, consumer conventions | all |
+| [react-usage](react-usage/SKILL.md) | react, gioc module, token, `Register`, `RegisterOptions`, `Options()`, `With…`, `Configuration`, `Config()`, `ConfigToken`, `ProvideConfig`, deployment values, typed provider helper, which react package, consumer conventions | all |
 | [react-bootstrap](react-bootstrap/SKILL.md) | new service, bootstrap, scaffold, `main.go`, migrate to react, application shell, `application.Setup`, config loading, env, dotenv, YAML, logger setup, project layout | `application`, `application/config`, `observability` |
 | [react-services](react-services/SKILL.md) | service, worker, background job, `BaseService`, dynamic configuration, `IDynamicService`, `runtime`, configuration store, start/stop order, shutdown hook, health check, lease, leader, partition ownership, fencing token | `application`, `application/runtime`, `application/lease`, `observability` |
 | [react-rest](react-rest/SKILL.md) | REST, HTTP API, endpoint, controller, route, resource, middleware, guard, auth, interceptor, pipe, validation, exception filter, CORS, request ID, access log | `rest` |
@@ -49,7 +49,9 @@ Use these only when changing react (they bind every change, see
 
 Section 6 of [react-usage](react-usage/SKILL.md) ("Writing a `Register`")
 also binds maintainers: apply it when a package's `Register`, `RegisterOptions`,
-`Options()`, `With…` builders or typed provider helpers change.
+`Options()`, `With…` builders, `Configuration`, `Config()` or typed provider
+helpers change. Its rule "options are wiring, deployment values are
+configuration" decides where a new string, number or duration goes.
 
 A change to a package also updates the consumer skill that lists it in the
 table above, in the same change.

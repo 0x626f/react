@@ -12,6 +12,7 @@ around it.
 | Name | Role |
 | --- | --- |
 | `runtime.Register(options)` | The `gioc` module that provides the `ConfigurationService` as `runtime.ConfigurationServiceToken`. |
+| `runtime.Config()` | The default `*runtime.Configuration`: the call bounds, with a `With` method each. The application provides it under `runtime.ConfigToken` (`runtime.ProvideConfig` or a `config.Provider` projection). |
 | `runtime.IDynamicService` | `Start`, `Stop` and `Update(ctx, config.IConfig) (bool, error)`, implemented by each managed service. |
 | `runtime.IConfigurationStore` | Keeps one `config.IConfig` per `gioc.Token`, in any format: `Load(ctx, key)` and `Save(ctx, key, value)`. The consumer provides it. |
 | `runtime.DynamicServiceStatus` | `Running`, `Stopped`, `Updating`, `Failed`. |
@@ -24,21 +25,42 @@ provides it under `runtime.ConfigurationStoreToken`. The runtime has no built-in
 store; composition fails when it is missing or nil.
 
 ```go
-runtime.Register(runtime.Options().
-	WithServiceStartDuration(10 * time.Second). // optional: zero means no deadline
-	WithServiceStopDuration(10 * time.Second).
-	WithServiceUpdateDuration(5 * time.Second).
-	WithShutdownDuration(15 * time.Second)) // optional: default runtime.DefaultShutdownDuration
+runtime.Register(nil)
+runtime.ProvideConfigurationStore(store)
+runtime.ProvideConfig(runtime.Config()) // or project a loaded one under runtime.ConfigToken
 ```
+
+The options are the module's wiring: `WithToken` names the provided service.
+The call bounds are a `*runtime.Configuration` that the application provides
+under the fixed token `runtime.ConfigToken`. The container resolves it after
+the configuration is loaded, so the values can come from a file or the
+environment:
+
+| Field | YAML / env | Default (`runtime.Config()`) |
+| --- | --- | --- |
+| `StartDuration` | `startDuration` / `RUNTIME_START_DURATION` | none: the parent context's deadline |
+| `StopDuration` | `stopDuration` / `RUNTIME_STOP_DURATION` | none |
+| `UpdateDuration` | `updateDuration` / `RUNTIME_UPDATE_DURATION` | none |
+| `ShutdownDuration` | `shutdownDuration` / `RUNTIME_SHUTDOWN_DURATION` | `runtime.DefaultShutdownDuration` (20s) |
+
+Project it from the application's configuration with
+`config.Provider(runtime.ConfigToken, func(loaded *AppConfig) (any, error) { return &loaded.Runtime, nil })`,
+or build it in code and provide it with
+`runtime.ProvideConfig(runtime.Config().WithStopDuration(10 * time.Second))`.
+The configuration is required: without `runtime.ConfigToken` composition fails
+with `gioc.ErrMissingDependency`, and a nil configuration or a negative
+duration fails it with `runtime.ErrInvalid`.
 
 `runtime.Register(nil)` registers the defaults of `runtime.Options()`: the service is provided as
 `runtime.ConfigurationServiceToken`, the store comes from
-`runtime.ConfigurationStoreToken`, no call has a deadline of its own, and the
-stop at shutdown is bounded by `runtime.DefaultShutdownDuration` (20s). A zero
+`runtime.ConfigurationStoreToken` and the configuration from
+`runtime.ConfigToken`. With `runtime.Config()` no call has a deadline of its
+own, and the stop at shutdown is bounded by `runtime.DefaultShutdownDuration`
+(20s). A zero
 start, stop or update duration leaves the parent context as it is, so
 the caller decides; the runtime maps no errors to codes. The parent context is
 the application's lifetime context for `Register` and `Update`, which includes
-their store `Load` and `Save` calls (bounded by `WithServiceUpdateDuration`), and
+their store `Load` and `Save` calls (bounded by `UpdateDuration`), and
 the caller's context for `Start` and `Stop`. `Register` and `Update` fail in a
 shutdown hook after a signal, because a signal ends the lifetime context before
 any hook runs. `Start` and `Stop` take the context after the key, as the
@@ -51,10 +73,10 @@ first, before the infrastructure close hooks run. It goes on after a service
 fails to stop, so every service gets its `Stop`, and logs the failures. The
 hook runs after the lifetime context has ended, so it stops the services under
 a context detached from that cancellation and bounded by
-`WithShutdownDuration`; each `Stop` is still bounded by
-`WithServiceStopDuration`. Keep the shutdown duration under the pre-shutdown
-part of the application's shutdown timeout: the shutdown timeout minus the
-close timeout (`WithCloseTimeout`), 20s by default.
+`ShutdownDuration`; each `Stop` is still bounded by `StopDuration`. Keep the
+shutdown duration under the pre-shutdown part of the application's shutdown
+timeout: the shutdown timeout minus the close timeout
+(`application.Configuration.CloseTimeout`), 20s by default.
 
 ## Register a service
 

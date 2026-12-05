@@ -3,14 +3,14 @@ package application
 import (
 	"context"
 	"sync/atomic"
-	"time"
+
+	"github.com/0x626f/gioc"
 )
 
-// DefaultShutdownTimeout bounds the shutdown hooks together when
-// WithShutdownTimeout is not set. It stays under the 30 second grace period
-// Kubernetes gives a pod after SIGTERM, so the process can still report the
-// hooks that hang before it is killed.
-const DefaultShutdownTimeout = 25 * time.Second
+// ConfigToken resolves the application's *Configuration. The application
+// provides it, with ProvideConfig or a config.Provider projection of its
+// loaded configuration; Register fails composition without it.
+const ConfigToken gioc.Token = "ApplicationConfiguration"
 
 // ShutDownHook runs when the application shuts down.
 type ShutDownHook = func()

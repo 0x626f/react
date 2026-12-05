@@ -124,7 +124,7 @@ pending and after it settles until it is purged.
   hooks close the database pool. The outbox thus drains in-flight deliveries
   for up to `ShutdownTimeout` and releases the rest unchanged; the consumer
   adds no hook. The runtime bounds the whole stop with its shutdown duration
-  (`runtime.Options().WithShutdownDuration`, `runtime.DefaultShutdownDuration` by
+  (`runtime.Configuration.ShutdownDuration`, `runtime.DefaultShutdownDuration` by
   default): keep `ShutdownTimeout` below it.
 - Retention: settled records are purged after `Retention`, `DefaultRetention`
   (a week) when zero, every `PurgeInterval` (`DefaultPurgeInterval`, one

@@ -44,9 +44,10 @@ func TestRegisterFailsCompositionForInvalidRepositories(t *testing.T) {
 			values := gioc.NewModule("PostgresTestConfig").Global().Provide(
 				ProvideConfig(nil),
 				gioc.ValueProvider[react.ILogger](react.LoggerToken, &recordingLogger{}, true),
+				application.ProvideConfig(application.Config().WithName("test")),
 			)
 			container := gioc.NewContainer()
-			err := container.AddModules(values, application.Register(application.Options().WithName("test")), Register(options))
+			err := container.AddModules(values, application.Register(nil), Register(options))
 			if err == nil {
 				err = container.Run()
 			}
@@ -65,9 +66,10 @@ func TestRegisterDoesNotAliasItsOptions(t *testing.T) {
 	values := gioc.NewModule("PostgresTestConfig").Global().Provide(
 		ProvideConfig(nil),
 		gioc.ValueProvider[react.ILogger](react.LoggerToken, &recordingLogger{}, true),
+		application.ProvideConfig(application.Config().WithName("test")),
 	)
 	container := gioc.NewContainer()
-	if err := container.AddModules(values, application.Register(application.Options().WithName("test")), module); err != nil {
+	if err := container.AddModules(values, application.Register(nil), module); err != nil {
 		t.Fatal(err)
 	}
 	if err := container.Run(); err != nil {

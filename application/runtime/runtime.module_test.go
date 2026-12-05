@@ -21,7 +21,9 @@ func compose(t *testing.T, modules ...*gioc.Module) (*gioc.Container, *gioc.Modu
 // from parent.
 func composeWithin(t *testing.T, parent context.Context, modules ...*gioc.Module) (*gioc.Container, *gioc.Module, error) {
 	t.Helper()
-	app := application.Register(application.Options().WithName("runtime").WithContext(parent))
+	app := gioc.NewModule("FixtureApplicationModule").Global().
+		Import(application.Register(application.Options().WithContext(parent))).
+		Provide(application.ProvideConfig(application.Config().WithName("runtime")))
 	root := gioc.NewModule("Root").Import(append([]*gioc.Module{app}, modules...)...)
 	container := gioc.NewContainer()
 	if err := container.AddModules(root); err != nil {
@@ -34,12 +36,28 @@ func storage(store IConfigurationStore) *gioc.Module {
 	return gioc.NewModule("Storage").Global().Provide(ProvideConfigurationStore(store))
 }
 
+// settings provides config under ConfigToken from a global module, as the
+// application does.
+func settings(config *Configuration) *gioc.Module {
+	return gioc.NewModule("FixtureRuntimeConfigModule").Global().Provide(ProvideConfig(config))
+}
+
+// configured registers the runtime under options with config.
+func configured(config *Configuration, options *RegisterOptions) *gioc.Module {
+	return gioc.NewModule("FixtureRuntimeModule").Global().Import(Register(options), settings(config))
+}
+
+// defaults registers the runtime under options with Config().
+func defaults(options *RegisterOptions) *gioc.Module {
+	return configured(Config(), options)
+}
+
 func TestRegisterProvidesTheConfigurationService(t *testing.T) {
 	store := &mapStore{}
-	container, root, err := compose(t, storage(store), Register(Options().
-		WithServiceStartDuration(time.Second).
-		WithServiceStopDuration(2*time.Second).
-		WithServiceUpdateDuration(3*time.Second)))
+	container, root, err := compose(t, storage(store), configured(Config().
+		WithStartDuration(time.Second).
+		WithStopDuration(2*time.Second).
+		WithUpdateDuration(3*time.Second), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -58,7 +76,7 @@ func TestRegisterProvidesTheConfigurationService(t *testing.T) {
 func TestRegisterUsesTheNamedToken(t *testing.T) {
 	store := &mapStore{}
 	_ = store.Save(t.Context(), "A", &testConfig{Value: 4})
-	container, root, err := compose(t, storage(store), Register(Options().WithToken("Custom")))
+	container, root, err := compose(t, storage(store), defaults(Options().WithToken("Custom")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,23 +91,46 @@ func TestRegisterUsesTheNamedToken(t *testing.T) {
 }
 
 func TestRegisterRequiresAStore(t *testing.T) {
-	if _, _, err := compose(t, Register(nil)); err == nil {
+	if _, _, err := compose(t, defaults(nil)); err == nil {
 		t.Fatal("composition without a store succeeded")
 	}
-	if _, _, err := compose(t, storage((*mapStore)(nil)), Register(nil)); !errors.Is(err, ErrInvalid) {
+	if _, _, err := compose(t, storage((*mapStore)(nil)), defaults(nil)); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("composition with a nil store = %v", err)
 	}
 }
 
 func TestRegisterRejectsNegativeDurations(t *testing.T) {
-	_, _, err := compose(t, storage(&mapStore{}), Register(Options().WithServiceStopDuration(-time.Second)))
-	if !errors.Is(err, ErrInvalid) {
-		t.Fatalf("composition = %v", err)
+	for label, config := range map[string]*Configuration{
+		"start":    Config().WithStartDuration(-time.Second),
+		"stop":     Config().WithStopDuration(-time.Second),
+		"update":   Config().WithUpdateDuration(-time.Second),
+		"shutdown": Config().WithShutdownDuration(-time.Second),
+	} {
+		if _, _, err := compose(t, storage(&mapStore{}), configured(config, nil)); !errors.Is(err, ErrInvalid) {
+			t.Fatalf("negative %s duration: composition = %v, want ErrInvalid", label, err)
+		}
+	}
+}
+
+func TestRegisterRequiresTheConfiguration(t *testing.T) {
+	if _, _, err := compose(t, storage(&mapStore{}), Register(nil)); !errors.Is(err, gioc.ErrMissingDependency) {
+		t.Fatalf("without ConfigToken: composition = %v, want gioc.ErrMissingDependency", err)
+	}
+	if _, _, err := compose(t, storage(&mapStore{}), configured(nil, nil)); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("a nil configuration: composition = %v, want ErrInvalid", err)
+	}
+	container, root, err := compose(t, storage(&mapStore{}), defaults(nil))
+	if err != nil {
+		t.Fatal(err)
+	}
+	service, err := gioc.Get[*ConfigurationService](container, ConfigurationServiceToken, root)
+	if err != nil || service.startDuration != 0 || service.stopDuration != 0 || service.updateDuration != 0 {
+		t.Fatalf("service of Config() = %+v, %v, want no bounds", service, err)
 	}
 }
 
 func TestTwoServicesCanBeRegisteredUnderDifferentTokens(t *testing.T) {
-	container, root, err := compose(t, storage(&mapStore{}), Register(Options().WithToken("Primary")), Register(Options().WithToken("Replica")))
+	container, root, err := compose(t, storage(&mapStore{}), settings(Config()), Register(Options().WithToken("Primary")), Register(Options().WithToken("Replica")))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -102,7 +143,7 @@ func TestTwoServicesCanBeRegisteredUnderDifferentTokens(t *testing.T) {
 
 func TestApplicationShutdownStopsTheServicesUnderALiveBoundedContext(t *testing.T) {
 	parent, interrupt := context.WithCancel(t.Context())
-	container, root, err := composeWithin(t, parent, storage(&mapStore{}), Register(Options().WithShutdownDuration(time.Minute)))
+	container, root, err := composeWithin(t, parent, storage(&mapStore{}), configured(Config().WithShutdownDuration(time.Minute), nil))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,12 +181,5 @@ func TestApplicationShutdownStopsTheServicesUnderALiveBoundedContext(t *testing.
 	}
 	if service.Status("A") != Stopped || service.Status("B") != Stopped {
 		t.Fatalf("statuses = %s %s, want both stopped", service.Status("A"), service.Status("B"))
-	}
-}
-
-func TestRegisterRejectsANegativeShutdownDuration(t *testing.T) {
-	_, _, err := compose(t, storage(&mapStore{}), Register(Options().WithShutdownDuration(-time.Second)))
-	if !errors.Is(err, ErrInvalid) {
-		t.Fatalf("composition = %v", err)
 	}
 }

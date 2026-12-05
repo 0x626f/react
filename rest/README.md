@@ -410,12 +410,14 @@ api := rest.Register(rest.Options().
 	Import(users.Module())
 
 root := gioc.NewModule("ShopModule").
-	Import(application.Register(application.Options().WithName("shop"))).
-	Import(observability.LoggerModule(), configModule, api)
+	Import(application.Register(nil)).
+	Import(observability.Register(), configModule, api)
 ```
 
 `configModule` provides the server's `*rest.Config` with
-`rest.ProvideConfig(config)`. The server also needs the application module
+`rest.ProvideConfig(config)` and the application's `*application.Configuration`
+with `application.ProvideConfig(application.Config().WithName("shop"))`, and
+the logger's with `observability.ProvideConfig(observability.Config())`. The server also needs the application module
 and `react.LoggerToken`. The options carry only what applies to every
 controller: global middlewares, guards and interceptors (and raw fiber
 handlers). Exception filters are never global; each resource or endpoint

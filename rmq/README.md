@@ -79,7 +79,7 @@ endpoint through the runtime service, so at shutdown consumers end intake and
 drain before the connection closes (an ordinary shutdown hook). The
 `*rmq.Service` outlives the application context, which a signal ends before
 any hook runs, so draining handlers still publish and settle; its own shutdown
-hook ends it. The runtime's stop duration (`WithServiceStopDuration`) and
+hook ends it. The runtime's stop duration (`runtime.Configuration.StopDuration`) and
 `DrainTimeout` bound the drain; without either it waits for the handlers. A
 consumer source drains up to the longest `DrainTimeout` of its members, and
 until the handlers settle when any member's is zero. When shutdown hooks are
