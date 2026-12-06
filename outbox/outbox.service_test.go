@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/signal"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"syscall"
@@ -38,6 +39,9 @@ func TestOutboxService(t *testing.T) {
 	}{
 		{"a delivered record completes and unlisted destinations wait", testDelivery},
 		{"a terminal error fails the record with its message", testTerminalFailure},
+		{"RetryAfter counts the attempt and waits the longer of the backoff and its delay", testRetryAfter},
+		{"Defer releases without counting an attempt, whatever the budget", testDefer},
+		{"Defer without a positive delay is a failed attempt", testDeferNeedsADelay},
 		{"retries back off exponentially up to the cap", testBackoff},
 		{"the budget fails a record at its last attempt", testBudget},
 		{"a delivery timeout counts as a failed attempt", testDeliveryTimeout},
@@ -824,5 +828,81 @@ func testOwners(t *testing.T) {
 	unique := slices.Compact(slices.Sorted(slices.Values(owners)))
 	if len(owners) < 6 || len(unique) != len(owners) {
 		t.Fatalf("%d owners with %d distinct values, want every claim to have its own", len(owners), len(unique))
+	}
+}
+
+func testRetryAfter(t *testing.T) {
+	parts := newFixtureParts("d")
+	parts.settings.Retry = Retry{Delay: react.Duration(2 * time.Second), Budget: 2}
+	delays := []time.Duration{20 * time.Second, time.Second}
+	var calls atomic.Int32
+	parts.sink.set(func(context.Context, Record) error {
+		call := int(calls.Add(1))
+		return RetryAfter(errTarget, delays[min(call-1, len(delays)-1)])
+	})
+	built := newFixture(t, parts)
+	defer built.close()
+	built.mustAppend(record("a", "d"))
+	built.pass(time.Second)
+	stored := built.store.snapshot("a")
+	if stored.state != statePending || stored.Attributes.Attempts() != 1 {
+		t.Fatalf("stored %q attempts %d, want pending with 1 counted attempt", stored.state, stored.Attributes.Attempts())
+	}
+	built.pass(10 * time.Second)
+	if built.sink.deliveries() != 1 {
+		t.Fatalf("%d deliveries before the Retry-After passed, want 1", built.sink.deliveries())
+	}
+	built.pass(15 * time.Second)
+	// The second attempt asks for 1s, below the 2s backoff, and spends the budget of 2.
+	if stored = built.store.snapshot("a"); stored.state != stateFailed || built.sink.deliveries() != 2 {
+		t.Fatalf("state %q after %d deliveries, want failed after 2", stored.state, built.sink.deliveries())
+	}
+	times := built.sink.times()
+	if gap := times[1].Sub(times[0]); gap < 20*time.Second || gap > 21*time.Second {
+		t.Fatalf("retry gap %s, want the 20s Retry-After", gap)
+	}
+}
+
+func testDefer(t *testing.T) {
+	parts := newFixtureParts("d")
+	parts.settings.Retry.Budget = 1
+	var open atomic.Bool
+	parts.sink.set(func(context.Context, Record) error {
+		if !open.Load() {
+			return Defer(5 * time.Second)
+		}
+		return nil
+	})
+	built := newFixture(t, parts)
+	defer built.close()
+	built.mustAppend(record("a", "d"))
+	built.pass(time.Minute)
+	stored := built.store.snapshot("a")
+	if stored.state != statePending || stored.Attributes.Attempts() != 0 {
+		t.Fatalf("stored %q attempts %d, want pending with no attempt counted", stored.state, stored.Attributes.Attempts())
+	}
+	if built.sink.deliveries() < 5 || built.sink.deliveries() > 13 {
+		t.Fatalf("%d deliveries in a minute at a 5s deferral", built.sink.deliveries())
+	}
+	open.Store(true)
+	built.pass(10 * time.Second)
+	if got := built.state("a"); got != stateCompleted {
+		t.Fatalf("state %q after the transport opened, want completed", got)
+	}
+}
+
+func testDeferNeedsADelay(t *testing.T) {
+	for _, delay := range []time.Duration{0, -time.Second} {
+		parts := newFixtureParts("d")
+		parts.settings.Retry = Retry{Delay: react.Duration(time.Second), Budget: 2}
+		parts.sink.set(func(context.Context, Record) error { return Defer(delay) })
+		built := newFixture(t, parts)
+		built.mustAppend(record("a", "d"))
+		built.pass(time.Minute)
+		stored := built.store.snapshot("a")
+		if stored.state != stateFailed || built.sink.deliveries() != 2 || !strings.Contains(stored.failure, ErrInvalid.Error()) {
+			t.Fatalf("delay %s: state %q after %d deliveries (%q), want failed after the budget of 2 with ErrInvalid", delay, stored.state, built.sink.deliveries(), stored.failure)
+		}
+		built.close()
 	}
 }

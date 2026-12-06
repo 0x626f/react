@@ -86,8 +86,11 @@ func (sink *Sink) Deliver(ctx context.Context, record outbox.Record) error {
 
 - `Deliver` returns nil **only once the target durably accepted** the record
   (a producer that uses `reactrmq.PublishConfirmed`), a `*outbox.TerminalError`
-  when it never will, any other error to retry; it returns promptly on
-  `ctx` cancellation.
+  when it never will, any other error to retry (`outbox.RetryAfter(err, delay)`
+  counts the attempt and waits at least `delay`, for a receiver's Retry-After;
+  `outbox.Defer(delay)` with a positive `delay` releases without counting an
+  attempt, for a transport that is off); it returns promptly on `ctx`
+  cancellation.
 - `Dependencies()` lists the runtime keys of the services the sink delivers
   through, and the sink **injects** them. One sink per application; route by
   `record.Destination` when there are several targets.

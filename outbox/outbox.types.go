@@ -31,6 +31,54 @@ func (err *TerminalError) Unwrap() error {
 	return err.Err
 }
 
+// RetryAfterError is returned by an ISink when the delivery failed and the
+// target named when to try again, for example a Retry-After header. It counts
+// as a failed attempt like any other error; the record is released after the
+// longer of the backoff and Delay.
+type RetryAfterError struct {
+	Err   error
+	Delay time.Duration
+}
+
+// RetryAfter wraps err, which may be nil, as a failed attempt that is retried
+// no sooner than delay from now.
+func RetryAfter(err error, delay time.Duration) error {
+	return &RetryAfterError{Err: err, Delay: delay}
+}
+
+// Error returns the message of the wrapped error.
+func (err *RetryAfterError) Error() string {
+	if err == nil || err.Err == nil {
+		return "outbox: delivery failed, retry later"
+	}
+	return err.Err.Error()
+}
+
+// Unwrap returns the wrapped error.
+func (err *RetryAfterError) Unwrap() error {
+	if err == nil {
+		return nil
+	}
+	return err.Err
+}
+
+// DeferredError is returned by an ISink that made no attempt: the record is
+// released after Delay with its attempts unchanged, so the budget is not
+// spent. It is for a transport that is switched off or not ready. Delay must
+// be positive: a zero delay would be claimed and released again at once,
+// forever and for free, so the service treats it as a failed attempt that
+// wraps ErrInvalid.
+type DeferredError struct {
+	Delay time.Duration
+}
+
+// Defer returns the error that releases the record after delay, which must be
+// positive, without counting an attempt.
+func Defer(delay time.Duration) error { return &DeferredError{Delay: delay} }
+
+// Error describes the deferral.
+func (err *DeferredError) Error() string { return "outbox: delivery deferred" }
+
 // MessageId is the internal identity of a message: the outbox record key, the
 // message identity the sink sends, and the receiver's inbox key.
 type MessageId string
@@ -137,8 +185,9 @@ type ISink interface {
 	// each start.
 	Destinations(ctx context.Context) ([]string, error)
 	// Deliver returns nil once the target durably accepted the record, a
-	// *TerminalError if it never will, and any other error to retry. It
-	// returns promptly when ctx is cancelled.
+	// *TerminalError if it never will, Defer(delay) if it made no attempt,
+	// RetryAfter(err, delay) to retry no sooner than delay, and any other error
+	// to retry by the backoff. It returns promptly when ctx is cancelled.
 	Deliver(ctx context.Context, record Record) error
 }
 

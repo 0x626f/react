@@ -97,6 +97,19 @@ func (service *Service[Tx]) deliver(run *outboxRun, record Record, claimedAt tim
 			})
 			return
 		}
+		if deferred, ok := errors.AsType[*DeferredError](err); ok && deferred.Delay > 0 {
+			// No attempt was made: the attempts and the budget stay as they were.
+			delay := deferred.Delay
+			service.settle(run, record, lease.deadline, func(ctx context.Context) error {
+				return service.store.Release(ctx, record.MessageId, record.Owner, delay, record.Attributes)
+			})
+			return
+		}
+		if deferred, ok := errors.AsType[*DeferredError](err); ok && deferred.Delay <= 0 {
+			// A deferral without a delay would be claimed and released in a loop
+			// that spends neither attempts nor time, so it is a failed attempt.
+			err = fmt.Errorf("%w: Defer needs a positive delay, got %s", ErrInvalid, deferred.Delay)
+		}
 		service.retryOrFail(run, record, lease, attributes, attempts, settings.Retry.tracksAttempts(), err)
 	}
 }
@@ -116,6 +129,9 @@ func (service *Service[Tx]) retryOrFail(run *outboxRun, record Record, lease *de
 		return
 	}
 	delay := run.settings.Retry.backoff(attempts)
+	if later, ok := errors.AsType[*RetryAfterError](cause); ok {
+		delay = max(delay, later.Delay)
+	}
 	service.settle(run, record, lease.deadline, func(ctx context.Context) error {
 		return service.store.Release(ctx, record.MessageId, record.Owner, delay, attributes)
 	})

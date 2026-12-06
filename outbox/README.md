@@ -99,7 +99,11 @@ pending and after it settles until it is purged.
   claimed record never waits for a worker. A worker measures the lease on its
   own monotonic clock (`LeaseDuration − LeaseMargin`) and neither delivers nor
   settles past it.
-- Settlement: `nil` completes; a `*TerminalError` fails; a stop releases the
+- Settlement: `nil` completes; a `*TerminalError` fails; `Defer(delay)` releases
+  after a positive `delay` without counting an attempt (a transport that is off or
+  not ready; a zero delay would loop, so it counts as a failed attempt wrapping
+  `ErrInvalid`); `RetryAfter(err, delay)` counts the attempt and releases after the
+  longer of the backoff and `delay` (a receiver's Retry-After); a stop releases the
   record unchanged and is not a failed attempt; any other error, including
   `DeliveryTimeout`, counts an attempt and releases with the backoff
   `Retry.Delay × 2^(n−1)` capped at `Retry.MaxDelay`, or fails at
