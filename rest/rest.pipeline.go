@@ -203,13 +203,39 @@ func (err *PanicError) Unwrap() error { return ErrPanic }
 
 // catch is the answer to err: the first filter's non-nil response, else the
 // default one. The default answer logs an error it answers with a 5xx, unless
-// it is an *Exception without a cause, which has nothing more to tell.
+// it is an *Exception without a cause, which has nothing more to tell. A
+// DefaultAnswer, when set, renders it instead, after that logging.
 func (server *Server) catch(ctx context.Context, request IRequest, filters []IExceptionFilter, err error) IResponse {
 	for _, filter := range filters {
 		if response := server.filter(ctx, request, filter, err); !react.IsNil(response) {
 			return response
 		}
 	}
+	builtin := server.builtin(ctx, request, err)
+	if server.answer != nil {
+		if response := server.render(ctx, request, err); !react.IsNil(response) {
+			return response
+		}
+	}
+	return builtin
+}
+
+// render is the DefaultAnswer's response; a panic in it is logged with its
+// stack and answers nil, leaving the built-in answer.
+func (server *Server) render(ctx context.Context, request IRequest, err error) (response IResponse) {
+	defer func() {
+		if recovered := recover(); recovered != nil {
+			panicked := newPanicError(recovered)
+			server.logger.Error("REST default answer panicked on %s %s%s: %v\n%s", request.Method(), request.Route(), requestIdSuffix(request.RequestId()), recovered, panicked.Stack)
+			response = nil
+		}
+	}()
+	return server.answer(ctx, request, err)
+}
+
+// builtin is the answer the server gives when no filter and no DefaultAnswer
+// does, and it logs the failures.
+func (server *Server) builtin(ctx context.Context, request IRequest, err error) IResponse {
 	// A nil *Exception has no answer to give: it is an unknown error.
 	if exception, ok := errors.AsType[*Exception](err); ok && exception != nil {
 		if exception.Status() >= http.StatusInternalServerError && exception.Unwrap() != nil {

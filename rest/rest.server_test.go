@@ -334,15 +334,16 @@ func TestServeFailureIsLoggedAndReportedByProbe(t *testing.T) {
 	}
 	defer listener.Close()
 	failure := errors.New("accept failed")
-	server := &Server{
+	current := &instance{
 		app:      fiber.New(),
 		listener: &failingListener{Listener: listener, err: failure},
 		logger:   logger,
 		ctx:      t.Context(),
 		served:   make(chan struct{}),
 	}
+	server := &Server{current: current}
 
-	server.serve()
+	current.serve()
 
 	if logged := logger.logged(); len(logged) != 1 || !strings.Contains(logged[0], "stopped serving: accept failed") {
 		t.Fatalf("logged %q, want the serve failure", logged)

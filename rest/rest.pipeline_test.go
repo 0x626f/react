@@ -316,7 +316,7 @@ func BenchmarkPipelineServesARequest(b *testing.B) {
 				WithGuards(GuardFunc(func(context.Context, IRequest) (bool, error) { return true, nil })).
 				WithEndpoint(Get(func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil })),
 		}}))))
-	handler := harness.server.app.Handler()
+	handler := harness.server.running().app.Handler()
 	native := &fasthttp.RequestCtx{}
 	native.Request.SetRequestURI("/ping")
 	b.ReportAllocs()

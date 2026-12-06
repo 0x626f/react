@@ -100,6 +100,8 @@ type plan struct {
 	middlewares  []gioc.Token
 	guards       []gioc.Token
 	interceptors []gioc.Token
+	answer       DefaultAnswer
+	deferred     bool
 }
 
 // tokens are every provider token of the plan, which the server injects.
@@ -181,6 +183,8 @@ func Register(options *RegisterOptions) *gioc.Module {
 		interceptors: collect(collector, "interceptor", options.interceptors),
 		middlewares:  collect(collector, "middleware", options.middlewares),
 		guards:       collect(collector, "guard", options.guards),
+		answer:       options.answer,
+		deferred:     options.deferred,
 	}
 	if prefix := options.prefix; prefix != "" {
 		if compiled, err := compilePattern(prefix); err != nil || prefix == "/" || compiled.fiber != prefix {

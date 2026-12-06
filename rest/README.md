@@ -654,7 +654,21 @@ module runs:
    also logged, when requests outlived the abort wait. Go cannot stop a
    handler that ignores its context.
 
-The server stops once: a later `Drain`, `Shutdown` or `Close`, the module's
+### Deferred start and restarts
+
+By default the server listens when the container builds it and stops once.
+`Options().WithDeferredStart()` builds it without listening: `Server.Start()`
+binds a new listener and serves the same routes, `Server.Shutdown(ctx)`
+drains and closes it, and it can start again, as often as the
+owner needs, for a service that a management layer starts and stops after its
+dependencies. `Address()` is nil and `Probe` reports `ErrServer` while it does
+not serve; `Start` returns `ErrServer` when it already serves, when the start
+is not deferred, or when the address cannot be bound (nothing is left open).
+Each serving counts its own requests, so a request that outlived an earlier
+serving's abort wait cannot disturb the next. The application's drain and
+close hooks stop a server that serves, and do nothing for one that does not.
+
+The server that starts with the module stops once: a later `Drain`, `Shutdown` or `Close`, the module's
 hooks included, returns the first stop's result, so draining earlier from a
 pre-shutdown hook of your own (`rest.ResolveServer(values).Drain()`) is safe.
 Within the pre-shutdown group the lifecycle runs hooks in reverse
@@ -670,12 +684,20 @@ ends.
 
 ## Errors
 
+`RegisterOptions.WithDefaultAnswer(func(ctx, request, err) IResponse)` replaces
+the answer the server gives when no exception filter did. It applies to every
+error a request ends with, including the ones no route or filter sees: a
+request no route matched (404, 405), a body over the limit (413) and a panic.
+Exception filters stay per resource and endpoint, and answer first; the server
+logs a failure before it asks the default answer, which keeps the built-in
+answer when it returns nil or panics (logged).
+
 | Error | When |
 | --- | --- |
 | `ErrRegistration` | an empty, duplicate or reserved token (the module's own and `ServerInjections`), a nil or zero provider, constructor or handler, a handler with an invalid config, an empty injection, a constructor returning nil, an invalid prefix or middleware route |
 | `ErrRoute` | no resources, a nil or repeated resource, a malformed path or constraint arguments (see Paths), no or a nil endpoint, an unknown or a repeated method, a nil handler, a nil middleware, guard, interceptor or filter, two resources for one method whose paths are equal but for parameter names, constraints, `?` or letter case (constraints are not compared) |
 | `ErrConfig` | a nil or invalid `*Config` (a `*react.FieldError`) |
-| `ErrServer` | the address cannot be bound; `Probe` once the server stops |
+| `ErrServer` | the address cannot be bound; `Start` of a server that serves, or that does not defer its start; `Probe` once the server stops or before a deferred start |
 | `ErrAbandoned` | requests kept running after a stop ended their context and `abortTimeout` ran out |
 | `ErrPanic` | wrapped by the `*PanicError` (value and stack) of a recovered panic: from the pipeline, a handler, a filter or the response's encoding |
 

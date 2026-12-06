@@ -147,6 +147,11 @@ var normalize = rest.PipeFunc[CreateOrder](func(_ context.Context, input CreateO
 
 - Filters are listed by resources and endpoints (`WithFilters`); the
   endpoint's run first. There are no global filters.
+- The answer for what no filter handled (a 404 or 405 no route matched, a 413,
+  a panic, an unmapped error) is replaceable once for the module with
+  `WithDefaultAnswer(func(ctx, request, err) rest.IResponse)`, which keeps the
+  server's logging; use it to keep an existing error shape, not to map domain
+  errors (that is a filter's job).
 
 ## 5. Middlewares, guards, interceptors
 
@@ -203,6 +208,9 @@ api := rest.Register(rest.Options().
   `rest.Controller(...)` providers and the root gives them all to one
   `WithControllers`. A second `rest.Register` fails as a duplicate
   `RestModule`.
+- A server that a management layer starts and stops after its dependencies uses
+  `WithDeferredStart()`: it is built without listening, and `Start()`/`Shutdown(ctx)`
+  bind and release the listener, repeatedly.
 - `Import` the modules the controllers' and global enhancers' constructors
   resolve from. Their tokens are private to the REST module and must not be
   one it provides.

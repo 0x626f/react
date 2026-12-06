@@ -50,15 +50,48 @@ type Route struct {
 	Path   string
 }
 
-// Server is the HTTP server of the module (ServerToken). It is built and
-// listening once the container has constructed it, and it implements
-// react.IHealthChecker. It stops once, by Drain (which the module calls
-// before the application closes its resources), Shutdown or Close.
+// Server is the HTTP server of the module (ServerToken). By default it is
+// built and listening once the container has constructed it, and it stops
+// once, by Drain (which the module calls before the application closes its
+// resources), Shutdown or Close. With Options().WithDeferredStart() it is
+// built but not listening: Start begins serving and Shutdown ends it, as often
+// as needed, each start serving the same routes on a new listener. It
+// implements react.IHealthChecker.
 type Server struct {
+	logger react.ILogger
+	config *Config
+	routes []Route
+
+	// table and handlers are what each start mounts on a new fiber app.
+	table    *fiberext.Controller
+	handlers []*Handler
+	// answer renders what no filter answered, when set.
+	answer DefaultAnswer
+	// applicationCtx is the application's context, which the requests' own
+	// contexts outlive.
+	applicationCtx context.Context
+
+	shutdownTimeout time.Duration
+	abortTimeout    time.Duration
+	requestTimeout  time.Duration
+	deferred        bool
+
+	// mu guards current, the serving instance: the one started with the
+	// module, or by Start while it serves; after a stop it is the stopped one
+	// unless the start is deferred, when it is nil.
+	mu      sync.Mutex
+	current *instance
+}
+
+// instance is one serving of a Server: a fiber app on a listener, the
+// requests running on it and its one stop. A deferred Server has one per
+// Start; requests of an earlier instance that outlived its abort wait count
+// against their own instance.
+type instance struct {
+	server   *Server
 	app      *fiber.App
 	listener net.Listener
 	logger   react.ILogger
-	routes   []Route
 
 	// ctx is the context of every request; abort ends it when a stop gives
 	// up on the drain.
@@ -74,7 +107,6 @@ type Server struct {
 
 	shutdownTimeout time.Duration
 	abortTimeout    time.Duration
-	requestTimeout  time.Duration
 
 	// handlers counts the running requests, streams those of them whose
 	// streamed body fasthttp still writes; stopping refuses new ones.
@@ -87,9 +119,30 @@ type Server struct {
 
 var _ react.IHealthChecker = (*Server)(nil)
 
+// DefaultAnswer renders the answer no exception filter gave, for an error a
+// request ended with: an *Exception, a request no route matched (404, 405),
+// a body over the limit (413), a panic (*PanicError), a context that ended or
+// any other error. The server has logged the failure when it was one before
+// the answer is asked for. A nil response keeps the built-in answer. Set it
+// with RegisterOptions.WithDefaultAnswer.
+type DefaultAnswer func(ctx context.Context, request IRequest, err error) IResponse
+
+// running is the current instance: the serving one, or, unless the start is
+// deferred, the stopped one; nil when a deferred server does not serve.
+func (server *Server) running() *instance {
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	return server.current
+}
+
 // Address is the address the server listens on; with Config.Port 0 it holds
-// the port the system chose.
-func (server *Server) Address() net.Addr { return server.listener.Addr() }
+// the port the system chose. It is nil while a deferred server does not serve.
+func (server *Server) Address() net.Addr {
+	if current := server.running(); current != nil {
+		return current.listener.Addr()
+	}
+	return nil
+}
 
 // Routes are the routes the server serves, sorted by path, then method,
 // with the HEAD route fiber adds for each GET route that has no HEAD
@@ -97,27 +150,102 @@ func (server *Server) Address() net.Addr { return server.listener.Addr() }
 func (server *Server) Routes() []Route { return slices.Clone(server.routes) }
 
 // Probe is nil while the server serves, and an ErrServer error once it
-// stops, or stopped by a failure.
+// stops, by a failure or before a deferred start.
 func (server *Server) Probe(context.Context) error {
-	if server.stopping.Load() {
+	current := server.running()
+	if current == nil {
+		return fmt.Errorf("%w: server is not serving", ErrServer)
+	}
+	return current.probe()
+}
+
+func (current *instance) probe() error {
+	if current.stopping.Load() {
 		return fmt.Errorf("%w: server is shutting down", ErrServer)
 	}
 	select {
-	case <-server.served:
-		return fmt.Errorf("%w: %w", ErrServer, cmp.Or(server.serveErr, errors.New("server shut down")))
+	case <-current.served:
+		return fmt.Errorf("%w: %w", ErrServer, cmp.Or(current.serveErr, errors.New("server shut down")))
 	default:
 		return nil
 	}
 }
 
-// serve runs the server on its listener until Shutdown; a failure before
+// Start begins serving on a new listener. It is for a server built with
+// WithDeferredStart, and returns ErrServer when the server already serves,
+// when the start is not deferred, or when the address cannot be bound, in
+// which case nothing is open. Stop it with Shutdown, and start it again.
+func (server *Server) Start() error {
+	if !server.deferred {
+		return fmt.Errorf("%w: the server starts with the module; use WithDeferredStart to start it yourself", ErrServer)
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.current != nil {
+		return fmt.Errorf("%w: the server already serves", ErrServer)
+	}
+	current, err := server.start()
+	if err != nil {
+		return err
+	}
+	server.current = current
+	return nil
+}
+
+// start builds the fiber app, binds the listener and serves.
+func (server *Server) start() (*instance, error) {
+	current := &instance{
+		server:          server,
+		logger:          server.logger,
+		served:          make(chan struct{}),
+		shutdownTimeout: server.shutdownTimeout,
+		abortTimeout:    server.abortTimeout,
+	}
+	// Requests must outlive the application context, which ends before the
+	// shutdown hooks drain them; the instance ends their context itself.
+	current.ctx, current.abort = context.WithCancel(context.WithoutCancel(server.applicationCtx))
+	current.app = fiber.New(server.config.fiber(current.handleError).Config)
+	// fiber keeps a ConnState callback set before it serves.
+	current.app.Server().ConnState = current.connState
+	current.app.Use(current.enter)
+	for _, handler := range server.handlers {
+		current.app.Use(handler.mount(current))
+	}
+	group := current.app.Group(server.table.Path)
+	for _, resource := range server.table.Resources {
+		group.Add([]string{resource.Method}, resource.Path, resource.Handler)
+	}
+	var err error
+	if current.listener, err = server.config.listen(); err != nil {
+		current.abort()
+		return nil, fmt.Errorf("%w: listen on %s: %w", ErrServer, server.config.Address(), err)
+	}
+	go current.serve()
+	return current, nil
+}
+
+// ended clears current after a stop of a deferred server, so that it can start
+// again; a server that starts with the module keeps its stopped instance,
+// whose outcome later stops return.
+func (server *Server) ended(stopped *instance) {
+	if !server.deferred {
+		return
+	}
+	server.mu.Lock()
+	defer server.mu.Unlock()
+	if server.current == stopped {
+		server.current = nil
+	}
+}
+
+// serve runs the instance on its listener until Shutdown; a failure before
 // Shutdown is logged and kept for Probe.
-func (server *Server) serve() {
-	defer close(server.served)
-	err := server.app.Listener(server.listener, fiber.ListenConfig{DisableStartupMessage: true})
-	if err != nil && server.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
-		server.serveErr = err
-		server.logger.Error("REST server stopped serving: %s", err)
+func (current *instance) serve() {
+	defer close(current.served)
+	err := current.app.Listener(current.listener, fiber.ListenConfig{DisableStartupMessage: true})
+	if err != nil && current.ctx.Err() == nil && !errors.Is(err, net.ErrClosed) {
+		current.serveErr = err
+		current.logger.Error("REST server stopped serving: %s", err)
 	}
 }
 
@@ -131,7 +259,7 @@ func (server *Server) serve() {
 // route, a body over the limit) itself, while the request still counts. A
 // panic in a handler, the pipeline or the response's writing answers a 500
 // (a *PanicError) instead of ending the process.
-func (server *Server) enter(native fiberext.Context) (err error) {
+func (server *instance) enter(native fiberext.Context) (err error) {
 	server.handlers.enter()
 	defer server.leave(native)
 	if server.stopping.Load() {
@@ -174,7 +302,7 @@ func restart(native fiberext.Context) {
 
 // recordAccess writes the AccessLog records of an answer enter gave before
 // the handlers, timed from the request's start.
-func (server *Server) recordAccess(native fiberext.Context) {
+func (server *instance) recordAccess(native fiberext.Context) {
 	for _, record := range server.accessLogs {
 		record(native, native.RequestCtx().Time())
 	}
@@ -183,16 +311,17 @@ func (server *Server) recordAccess(native fiberext.Context) {
 // handleError is fiber's error handler: a request no route matched, a body
 // over the limit or a failed write. It gets the default answer: no
 // controller, so no filter, applies.
-func (server *Server) handleError(native fiberext.Context, err error) error {
+func (server *instance) handleError(native fiberext.Context, err error) error {
 	if fiberError, ok := errors.AsType[*fiber.Error](err); ok {
 		err = NewException(fiberError.Code, fiberError.Message).WithCause(err)
 	}
-	return write(native, server.catch(native.Context(), &nativeRequest{native: native, route: routeOf(native)}, nil, err))
+	return write(native, server.server.catch(native.Context(), &nativeRequest{native: native, route: routeOf(native)}, nil, err))
 }
 
-// newServer builds, mounts and starts the server of plan from the resolved
-// injections. Every failure is returned before the server listens, except a
-// bind failure, which closes nothing because nothing is open yet.
+// newServer builds the server of plan from the resolved injections and, unless
+// the start is deferred, mounts and starts it. Every failure is returned
+// before the server listens, except a bind failure, which closes nothing
+// because nothing is open yet.
 func newServer(plan *plan, values gioc.Injections) (*Server, error) {
 	config, err := gioc.Resolve[*Config](ConfigToken, values)
 	if err != nil {
@@ -204,43 +333,29 @@ func newServer(plan *plan, values gioc.Injections) (*Server, error) {
 	lifecycle := gioc.MustResolve[react.ILifecycle](react.ApplicationLifecycleToken, values)
 	server := &Server{
 		logger:          gioc.MustResolve[react.ILogger](react.LoggerToken, values),
-		served:          make(chan struct{}),
+		config:          config,
+		handlers:        plan.handlers,
+		answer:          plan.answer,
+		applicationCtx:  application.ResolveContext(values),
 		shutdownTimeout: config.Shutdown(),
 		abortTimeout:    config.Abort(),
 		requestTimeout:  config.RequestTimeout.Value(),
+		deferred:        plan.deferred,
 	}
-	// Requests must outlive the application context, which ends before the
-	// shutdown hooks drain them; the server ends their context itself.
-	server.ctx, server.abort = context.WithCancel(context.WithoutCancel(application.ResolveContext(values)))
-
-	table, err := server.compile(plan, values)
-	if err != nil {
-		server.abort()
+	if server.table, err = server.compile(plan, values); err != nil {
 		return nil, err
 	}
-	server.app = fiber.New(config.fiber(server.handleError).Config)
-	// fiber keeps a ConnState callback set before it serves.
-	server.app.Server().ConnState = server.connState
-	server.app.Use(server.enter)
-	for _, handler := range plan.handlers {
-		server.app.Use(handler.mount(server))
+	if !server.deferred {
+		if server.current, err = server.start(); err != nil {
+			return nil, err
+		}
 	}
-	group := server.app.Group(table.Path)
-	for _, resource := range table.Resources {
-		group.Add([]string{resource.Method}, resource.Path, resource.Handler)
-	}
-
-	if server.listener, err = config.listen(); err != nil {
-		server.abort()
-		return nil, fmt.Errorf("%w: listen on %s: %w", ErrServer, config.Address(), err)
-	}
-	go server.serve()
 	// The drain runs before the application closes the resources requests
 	// use; the close is the backstop, so that the server never outlives
 	// them.
 	lifecycle.AddPreShutdownHook(server.drainWithApplication)
 	lifecycle.AddHook(server.closeWithApplication)
-	server.endWithApplication(application.ResolveContext(values), lifecycle)
+	server.endWithApplication(server.applicationCtx, lifecycle)
 	return server, nil
 }
 
@@ -248,7 +363,7 @@ func newServer(plan *plan, values gioc.Injections) (*Server, error) {
 // resources, and logs a failure to drain. After an earlier stop (Drain,
 // Shutdown or Close) it does nothing more: that stop reported its outcome.
 func (server *Server) drainWithApplication() {
-	if server.stopping.Load() {
+	if current := server.running(); current == nil || current.stopping.Load() {
 		return
 	}
 	if err := server.Drain(); err != nil {
@@ -261,7 +376,11 @@ func (server *Server) drainWithApplication() {
 // such as the drain, it only waits for it, as that stop reported its own
 // outcome.
 func (server *Server) closeWithApplication() {
-	stopped := server.stopping.Load()
+	current := server.running()
+	if current == nil {
+		return
+	}
+	stopped := current.stopping.Load()
 	if err := server.Close(); err != nil && !stopped {
 		server.logger.Error("REST server did not close cleanly: %s", err)
 	}

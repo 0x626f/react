@@ -11,6 +11,8 @@ type RegisterOptions struct {
 	guards       []*Provider[IGuard]
 	interceptors []*Provider[IInterceptor]
 	handlers     []*Handler
+	answer       DefaultAnswer
+	deferred     bool
 }
 
 // Options returns empty RegisterOptions. Defaults: no prefix, so resources
@@ -68,5 +70,25 @@ func (options *RegisterOptions) WithInterceptors(providers ...*Provider[IInterce
 // built by the container.
 func (options *RegisterOptions) WithHandlers(handlers ...*Handler) *RegisterOptions {
 	options.handlers = append(options.handlers, handlers...)
+	return options
+}
+
+// WithDeferredStart builds the server without listening: Server.Start begins
+// serving and Server.Shutdown ends it, again and again, each start on a new
+// listener with the same routes. The application's shutdown still drains and
+// closes a server that serves. Without it the server listens once the
+// container has built it and stops once.
+func (options *RegisterOptions) WithDeferredStart() *RegisterOptions {
+	options.deferred = true
+	return options
+}
+
+// WithDefaultAnswer replaces the answer the server gives when no exception
+// filter did, for every error a request ends with, including those of a
+// request no route matched (404, 405) or a body over the limit (413), which
+// no filter sees. The server logs a failure before it asks the answer. A
+// DefaultAnswer that returns nil, or panics, leaves the built-in answer.
+func (options *RegisterOptions) WithDefaultAnswer(answer DefaultAnswer) *RegisterOptions {
+	options.answer = answer
 	return options
 }

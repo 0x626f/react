@@ -55,7 +55,7 @@ func TestDrainWaitsForPendingRequestsAndRefusesNewOnes(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- harness.server.Drain() }()
-	eventually(t, harness.server.stopping.Load)
+	eventually(t, harness.server.running().stopping.Load)
 	request, _ := http.NewRequestWithContext(t.Context(), http.MethodGet, "http://"+harness.server.Address().String()+"/other", nil)
 	if response, err := (&http.Client{Transport: &http.Transport{DisableKeepAlives: true}}).Do(request); err == nil {
 		response.Body.Close()
@@ -84,7 +84,7 @@ func TestStoppingServerAnswers503OnOpenConnections(t *testing.T) {
 	harness := mustCompose(t, Options().WithControllers(
 		static("Ping", MethodGet, NewResource("/ping"), func(context.Context, IRequest) (IResponse, error) { return OK("pong"), nil }),
 	))
-	harness.server.stopping.Store(true)
+	harness.server.running().stopping.Store(true)
 
 	reply := harness.call(t, http.MethodGet, "/ping", "")
 	reply.expect(t, http.StatusServiceUnavailable, `{"statusCode":503,"message":"Server is shutting down"}`)
@@ -101,7 +101,7 @@ func TestApplicationShutdownDrainsTheServerBeforeClosingIt(t *testing.T) {
 
 	shutdown := make(chan error, 1)
 	go func() { shutdown <- harness.lifecycle.Shutdown() }()
-	eventually(t, harness.server.stopping.Load)
+	eventually(t, harness.server.running().stopping.Load)
 	close(release)
 
 	(<-slow).expect(t, http.StatusOK, "done")
@@ -204,7 +204,7 @@ func TestDrainWaitsForRequestsStillInAGlobalHandler(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- harness.server.Drain() }()
-	eventually(t, harness.server.stopping.Load)
+	eventually(t, harness.server.running().stopping.Load)
 	close(release)
 	(<-pending).expect(t, http.StatusOK, "pong")
 	if err := <-stopped; err != nil {
@@ -232,9 +232,9 @@ func TestHandlerErrorsAreAnsweredWhileTheRequestStillCounts(t *testing.T) {
 	pending := harness.callAsync(t, "/anything")
 	<-started
 
-	harness.server.handlers.mu.Lock()
-	running := harness.server.handlers.running
-	harness.server.handlers.mu.Unlock()
+	harness.server.running().handlers.mu.Lock()
+	running := harness.server.running().handlers.running
+	harness.server.running().handlers.mu.Unlock()
 	close(release)
 	if running != 1 {
 		t.Fatalf("running requests while the error is answered = %d, want 1", running)
@@ -262,7 +262,7 @@ func TestRequestTimeoutDuringADrainAnswersTimedOut(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- harness.server.Drain() }()
-	eventually(t, harness.server.stopping.Load)
+	eventually(t, harness.server.running().stopping.Load)
 	close(proceed)
 	(<-pending).expect(t, http.StatusServiceUnavailable, `{"statusCode":503,"message":"Request timed out"}`)
 	if err := <-stopped; err != nil {
@@ -348,9 +348,9 @@ func streaming(started, release chan struct{}) *Provider[IController] {
 
 // running is how many requests the server counts.
 func (harness *harness) running() int {
-	harness.server.handlers.mu.Lock()
-	defer harness.server.handlers.mu.Unlock()
-	return harness.server.handlers.running
+	harness.server.running().handlers.mu.Lock()
+	defer harness.server.running().handlers.mu.Unlock()
+	return harness.server.running().handlers.running
 }
 
 func TestDrainWaitsForAStreamedBodyToBeWritten(t *testing.T) {
@@ -364,7 +364,7 @@ func TestDrainWaitsForAStreamedBodyToBeWritten(t *testing.T) {
 
 	stopped := make(chan error, 1)
 	go func() { stopped <- harness.server.Drain() }()
-	eventually(t, harness.server.stopping.Load)
+	eventually(t, harness.server.running().stopping.Load)
 	close(release)
 
 	(<-pending).expect(t, http.StatusOK, "streamed")

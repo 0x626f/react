@@ -75,7 +75,7 @@ func AccessLog(config *AccessLogConfig) *Handler {
 	case header != "" && !headerName(header):
 		return &Handler{err: fmt.Errorf("%w: AccessLog: header %q is not an HTTP header name", ErrRegistration, header)}
 	}
-	return &Handler{mount: func(server *Server) fiberext.Handler {
+	return &Handler{mount: func(server *instance) fiberext.Handler {
 		record := func(native fiberext.Context, started time.Time) {
 			elapsed := observability.Millis(time.Since(started))
 			if header != "" {
@@ -103,7 +103,7 @@ func AccessLog(config *AccessLogConfig) *Handler {
 }
 
 // logAt writes message through the server's logger at level.
-func (server *Server) logAt(level author.LogLevel, message string, args ...any) {
+func (server *instance) logAt(level author.LogLevel, message string, args ...any) {
 	switch level {
 	case author.TRACE:
 		server.logger.Trace(message, args...)

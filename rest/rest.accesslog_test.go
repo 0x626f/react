@@ -124,7 +124,7 @@ func TestAccessLogRecordsAnswersGivenBeforeTheHandlers(t *testing.T) {
 	if reply := harness.call(t, http.MethodPost, "/echo", "a body over the limit"); reply.status != http.StatusRequestEntityTooLarge {
 		t.Fatalf("oversized body = %d, want 413", reply.status)
 	}
-	harness.server.stopping.Store(true)
+	harness.server.running().stopping.Store(true)
 	reply := harness.call(t, http.MethodPost, "/echo", "")
 	reply.expect(t, http.StatusServiceUnavailable, `{"statusCode":503,"message":"Server is shutting down"}`)
 	if !regexp.MustCompile(`^\d+\.\d{3}$`).MatchString(reply.header.Get("X-Response-Time")) {

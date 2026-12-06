@@ -100,7 +100,7 @@ func (streams *streams) release(conn net.Conn) (*exchange, bool) {
 // exchange and stops counting it, at once or, for a streamed body, once
 // fasthttp has written it (connState), as the body may still read the
 // request.
-func (server *Server) leave(native fiberext.Context) {
+func (server *instance) leave(native fiberext.Context) {
 	held := exchangeOf(native)
 	if conn := native.RequestCtx().Conn(); conn != nil && native.Response().IsBodyStream() {
 		server.streams.hold(conn, held)
@@ -110,7 +110,7 @@ func (server *Server) leave(native fiberext.Context) {
 }
 
 // done releases held, when not nil, and stops counting its request.
-func (server *Server) done(held *exchange) {
+func (server *instance) done(held *exchange) {
 	if held != nil {
 		held.release()
 	}
@@ -121,7 +121,7 @@ func (server *Server) done(held *exchange) {
 // a response, its streamed body included, before the connection goes idle
 // for the next request, closes or is hijacked: the streaming request of the
 // connection is then done.
-func (server *Server) connState(conn net.Conn, state fasthttp.ConnState) {
+func (server *instance) connState(conn net.Conn, state fasthttp.ConnState) {
 	switch state {
 	case fasthttp.StateIdle, fasthttp.StateClosed, fasthttp.StateHijacked:
 		if held, ok := server.streams.release(conn); ok {
@@ -146,9 +146,15 @@ type stopResult struct {
 // ends, then ends the context of those still running and waits up to
 // Config.AbortTimeout for them to return. The error wraps ctx's error when the
 // drain was cut short, and ErrAbandoned when requests outlived the abort
-// wait. Later calls, and Close, return what the first stop found.
+// wait. Later calls, and Close, return what the first stop found; a deferred
+// server that does not serve returns nil, and can be started again.
 func (server *Server) Shutdown(ctx context.Context) error {
-	result := server.stop(ctx)
+	current := server.running()
+	if current == nil {
+		return nil
+	}
+	result := current.stop(ctx)
+	server.ended(current)
 	var failure error
 	if result.drained != nil {
 		failure = fmt.Errorf("rest: drain open requests: %w", result.drained)
@@ -168,10 +174,15 @@ func (server *Server) Shutdown(ctx context.Context) error {
 // that request, so it runs out the abort timeout and reports ErrAbandoned.
 // Start it in a goroutine and answer at once.
 func (server *Server) Close() error {
+	current := server.running()
+	if current == nil {
+		return nil
+	}
 	// An ended drain context: the stop skips the drain.
-	ctx, cancel := context.WithCancel(server.ctx)
+	ctx, cancel := context.WithCancel(current.ctx)
 	cancel()
-	result := server.stop(ctx)
+	result := current.stop(ctx)
+	server.ended(current)
 	return errors.Join(result.abandoned, result.closed)
 }
 
@@ -186,16 +197,20 @@ func (server *Server) Close() error {
 // there: the drain waits for that request too, so it runs out both timeouts
 // and reports ErrAbandoned. Start it in a goroutine and answer at once.
 func (server *Server) Drain() error {
-	// The drain bound must outlive server.abort, which a stop calls before
-	// it returns, and the application context, which ends before the hook
-	// runs.
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(server.ctx), server.shutdownTimeout)
+	current := server.running()
+	if current == nil {
+		return nil
+	}
+	// The drain bound must outlive the instance's abort, which a stop calls
+	// before it returns, and the application context, which ends before the
+	// hook runs.
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(current.ctx), current.shutdownTimeout)
 	defer cancel()
 	return server.Shutdown(ctx)
 }
 
-// stop runs the server's one stop, with the drain bounded by drain.
-func (server *Server) stop(drain context.Context) stopResult {
+// stop runs the instance's one stop, with the drain bounded by drain.
+func (server *instance) stop(drain context.Context) stopResult {
 	server.stopOnce.Do(func() {
 		server.stopping.Store(true)
 		result := &server.stopped
@@ -221,7 +236,7 @@ func (server *Server) stop(drain context.Context) stopResult {
 
 // awaitAborted waits up to the abort timeout for the requests whose context
 // just ended, and reports those that outlive it.
-func (server *Server) awaitAborted() error {
+func (server *instance) awaitAborted() error {
 	// The wait follows server.abort, which ended server.ctx: its bound must
 	// not end with it.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(server.ctx), server.abortTimeout)

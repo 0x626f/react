@@ -12,8 +12,8 @@ import (
 // CORS, Helmet or NewHandler. A handler that could not be built holds the
 // reason, and Register fails composition with it.
 type Handler struct {
-	// mount returns the fiber handler for the server that runs it.
-	mount func(server *Server) fiberext.Handler
+	// mount returns the fiber handler for the serving instance that runs it.
+	mount func(server *instance) fiberext.Handler
 	err   error
 }
 
@@ -28,7 +28,7 @@ func NewHandler(handler fiberext.Handler) *Handler {
 
 // fixedHandler is a Handler that mounts handler on any server.
 func fixedHandler(handler fiberext.Handler) *Handler {
-	return &Handler{mount: func(*Server) fiberext.Handler { return handler }}
+	return &Handler{mount: func(*instance) fiberext.Handler { return handler }}
 }
 
 // buildHandler builds the handler named name with build. fiber's middleware
