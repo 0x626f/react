@@ -162,6 +162,11 @@ func Module() *gioc.Module {
   exported, so a module that imports the result can inject them. Share a
   dependency between endpoints and other modules by calling `Import` on the
   module `Register` returns.
+- **Deferred start.** `Options().WithDeferredStart()` registers the endpoints and
+  their dependency edges, and the pre-shutdown stop hook, but does not start
+  them: starting an endpoint starts the runtime keys it depends on, so an
+  application that orders those keys itself (preflight, leases, a management
+  layer) starts the endpoints with them through the runtime service.
 - **Start failures fail composition**: a broker rejection, an invalid policy, a
   queue missing from the topology, a queue without a dead-letter route (unless
   the policy sets `DiscardRejected`), or two consumers of one queue in a source.

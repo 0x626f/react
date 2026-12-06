@@ -27,6 +27,9 @@ type registration struct {
 	token    gioc.Token
 	provider gioc.IProvider
 	err      error
+	// deferred is set by Register from the options before the provider is
+	// built by the container: a deferred endpoint is registered and not started.
+	deferred *bool
 }
 
 // Register builds the module of the endpoints, and is the
@@ -92,6 +95,7 @@ func register(options *RegisterOptions, connection *gioc.Module) *gioc.Module {
 			failure = errors.Join(failure, fmt.Errorf("%w: token %q is registered twice", ErrEndpoint, entry.token))
 		default:
 			tokens[entry.token] = true
+			*entry.deferred = options.deferStart
 			providers = append(providers, entry.provider)
 		}
 	}
@@ -149,17 +153,19 @@ func ProducerSource(token gioc.Token, injections []gioc.Token, constructor gioc.
 }
 
 func consumerProvider[T any](token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[T], source bool, members func(T) func(context.Context) ([]IConsumer, error)) *ConsumerProvider {
-	provider, err := endpointProvider(token, injections, constructor, false, func(broker *Service, appCtx context.Context, value T) runtime.IDynamicService {
+	deferred := new(bool)
+	provider, err := endpointProvider(token, injections, constructor, false, deferred, func(broker *Service, appCtx context.Context, value T) runtime.IDynamicService {
 		return newConsumerEndpoint(string(token), broker, appCtx, source, members(value))
 	})
-	return &ConsumerProvider{registration{token: token, provider: provider, err: err}}
+	return &ConsumerProvider{registration{token: token, provider: provider, err: err, deferred: deferred}}
 }
 
 func producerProvider[T any](token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[T], source bool, providers func(T) func(context.Context) ([]IProducer, error)) *ProducerProvider {
-	provider, err := endpointProvider(token, injections, constructor, true, func(broker *Service, _ context.Context, value T) runtime.IDynamicService {
+	deferred := new(bool)
+	provider, err := endpointProvider(token, injections, constructor, true, deferred, func(broker *Service, _ context.Context, value T) runtime.IDynamicService {
 		return newProducerEndpoint(string(token), broker, source, providers(value))
 	})
-	return &ProducerProvider{registration{token: token, provider: provider, err: err}}
+	return &ProducerProvider{registration{token: token, provider: provider, err: err, deferred: deferred}}
 }
 
 // entry is the registration of provider, nil for a nil provider.
@@ -180,9 +186,9 @@ func (provider *ProducerProvider) entry() *registration {
 
 // endpointProvider wraps constructor in a singleton FactoryProvider. The
 // wrapped constructor builds the user's value, validates it, then registers
-// and starts its endpoint with the runtime service. The endpoint depends on
+// its endpoint with the runtime service and, unless deferred, starts it. The endpoint depends on
 // the tokens of the injection list, which orders the starts.
-func endpointProvider[T any](token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[T], exportable bool, endpoint func(*Service, context.Context, T) runtime.IDynamicService) (gioc.IProvider, error) {
+func endpointProvider[T any](token gioc.Token, injections []gioc.Token, constructor gioc.Constructor[T], exportable bool, deferred *bool, endpoint func(*Service, context.Context, T) runtime.IDynamicService) (gioc.IProvider, error) {
 	switch {
 	case token == "":
 		return nil, fmt.Errorf("%w: an endpoint needs a token", ErrEndpoint)
@@ -223,6 +229,11 @@ func endpointProvider[T any](token gioc.Token, injections []gioc.Token, construc
 				broker.logError("RabbitMQ endpoint %s did not stop cleanly: %s", token, err)
 			}
 		})
+		// A deferred endpoint is started by the application, in its own order:
+		// starting one starts every key it depends on.
+		if *deferred {
+			return value, nil
+		}
 		if err = services.Start(token, appCtx); err != nil {
 			return react.Zero[T](), fmt.Errorf("rmq: start endpoint %q: %w", token, err)
 		}

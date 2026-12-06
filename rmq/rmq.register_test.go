@@ -405,3 +405,59 @@ func TestRegisterAcceptsOnlyOneRegistrationPerContainer(t *testing.T) {
 		t.Fatalf("two registrations composed: %v", err)
 	}
 }
+
+func TestRegisterWithDeferredStartRegistersButDoesNotStart(t *testing.T) {
+	channel := &fakeChannel{incoming: make(chan amqp091.Delivery)}
+	module := offline(Options().WithDeferredStart().
+		WithConsumers(Consumer(indexConsumerToken, gioc.Inject(reportProducerToken), newDocumentConsumer)).
+		WithProducers(Producer(reportProducerToken, nil, newReportProducer)))
+	container, root, err := compose(t, fakeBroker(t, channel), module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := channel.declarations(); len(got) != 0 {
+		t.Fatalf("a deferred endpoint declared %v at composition", got)
+	}
+	services, err := gioc.Get[*runtime.ConfigurationService](container, runtime.ConfigurationServiceToken, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, token := range []gioc.Token{reportProducerToken, indexConsumerToken} {
+		if status := services.Status(token); status != runtime.Stopped {
+			t.Fatalf("%s is %v after composition, want Stopped", token, status)
+		}
+	}
+	// The application starts the consumer: the producer it injects starts first.
+	if err = services.Start(indexConsumerToken, t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"exchange reports",
+		"queue reports.process",
+		"route reports>reports.process:report.requested",
+		"queue documents.index",
+		"consume documents.index",
+	}
+	if got := channel.declarations(); !slices.Equal(got, want) {
+		t.Fatalf("started in the order %v, want %v", got, want)
+	}
+	if status := services.Status(reportProducerToken); status != runtime.Running {
+		t.Fatalf("the producer is %v, want Running", status)
+	}
+}
+
+func TestRegisterWithoutDeferredStartStartsEndpoints(t *testing.T) {
+	channel := &fakeChannel{}
+	module := offline(Options().WithProducers(Producer(reportProducerToken, nil, newReportProducer)))
+	container, root, err := compose(t, fakeBroker(t, channel), module)
+	if err != nil {
+		t.Fatal(err)
+	}
+	services, err := gioc.Get[*runtime.ConfigurationService](container, runtime.ConfigurationServiceToken, root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status := services.Status(reportProducerToken); status != runtime.Running {
+		t.Fatalf("the producer is %v, want Running", status)
+	}
+}
