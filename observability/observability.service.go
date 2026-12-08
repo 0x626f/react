@@ -6,6 +6,7 @@ package observability
 
 import (
 	"context"
+	"maps"
 	"strconv"
 	"sync"
 	"time"
@@ -30,14 +31,16 @@ const (
 
 // Service writes JSON records (JsonLogRecord) through the *author.Logger it
 // is given once. Every record holds the application's "service" object
-// ({"name", "instance": {"id"}, "tag"}, each when set), the telemetry values and
-// "attributes" of its context and its message, with the logger's level and
+// ({"name", "instance": {"id"}, "tag"}, each when set), the telemetry values of
+// its context, the "attributes" object (the service's fixed attributes and the
+// attributes of its context) and its message, with the logger's level and
 // timestamp.
 type Service struct {
 	name, id, tag string
 
-	mu     sync.RWMutex
-	logger *author.Logger
+	mu         sync.RWMutex
+	logger     *author.Logger
+	attributes Attributes
 }
 
 // ServiceInjections are the dependencies of a Service: the application's
@@ -79,16 +82,36 @@ func (service *Service) SetLogger(logger react.ILogger) error {
 	return nil
 }
 
+// WithAttribute sets key to value in the attributes every record of the
+// service writes in its "attributes" object, replacing any value set before
+// for key, and returns the service for chaining. An attribute of a record's
+// context with the same key takes precedence. Records already started keep
+// the attributes they were started with.
+func (service *Service) WithAttribute(key string, value any) *Service {
+	if service == nil {
+		return nil
+	}
+	service.mu.Lock()
+	defer service.mu.Unlock()
+	// Copy on write: a record being built reads the previous map unlocked.
+	attributes := make(Attributes, len(service.attributes)+1)
+	maps.Copy(attributes, service.attributes)
+	attributes[key] = value
+	service.attributes = attributes
+	return service
+}
+
 // Record starts a JSON record holding the application's "service" object
-// (each of its name, instance ID and tag that is set), the telemetry values of ctx and its
-// "attributes" object; add fields
-// and write it at a level, for example Record(ctx).String("pair", pair).Info(msg).
+// (each of its name, instance ID and tag that is set), the telemetry values of
+// ctx and the "attributes" object of the service's fixed attributes and those
+// of ctx; add fields and write it at a level, for example
+// Record(ctx).String("pair", pair).Info(msg).
 func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 	if service == nil {
 		return nil, ErrNoLogger
 	}
 	service.mu.RLock()
-	logger := service.logger
+	logger, fixed := service.logger, service.attributes
 	service.mu.RUnlock()
 	if logger == nil {
 		return nil, ErrNoLogger
@@ -102,10 +125,34 @@ func (service *Service) Record(ctx context.Context) (JsonLogRecord, error) {
 			record.String(string(key), value)
 		}
 	}
-	if attributes := ContextAttributes(ctx); len(attributes) > 0 {
+	if attributes := mergeAttributes(fixed, ContextAttributes(ctx)); len(attributes) > 0 {
 		record.Object(AttributesField, attributes)
 	}
 	return record, nil
+}
+
+// Strict is Record that panics with Record's error instead of returning it,
+// for a caller that has set the logger: Strict(ctx).String("pair", pair).Info(msg).
+func (service *Service) Strict(ctx context.Context) JsonLogRecord {
+	record, err := service.Record(ctx)
+	if err != nil {
+		panic(err)
+	}
+	return record
+}
+
+// mergeAttributes returns fixed overridden by contextual, without changing
+// either.
+func mergeAttributes(fixed, contextual Attributes) Attributes {
+	if len(fixed) == 0 {
+		return contextual
+	}
+	if len(contextual) == 0 {
+		return fixed
+	}
+	merged := maps.Clone(fixed)
+	maps.Copy(merged, contextual)
+	return merged
 }
 
 // Log writes a record at the logger's unconditional level.

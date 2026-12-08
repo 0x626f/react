@@ -81,14 +81,16 @@ ctx = observability.WithAttribute(ctx, "pair", pair)
 
 service := observability.ResolveService(values)
 _ = service.SetLogger(observability.ResolveLogger(values))
+service.WithAttribute("venue", venue)
 _ = service.Info(ctx, "quote %s computed in %sms", pair, observability.Millis(elapsed))
 if record, err := service.Record(ctx); err == nil {
-	record.String("venue", venue).Debug("quote step")
+	record.String("step", "fetch").Debug("quote step")
 }
+service.Strict(ctx).String("step", "price").Debug("quote step")
 ```
 
 ```json
-{"service":{"name":"pricing","instance":{"id":"pricing-7"}},"traceId":"…","spanId":"…","correlationId":"…","attributes":{"pair":"BTC"},"level":"INFO","message":"quote BTC computed in 1.500ms"}
+{"service":{"name":"pricing","instance":{"id":"pricing-7"}},"traceId":"…","spanId":"…","correlationId":"…","attributes":{"pair":"BTC","venue":"kraken"},"level":"INFO","message":"quote BTC computed in 1.500ms"}
 ```
 
 | Method | Writes |
@@ -97,10 +99,18 @@ if record, err := service.Record(ctx); err == nil {
 | `Log` | a record at the logger's unconditional level |
 | `Fatal`, `Panic` | a record, then the logger ends the process or panics |
 | `Record(ctx)` | returns the record (`observability.JsonLogRecord`) to add fields before writing it at a level |
+| `Strict(ctx)` | `Record(ctx)`, panicking with its error (`ErrNoLogger` before `SetLogger`) instead of returning it |
+| `WithAttribute(key, value)` | nothing: sets a fixed attribute every later record of the service writes, and returns the service |
 
 Every record starts with the `"service"` object: `{"name", "instance": {"id"},
 "tag"}`, each when set (the OpenTelemetry resource attributes `service.name`
 and `service.instance.id`, plus the deployment tag).
+
+`service.WithAttribute(key, value)` adds a fixed attribute to the service's
+`"attributes"` object, replacing an earlier value for the same key; it can be
+chained. Each consumer resolves its own `Service`, so the attributes belong
+to that consumer's records only. An attribute of the record's context with
+the same key takes precedence over a fixed one.
 
 ## Context values
 

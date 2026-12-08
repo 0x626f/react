@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -301,5 +302,56 @@ func TestRecordsCarryTheGeneratedApplicationIdentity(t *testing.T) {
 	line := strings.TrimSpace(out.String())
 	if !strings.HasPrefix(line, `{"service":{"name":"pricing","instance":{"id":"application-id-`) || !strings.Contains(line, `"tag":"application-tag-`) {
 		t.Fatalf("record %s", line)
+	}
+}
+
+func TestServiceAttributesAreWrittenInEveryRecordUnderTheContextAttributes(t *testing.T) {
+	var out bytes.Buffer
+	service := newService(t, "", nil)
+	_ = service.SetLogger(bufferLogger(&out, author.INFO))
+	if chained := service.WithAttribute("region", "eu").WithAttribute("pair", "BTC"); chained != service {
+		t.Fatal("WithAttribute must return its service")
+	}
+	if err := service.Info(context.Background(), "ready"); err != nil {
+		t.Fatal(err)
+	}
+	ctx := observability.WithAttribute(context.Background(), "pair", "ETH")
+	if err := service.Warning(observability.WithAttribute(ctx, "attempt", 2), "retry"); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	want := []string{
+		`{"attributes":{"pair":"BTC","region":"eu"},"level":"INFO","message":"ready"}`,
+		`{"attributes":{"attempt":2,"pair":"ETH","region":"eu"},"level":"WARNING","message":"retry"}`,
+	}
+	if !slices.Equal(lines, want) {
+		t.Fatalf("records\n got %q\nwant %q", lines, want)
+	}
+	if got := observability.ContextAttributes(ctx); len(got) != 1 || got["pair"] != "ETH" {
+		t.Fatalf("context attributes changed: %v", got)
+	}
+	var missing *observability.Service
+	if missing.WithAttribute("region", "eu") != nil {
+		t.Fatal("nil service")
+	}
+}
+
+func TestStrictReturnsTheRecordAndPanicsWithTheRecordError(t *testing.T) {
+	service := newService(t, "", nil)
+	func() {
+		defer func() {
+			if err, _ := recover().(error); !errors.Is(err, observability.ErrNoLogger) {
+				t.Fatalf("recovered %v, want %v", err, observability.ErrNoLogger)
+			}
+		}()
+		service.Strict(context.Background())
+		t.Fatal("Strict without a logger must panic")
+	}()
+	var out bytes.Buffer
+	_ = service.SetLogger(bufferLogger(&out, author.INFO))
+	service.WithAttribute("region", "eu").Strict(observability.WithRequestId(context.Background(), "r-1")).String("pair", "BTC").Info("quote")
+	want := `{"requestId":"r-1","attributes":{"region":"eu"},"pair":"BTC","level":"INFO","message":"quote"}`
+	if line := strings.TrimSpace(out.String()); line != want {
+		t.Fatalf("record\n got %s\nwant %s", line, want)
 	}
 }

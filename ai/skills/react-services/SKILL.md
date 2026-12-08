@@ -173,6 +173,10 @@ lifecycle.AddHook(func() { _ = client.Close() })        // closes resources
 - Enrich records through the context, not by formatting identifiers into
   the message: `observability.WithTraceId`, `WithCorrelationId`,
   `WithRequestId`, `WithAttribute(ctx, key, value)`. Pass that `ctx` down.
+- Values fixed for every record of one service (a venue, a partition) go on
+  the service once: `service.WithAttribute(key, value)`; a context attribute
+  with the same key overrides it. `service.Strict(ctx)` is `Record(ctx)` that
+  panics instead of returning an error, for code that has set the logger.
 - Never log credentials, keys, full configuration values or unbounded
   payloads.
 
